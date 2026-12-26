@@ -1,0 +1,25 @@
+wichtige_Treppe 576375 6253 -69 207 3244 1077 68 -207
+wichtige_Treppe 576375 6253 3243 1077
+wichtige_Treppe 576443 6047 -68 206
+wichtige_Treppe 576443 6047 3242 1076
+wichtige_Treppe 576512 5840 -69 207
+wichtige_Treppe 576512 5840 3241 1076
+wichtige_Treppe 576580 5633 -68 207
+wichtige_Treppe 576580 5633 3241 1076
+wichtige_Treppe 576649 5428 -69 205
+wichtige_Treppe 576649 5428 3239 1074
+wichtige_Treppe 576717 5221 -68 207
+wichtige_Treppe 576717 5221 3240 1074
+wichtige_Treppe 576786 5014 -69 207
+wichtige_Treppe 576786 5014 3239 1074
+wichtige_Treppe 576854 4808 -68 206
+wichtige_Treppe 576854 4808 3238 1073
+wichtige_Treppe 579618 7330 67 -207
+wichtige_Treppe 579685 7123 68 -207
+wichtige_Treppe 579753 6916 68 -207
+wichtige_Treppe 579821 6709 67 -207
+wichtige_Treppe 579888 6502 69 -207
+wichtige_Treppe 579957 6295 68 -207
+wichtige_Treppe 580025 6088 67 -207
+wichtige_Treppe 580092 5881 68 -207
+wichtige_Treppe 580160 5674 -3237 -1073 -69 207

@@ -1,0 +1,120 @@
+// Checks that the built site (docs/development.md, "Building") comes up in headless Chrome: it starts, tiles
+// arrive and are shown at the start and at a few spots around the city, the trams and buses run,
+// the trees, tracks and lamps load, the buildings throw shadows by day and at night, rain and snow
+// fall, a copied link opens the same view, and nothing logs an error. It doesn't wait for every tile
+// of a view, only for new ones to come: that is what a broken build or viewer stops.
+// The weather is answered here (rain), so an outage at Open-Meteo fails nothing.
+//
+//   nix develop -c node tools/smoke.mjs public           in software, as in CI
+//   nix develop -c node tools/smoke.mjs public --gpu     on the GPU
+import { state } from './readiness.mjs';
+import { launch, serve, sleep, unlessLost } from './chrome.mjs';
+import { options } from './options.mjs';
+
+const { files: [dir], fail, gpu } = options('smoke.mjs SITE [--gpu]');
+if (!dir) fail('no built site');
+const TIMEOUT = gpu ? 60000 : 300000;   // ms, for one thing to happen
+const END = Date.now() + 3 * TIMEOUT;   // and for all of it, so that a broken site doesn't wait for each
+
+const url = await serve(dir);
+const { send, on, evaluate: page, errors } = await launch({ width: 800, height: 500, gpu });
+// a rainy day for whatever day is asked for
+on('Fetch.requestPaused', ({ requestId, request }) => {
+  const day = Date.parse(new URL(request.url).searchParams.get('start_date') ?? '') / 1000;
+  const time = Number.isFinite(day) ? Array.from({ length: 25 }, (_, h) => day + h * 3600) : [];
+  const hourly = { time, precipitation: time.map(() => 2), snowfall: time.map(() => 0),
+    wind_speed_10m: time.map(() => 15), wind_direction_10m: time.map(() => 240) };
+  send('Fetch.fulfillRequest', { requestId, responseCode: 200, body: Buffer.from(JSON.stringify({ hourly })).toString('base64'),
+    responseHeaders: [{ name: 'content-type', value: 'application/json' }, { name: 'access-control-allow-origin', value: '*' }] })
+    .catch(() => {});
+});
+await send('Fetch.enable', { patterns: [{ urlPattern: '*open-meteo.com/*' }] });
+const until = async (expression, ms = TIMEOUT) => {
+  for (const end = Math.min(Date.now() + ms, END); Date.now() < end; await sleep(100)) {
+    if (await page(`!!(${expression})`, TIMEOUT).catch(unlessLost(false))) return true;
+  }
+  return false;
+};
+
+let failed = 0;
+const check = (name, ok, detail = '') => {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${!ok && detail ? `: ${detail}` : ''}`);
+  if (!ok) failed++;
+};
+const stats = () => page('JSON.stringify(bern3d.city.tiles.stats)').catch((e) => e.message);
+
+// midday, when the trams and buses run, over the old town
+await send('Page.navigate', { url: `${url}?unrelated=1#time=12:00&other=1` });
+check('the page starts', await until('window.bern3d', 60000), errors.join('; '));
+if (failed) process.exit(1);   // nothing below can work
+check('tiles arrive and are shown', await until(`${state}.preview`), await stats());
+check('the first preview dismisses the loading message', await page("document.getElementById('status').hidden"));
+check('only area builds show the preview notice', await page(
+  `!document.getElementById('preview').hidden === !!bern3d.city.tiles.root.extras?.area`));
+// what the page's button copies
+const copyLink = () => page(`(async () => {
+  let copied;
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: text => { copied = text; } } });
+  const share = document.getElementById('share');
+  await share.onclick();
+  delete navigator.clipboard;
+  return share.hidden || !share.classList.contains('copied') ? 'no link' : decodeURIComponent(copied);
+})()`);
+const camera = () => page('[...bern3d.camera.position.toArray(), ...bern3d.controls.target.toArray()].map(n => n.toFixed(2)).join()');
+const link = await copyLink();
+check('the view link includes the camera and keeps the time', link === `${url}#cam=${await camera()}&time=12:00`, link);
+check('the timetable loads and vehicles run', await until('!bern3d.transit.loading && bern3d.transit.shown > 0'),
+  await page('JSON.stringify({ loading: bern3d.transit.loading, shown: bern3d.transit.shown })').catch((e) => e.message));
+check('it rains with the weather', await until("bern3d.rain.visible() && bern3d.rain.falling === 'rain'"));
+// without them the page goes on with only a warning
+for (const what of ['trees', 'rails', 'lamps']) {
+  const problem = await page(`Promise.race([bern3d.city.${what}.loaded.then(() => ''),
+    new Promise((done) => setTimeout(done, ${TIMEOUT}, 'still loading'))])`).catch((e) => e.message);
+  check(`the ${what} load`, !problem, problem);
+}
+check('the buildings throw shadows in the sun', await until('bern3d.city.sunShadows.shown'));
+const frame = await page('bern3d.renderer.info.render.frame');
+check('the rain keeps drawing', await until(`bern3d.renderer.info.render.frame > ${frame + 2}`, gpu ? 5000 : 60000));
+
+// by the Aare at the Nydegg, over the tracks and out at the Wankdorf, far enough apart that each
+// needs tiles of its own: eye, then the point looked at, as cam= in docs/links.md. Tiles of
+// the spot before may still be coming, so it counts those that come into view from the new one.
+await page(`bern3d.city.tiles.addEventListener('tile-visibility-change', ({ visible }) => { if (visible) bern3d.cameIntoView++; })`);
+const SPOTS = {
+  'Nydegg': [1700, 110, 600, 1370, -20, 330],
+  'tracks': [1750, 110, -1750, 1375, 0, -1640],
+  'Wankdorf': [2500, 200, -3000, 1900, 0, -2400],
+};
+for (const [name, v] of Object.entries(SPOTS)) {
+  const had = await page('bern3d.city.tiles.stats.loaded');
+  await page(`(() => {
+    const { camera, controls, invalidate } = bern3d;
+    bern3d.cameIntoView = 0;
+    camera.position.fromArray(${JSON.stringify(v)}, 0);
+    controls.target.fromArray(${JSON.stringify(v)}, 3);
+    controls.update();
+    invalidate();
+  })()`);
+  check(`${name}: new tiles arrive and are shown`,
+    await until(`bern3d.city.tiles.stats.loaded > ${had} && bern3d.cameIntoView > 0`), await stats());
+  check(`${name}: the loading message stays hidden`, await page("document.getElementById('status').hidden"));
+}
+
+await send('Page.navigate', { url: 'about:blank' });
+await send('Page.navigate', { url: `${url}#time=12:00&weather=snow` });
+check('it snows when the link says so', await until("window.bern3d?.rain.visible() && bern3d.rain.falling === 'snow'"));
+await send('Page.navigate', { url: 'about:blank' });
+await send('Page.navigate', { url: `${url}#time=23:00&weather=none` });
+check('the buildings throw shadows in the street light', await until('window.bern3d?.city.lamps.shadowed'));
+// a link with every option, as the button copies it (`hold=`)
+const view = 'cam=1700.00,110.00,600.00,1370.00,-20.00,330.00';
+await send('Page.navigate', { url: 'about:blank' });
+await send('Page.navigate', { url: `${url}#${view}&time=12:00&hold=&weather=none&transit=off` });
+check('a link opens its view', await until(`${state}.preview`) && `cam=${await camera()}` === view, await stats());
+check('without the vehicles', await page('bern3d.transit === null'));
+const again = await copyLink();
+check('and is copied as it was', again === `${url}#${view}&time=12:00&hold=&weather=none&transit=off`, again);
+check('no errors', errors.length === 0, [...new Set(errors)].join('\n     ').slice(0, 2000));
+
+console.log(failed ? `${failed} failed` : 'all ok');
+process.exit(failed ? 1 : 0);

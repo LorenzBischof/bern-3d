@@ -1,0 +1,96 @@
+// build/tunnels.mjs: a short underpass is open from one side to the other, and its two mouths leave
+// the road in front of each other as it is.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { prepareTunnels } from '../build/tunnels.mjs';
+
+const ROAD = 500, BANK = 503.2, ACROSS = 60;   // m: the road's and the embankment's heights, and how far the ground goes across
+
+// a flat road along x from 0 to 100, through embankments from x = `from` to `to`, their sides steep
+// up to a ledge just under the opening's height, so that the hill starts well in front of the face,
+// and their tops thinner over the opening than the tube's roof, so that the cut runs right through
+function embankments(...banks) {
+  const rows = [[0, ROAD], ...banks.flatMap(([from, to]) => [
+    [from, ROAD], [from + 0.5, ROAD + 2.6], [from + 2.5, ROAD + 2.9], [from + 3, BANK],
+    [to - 3, BANK], [to - 2.5, ROAD + 2.9], [to - 0.5, ROAD + 2.6], [to, ROAD],
+  ]), [100, ROAD]], raw = [], tris = [];
+  for (const [x, h] of rows) raw.push(x * 1000, 0, h * 1000, x * 1000, ACROSS * 1000, h * 1000);
+  for (let i = 0; i + 1 < rows.length; i++) tris.push(2 * i, 2 * i + 2, 2 * i + 3, 2 * i, 2 * i + 3, 2 * i + 1);
+  return { raw: Int32Array.from(raw), tris: Uint32Array.from(tris), cover: new Uint8Array(tris.length / 3), e0: 0, n0: 0 };
+}
+
+// the ground and the tunnels through it, each a path from x = `from` to `to`
+function tunnels(ground, ...paths) {
+  const line = (from, to) => [from, to].map((x) => [x * 10, 300, ROAD * 100]);   // dm, and cm up
+  return { ground, ...prepareTunnels([ground], paths.map((p) => ({ class: '2m Weg', kind: 'road', name: '', line: line(...p) })), [0, 0], [], []) };
+}
+const underpass = (from, to) => tunnels(embankments([from, to]), [0, 100]);
+
+const groundTriangles = ({ raw, tris }) => Array.from({ length: tris.length / 3 }, (_, t) =>
+  [0, 1, 2].map((k) => [0, 1, 2].map((i) => raw[3 * tris[3 * t + k] + i] / 1000)));
+const builtTriangles = ({ position, index }) => Array.from({ length: index.length / 3 }, (_, t) =>
+  [0, 1, 2].map((k) => { const v = 3 * index[3 * t + k]; return [position[v], -position[v + 2], position[v + 1]]; }));
+
+// the heights of the triangles at a point
+function heights(triangles, x, n) {
+  const area = (p, q, r) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]), at = [x, n], out = [];
+  for (const [a, b, c] of triangles) {
+    const whole = area(a, b, c), w = [area(b, c, at), area(c, a, at), area(a, b, at)].map((v) => v / whole);
+    if (whole && w.every((v) => v >= 0)) out.push(w[0] * a[2] + w[1] * b[2] + w[2] * c[2]);
+  }
+  return out;
+}
+
+// where the way along x at (`n`, `h`) from x0 to x1 meets the front of a triangle
+function blocks(triangles, n, h, x0, x1) {
+  const way = Math.sign(x1 - x0), hits = [];
+  for (const [a, b, c] of triangles) {
+    const area = (p, q, y, z) => (q[1] - p[1]) * (z - p[2]) - (q[2] - p[2]) * (y - p[1]);   // seen along x
+    const whole = area(a, b, c[1], c[2]);
+    if (whole * way >= 0) continue;   // its back, or edge on
+    const [u, v, w] = [area(b, c, n, h), area(c, a, n, h), area(a, b, n, h)].map((x) => x / whole);
+    if (u < 0 || v < 0 || w < 0) continue;
+    const x = u * a[0] + v * b[0] + w * c[0];
+    if (x > Math.min(x0, x1) && x < Math.max(x0, x1)) hits.push(x);
+  }
+  return hits;
+}
+
+for (const length of [10, 16, 24]) {
+  test(`the way through an underpass of ${length} m is clear both ways`, () => {
+    const { ground, mouths, buildings } = underpass(40, 40 + length);
+    assert.equal(mouths.length, 2);
+    const triangles = [...groundTriangles(ground), ...buildings.flatMap(builtTriangles)];
+    for (const n of [29.1, 30.1, 30.9]) {
+      assert.deepEqual(blocks(triangles, n, ROAD + 1.2, 10, 90), []);
+      assert.deepEqual(blocks(triangles, n, ROAD + 1.2, 90, 10), []);
+    }
+  });
+
+  // (to a few cm, which the cut leaves at the hill's foot)
+  test(`the road in front of an underpass of ${length} m keeps its height`, () => {
+    const { ground, mouths } = underpass(40, 40 + length), triangles = groundTriangles(ground);
+    const [west, east] = mouths.map((m) => m.e).sort((a, b) => a - b);
+    for (let off = 0.1; off < 25; off += 0.25) {
+      for (const [x, n] of [west - off, east + off].flatMap((x) => [[x, 28.7], [x, 30.1], [x, 31.3]])) {
+        const h = heights(triangles, x, n);
+        assert.ok(h.length && h.every((v) => Math.abs(v - ROAD) < 0.1), `${h} m at ${x}, ${n}`);
+      }
+    }
+  });
+}
+
+test('two underpasses with a short gap between them are both clear', () => {
+  const { ground, mouths, buildings } = tunnels(embankments([24, 44], [50, 70]), [0, 46], [48, 100]);
+  assert.equal(mouths.length, 4);
+  const triangles = [...groundTriangles(ground), ...buildings.flatMap(builtTriangles)];
+  assert.deepEqual(blocks(triangles, 30.1, ROAD + 1.2, 10, 90), []);
+  assert.deepEqual(blocks(triangles, 30.1, ROAD + 1.2, 90, 10), []);
+});
+
+test('a long tunnel is closed in black behind each mouth', () => {
+  const { ground, buildings } = underpass(25, 75);
+  const triangles = [...groundTriangles(ground), ...buildings.flatMap(builtTriangles)];
+  assert.equal(blocks(triangles, 30.1, ROAD + 1.2, 10, 50).length, 1);
+  assert.equal(blocks(triangles, 30.1, ROAD + 1.2, 90, 50).length, 1);
+});

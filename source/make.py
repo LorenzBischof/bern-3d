@@ -1,0 +1,191 @@
+"""Makes the buildings, the ground and what stands on them (LAYERS), which aren't in the repository: they are most of
+the data and change often. Each only when what it is made from has changed.
+
+    python3 source/make.py                 what has changed, and the newest timetable
+    python3 source/make.py --remake        all of it, from the downloads there are
+    python3 source/make.py --stale         says what it would make, and makes nothing
+
+What a layer is made from: the code of its script and of the modules here that it imports (their comments don't
+count), the layers it stands on and the files it reads. A digest of these is kept with the layer in
+tiles/made/index.json. Newer data at a source isn't noticed, but for the timetable, whose terms ask for the newest
+(--same-timetable keeps the last one). Nor does --remake look for it: what was downloaded is used again. For newer data
+delete its files in ~/.cache/bern-3d/downloads (OpenStreetMap's in ~/.cache/bern-3d/osm) first. On GitHub only
+the laser scan's extracts are kept, so there --remake takes all the rest as it is now.
+
+It needs numpy, scipy, shapely and osmium. On GitHub, .github/workflows/pages.yml runs it and keeps the layers in
+the cache; there --drop-scan deletes each laser scan once its extracts are made, as the disk is smaller than all
+of them."""
+import argparse, ast, functools, hashlib, json, os, subprocess, sys, time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SOURCE, MADE = ROOT / 'source', ROOT / 'tiles' / 'made'
+INDEX = MADE / 'index.json'
+# in the order they are made: the script with its arguments, the layers it stands on, the files it reads in the
+# repository, and what it writes in tiles/made/
+LAYERS = {
+    'buildings': (('swissbuildings.py', '--bfs', '351'), (), ('source/roofs.txt',), ('buildings',)),
+    'ground': (('swissground.py', '--bfs', '351'), (), ('source/survey', 'tiles/crossings', 'tiles/markings'), ('ground',)),
+    'transit-network': (('transit_network.py',), (), ('source/survey',), ('transit-network.npz',)),
+    'structures': (('bernstructures.py',), ('ground', 'transit-network'), (), ('structures',)),
+    'rails': (('swissrails.py',), ('ground', 'structures', 'transit-network'), (), ('rails.bin',)),
+    'furniture': (('streetfurniture.py',), ('ground', 'structures'), ('source/survey',), ('furniture', 'lamps.bin')),
+    'doors': (('swissdoors.py',), ('buildings', 'ground'), (), ('doors',)),
+    'transit': (('transit.py',), ('ground', 'structures', 'transit-network'), (), ('transit.bin',)),
+}
+SCANNED = {'ground', 'structures'}   # made from the laser scan
+
+
+@functools.cache
+def code(name):
+    """The digests of a script and of the modules here that it imports, {file: digest}."""
+    found = {}
+    pending = {name}
+    while pending:
+        script = pending.pop()
+        if script in found or not (SOURCE / script).is_file():
+            continue
+        tree = ast.parse((SOURCE / script).read_text())
+        found[script] = hashlib.sha256(ast.dump(tree).encode()).hexdigest()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                pending.update(f'{alias.name}.py' for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                pending.add(f'{node.module}.py')
+    return found
+
+
+def digests(paths):
+    """The digests of files, and of all in folders."""
+    result = {}
+    for path in paths:
+        for file in path.iterdir() if path.is_dir() else [path]:
+            if file.is_file():
+                result[str(file.relative_to(ROOT))] = hashlib.sha256(file.read_bytes()).hexdigest()
+    return result
+
+
+def made_from(name):
+    command, below, reads, _ = LAYERS[name]
+    inputs = (MADE / file for layer in below for file in LAYERS[layer][3])
+    parts = [code(command[0]), command, (ROOT / "flake.lock").read_text(),
+             digests(inputs), digests(ROOT / path for path in reads)]
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+
+
+def newest_timetable():
+    """Its file name, or None when its server is down."""
+    import transit_gtfs
+    try:
+        return transit_gtfs.newest()
+    except SystemExit as e:
+        print(f'::warning::{e}: keeping the last one', file=sys.stderr)
+
+
+def output(name, value):
+    """Tells the workflow, on GitHub."""
+    if path := os.environ.get('GITHUB_OUTPUT'):
+        with open(path, 'a') as out:
+            print(f'{name}={value}', file=out)
+
+
+def extract(sheet, drop):
+    """A sheet's extracts of the laser scan."""
+    import scan
+    from swissdata import CACHE
+    item, _ = scan.scan_ground(sheet)
+    scan.scan_ground(sheet, scan.BRIDGE)
+    if drop:
+        (CACHE / f'{item}.las.zip').unlink(missing_ok=True)
+
+
+def extract_scan(drop):
+    from concurrent.futures import ProcessPoolExecutor
+    from swissdata import municipality
+    # the ground reads a margin round each square
+    sheets = sorted({(e + i, n + j) for e, n in municipality(351) for i in (-1, 0, 1) for j in (-1, 0, 1)})
+    with ProcessPoolExecutor() as pool:
+        for job in [pool.submit(extract, sheet, drop) for sheet in sheets]:
+            job.result()
+    output('scanned', 'true')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--remake', action='store_true', help='make all of it, though nothing here has changed')
+    parser.add_argument('--stale', action='store_true', help='only say what there is to make')
+    parser.add_argument('--same-timetable', action='store_true', help='keep the last timetable, if its download is still here')
+    parser.add_argument('--drop-scan', action='store_true', help='delete each laser scan once its extracts are made')
+    args = parser.parse_args()
+    index = lambda: json.loads(INDEX.read_text()) if INDEX.exists() else {}
+    feed = None if args.same_timetable else newest_timetable()
+
+    def complete(name):
+        entries = index()
+        for path in LAYERS[name][3]:
+            squares = entries.get(Path(path).stem, {}).get('squares', {})
+            if not squares or ('all' not in squares and len(list((MADE / path).glob('*.bin'))) != len(squares)):
+                return False
+            for square, info in squares.items():
+                file = MADE / path if square == 'all' else MADE / path / f'{square}.bin'
+                if not file.is_file() or file.stat().st_size != info['bytes']:
+                    return False
+        return True
+
+    def stale(name):
+        entry = index().get(name, {})
+        return args.remake or entry.get('from') != made_from(name) or not complete(name) or (
+            name == 'transit' and feed and entry.get('feed') != feed)
+
+    if args.stale:
+        names = []
+        for name, (_, below, _, _) in LAYERS.items():
+            if stale(name) or set(names) & set(below):
+                names.append(name)
+        print(' '.join(names) or 'nothing to make')
+        output('stale', ' '.join(names))
+        return
+
+    def mark(name, **about):
+        entries = index()
+        if not about and name not in entries:
+            return
+        entry = {k: v for k, v in entries.get(name, {}).items() if k != 'from'}
+        INDEX.parent.mkdir(parents=True, exist_ok=True)
+        temporary = INDEX.with_suffix('.tmp')
+        temporary.write_text(json.dumps(entries | {name: entry | about}, indent=1, ensure_ascii=False) + '\n')
+        temporary.replace(INDEX)
+
+    # not made until its script is done, so that a run that is stopped, or fails, is gone on with
+    if args.remake:
+        for name in LAYERS:
+            mark(name)
+    scanned = False
+    for name, (command, *_) in LAYERS.items():
+        if not stale(name):
+            continue
+        if not args.remake:
+            mark(name)
+        start = time.time()
+        if name in SCANNED and not scanned:
+            extract_scan(args.drop_scan)
+            scanned = True
+            print(f'the laser scan: {time.time() - start:.0f} s', file=sys.stderr, flush=True)
+        if name == 'transit' and not feed:
+            # the timetable it had, if it is still here
+            from swissdata import CACHE
+            feed = index().get(name, {}).get('feed')
+            if feed and (CACHE / feed).exists():
+                command += ('--gtfs', CACHE / feed)
+            else:
+                feed = newest_timetable()
+        subprocess.run([sys.executable, SOURCE / command[0], *command[1:]], cwd=ROOT, check=True)
+        if not complete(name):
+            sys.exit(f'{name}: missing or incomplete output in {MADE}')
+        mark(name, **{'from': made_from(name)} | ({'feed': feed} if name == 'transit' and feed else {}))
+        output('made', 'true')   # after each, so that a run that fails later keeps this one
+        print(f'{name}: made in {time.time() - start:.0f} s', file=sys.stderr, flush=True)
+
+
+if __name__ == '__main__':
+    main()

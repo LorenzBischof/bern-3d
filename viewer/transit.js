@@ -1,0 +1,697 @@
+// The trams, buses and trains of the city, where the timetable has them at the time the viewer
+// shows (source/transit.py makes the file and says its format). Each trip runs
+// along its way between its stops: it waits at each stop, starts and brakes evenly, and keeps to
+// the timetable's times at the stops. Every body of every vehicle follows the way on its own, so
+// a tram bends round a curve. All of them are one BatchedMesh, one draw call.
+//
+// `update(clock)`, before each frame: clock is { date: 'YYYY-MM-DD', seconds after midnight,
+// live }. Live, the vehicles move on by themselves, and update says so while any is in view.
+import * as THREE from 'three';
+import { loadBinary, jsonHeader } from './layer.js';
+import { outdoors } from './city.js';
+import { createSteam } from './steam.js';
+import { vehicle, LEAF, PART, GEAR, SIGN_ASPECT } from './vehicles.js';
+import { tripPattern, tripDuration, successors, distanceAt, phase, pointAt } from './transit-motion.js';
+import { slice } from './slice.js';
+
+const VERSION = '';          // set by build/page.sh, as in city.js
+const FAR = 9000;            // m: beyond, a vehicle is too small to draw
+const MAX_INSTANCES = 2000;
+export const MAX_VERTICES = 90000;  // of the models, which tools/vehicles.test.mjs counts: with one that doesn't fit there are no vehicles at all
+
+// 2D world-space light grid (Forward+ in XZ) for vehicle headlights at night: a 64×64 RGBA8 grid
+// holds up to 4 headlight indices per cell (16 KB), and a 256×2 RGBA32F table holds each light's
+// world origin, range, forward direction and strength (8 KB). Skipped completely by day (hlStrength = 0).
+const HL_GRID = 64;
+const HL_MAX = 255;
+const HL_FAR = 1800;         // m from camera beyond which ground pools aren't binned
+const HL_CELL_MIN = 8;       // m minimum cell width (covers >= 512 m, bounds cells per beam)
+const BEAM = {
+  bus: { range: 24, power: 1.05 },
+  tram: { range: 28, power: 1.15 },
+  rail: { range: 40, power: 1.4 },
+};
+
+const hlGridData = new Uint8Array(HL_GRID * HL_GRID * 4);
+const hlGridTex = new THREE.DataTexture(hlGridData, HL_GRID, HL_GRID, THREE.RGBAFormat, THREE.UnsignedByteType);
+hlGridTex.needsUpdate = true;
+
+const hlLightData = new Float32Array((HL_MAX + 1) * 2 * 4);
+const hlLightTex = new THREE.DataTexture(hlLightData, HL_MAX + 1, 2, THREE.RGBAFormat, THREE.FloatType);
+hlLightTex.needsUpdate = true;
+
+export const headlightLook = {
+  hlGrid: { value: hlGridTex },
+  hlLights: { value: hlLightTex },
+  hlBounds: { value: new THREE.Vector4(0, 0, 0, HL_GRID) },
+  hlStrength: { value: 0 },
+};
+
+const HEADLIGHT_GLSL = /* glsl */`
+  uniform sampler2D hlGrid;
+  uniform sampler2D hlLights;
+  uniform vec4 hlBounds;
+  uniform float hlStrength;
+  vec3 evalHeadlight(int idx, vec3 p, vec3 n) {
+    vec4 p0 = texelFetch(hlLights, ivec2(idx, 0), 0);
+    vec4 p1 = texelFetch(hlLights, ivec2(idx, 1), 0);
+    vec3 rel = p - p0.xyz;
+    float range = p0.w;
+    float along = dot(rel, p1.xyz);
+    if (along <= -0.15 || along >= range) return vec3(0.0);
+    vec3 perp = rel - p1.xyz * along;
+    float dy = perp.y;
+    if (dy > 2.2 + along * 0.14 || dy < -3.0 - along * 0.12) return vec3(0.0);
+    float latSq = max(dot(perp, perp) - dy * dy, 0.0);
+    // Bright driving core + soft feathered spill across the ~0.7 m lamp spacing
+    float latEff = max(0.0, sqrt(latSq) - 0.35);
+    float halfW = 1.25 + along * 0.44;
+    if (latEff >= halfW) return vec3(0.0);
+    float u = latEff / halfW;
+    float w = 1.0 - u * u;
+    float w2 = w * w;
+    float horiz = 0.55 * w2 * w2 + 0.45 * w2;
+    // Dipped vertical beam: lights the road/tracks and lower walls ahead, cuts off above and below bridges
+    float vert = smoothstep(-3.0 - along * 0.12, -1.1 - along * 0.04, dy)
+               * (1.0 - smoothstep(0.6 + along * 0.06, 2.2 + along * 0.14, dy));
+    float t = along / range;
+    float distFade = 1.0 - t * t;
+    distFade = distFade * distFade * smoothstep(-0.15, 1.1, along) / (1.0 + 0.065 * along);
+    // Slightly lifted normal-angle reference so grazing asphalt stays legible out to 20–35 m
+    vec3 toLight = normalize((p0.xyz + vec3(0.0, 1.0, 0.0)) - p);
+    float ndl = max(dot(n, toLight), 0.0);
+    return vec3(1.0, 0.90, 0.72) * (p1.w * horiz * vert * distFade * ndl);
+  }
+  vec3 vehicleHeadlightIrradiance(vec3 p, vec3 n) {
+    vec2 g = (p.xz - hlBounds.xy) * hlBounds.z;
+    if (g.x < 0.0 || g.y < 0.0 || g.x >= hlBounds.w || g.y >= hlBounds.w) return vec3(0.0);
+    ivec4 ids = ivec4(texelFetch(hlGrid, ivec2(g), 0) * 255.0 + 0.5);
+    vec3 sum = vec3(0.0);
+    if (ids.x > 0) sum += evalHeadlight(ids.x - 1, p, n);
+    if (ids.y > 0) sum += evalHeadlight(ids.y - 1, p, n);
+    if (ids.z > 0) sum += evalHeadlight(ids.z - 1, p, n);
+    if (ids.w > 0) sum += evalHeadlight(ids.w - 1, p, n);
+    return sum * hlStrength;
+  }`;
+
+// Adds vehicle headlight illumination to any outdoor MeshLambertMaterial that provides a world-space
+// position varying `worldVar` (before earth curvature; a viewer that embeds the city can name its
+// own). Zero cost by day (hlStrength == 0).
+export function vehicleHeadlights(shader, worldVar = 'vCityWorld') {
+  Object.assign(shader.uniforms, headlightLook);
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', `#include <common>\n${HEADLIGHT_GLSL}`)
+    .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+      if (hlStrength > 0.0) {
+        vec3 hlN = normalize((vec4(geometryNormal, 0.0) * viewMatrix).xyz);
+        reflectedLight.directDiffuse += vehicleHeadlightIrradiance(${worldVar}, hlN) * diffuseColor.rgb;
+      }`);
+}
+
+function parse(buffer) {
+  let { head, at } = jsonHeader(buffer, 'CTRN', 'transit');
+  const take = (Type, n) => { const a = new Type(buffer, at, n); at += n * Type.BYTES_PER_ELEMENT; return a; };
+  const words = Math.ceil(head.days / 32);
+  const t = {
+    head,
+    calendars: take(Uint32Array, head.calendars * words), words,
+    hopFirst: take(Uint32Array, head.hops + 1),
+    points: take(Int32Array, head.points * 3),
+  };
+  t.seen = new Uint8Array(buffer, at, head.points);
+  at += head.points + (-head.points & 3);
+  t.stopFirst = take(Uint32Array, head.patterns + 1);
+  t.stopHop = take(Uint32Array, head.stops);
+  t.stopTimes = take(Int32Array, head.stops * 2);
+  t.patMeta = take(Uint16Array, head.patterns * 2);
+  t.trips = take(Int32Array, head.trips * 4);
+  return t;
+}
+
+// The vehicles' material: lit by the sun and the sky as the city is (`outdoorAmbient`), bent down
+// with the earth's curve (`curveProjection` in city.js), and extended with the city's rain veil and
+// haze (`extend`).
+// The side windows (`lit`.x, vehicles.js) are glass in panes PANE m long between pillars in the
+// band's colour, lit from inside at night; lamps (`lit`.y) glow in their colour, by day a little;
+// cab windscreens (`lit`.z) glow warmly at night without side pillars.
+//
+// Each instance's state is a texel of `vehicleState` (as the batch's own matrices): x how far its
+// doors are open (0 to 1), y its blinkers (1 left, 2 right), z whether it brakes, w the row of
+// its destination in `signs` + 1 (0: none). A Gurtenbahn's car: how far its doors on the right are open, and
+// on the left, and whether it runs. A steam locomotive's: w the m it has run, which turn its wheels. The vertices' `part` (vehicles.js) say what follows it:
+// the door leaves that open (a tram's or bus's on the right) move out by 7 cm, then apart by their share (part.y) of LEAF; blinkers
+// flash with `blink`,
+// the rear lamps brighten while it brakes, and the displays show their row of `signs`.
+const PANE = 1.4, PILLAR = 0.16;
+const GLASS = new THREE.Color('#1d2228'), INSIDE = new THREE.Color('#ffe8c8').multiplyScalar(0.22);
+const STATE_WIDTH = 64;
+const SIGN_COLS = 8, SIGN_H = 48, SIGN_W = SIGN_H * SIGN_ASPECT;
+function material(look, extend) {
+  const m = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+  m.customProgramCacheKey = () => (extend ? 'transit-city' : 'transit');
+  m.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, { glass: { value: GLASS }, inside: { value: INSIDE } }, look);
+    // lit by the sky as the buildings are, not by the sun alone, or their shaded sides are black
+    outdoors(shader);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        uniform float night, blink;
+        uniform vec3 glass, inside;
+        uniform sampler2D signs;
+        varying vec3 vLit;
+        varying float vAlong;
+        varying vec3 vPart;
+        varying vec4 vState;
+        varying float vKind;`)
+      // the pillars a pane apart, faded to their share of the band where they are under a pixel;
+      // a display black but for its text, in the LEDs' colour (the vertices')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        float along = vAlong / ${PANE.toFixed(2)}, blur = 2.0 * fwidth(along);
+        float edge = 1.0 - abs(fract(along) - 0.5) * 2.0;
+        float pane = mix(smoothstep(${(PILLAR / PANE).toFixed(3)} - blur, ${(PILLAR / PANE).toFixed(3)} + blur, edge),
+          ${(1 - PILLAR / PANE).toFixed(3)}, smoothstep(0.15, 0.4, blur)) * vLit.x;
+        diffuseColor.rgb = mix(diffuseColor.rgb, glass, pane);
+        float kind = floor(vKind + 0.5), row = max(vState.w - 1.0, 0.0);
+        vec2 cell = vec2(mod(row, ${SIGN_COLS}.0), floor(row / ${SIGN_COLS}.0));
+        vec2 signUv = vec2((cell.x + 0.02 + 0.96 * vPart.y) / ${SIGN_COLS}.0,
+          (cell.y + 0.96 - 0.92 * vPart.z) * ${SIGN_H}.0 / float(textureSize(signs, 0).y));
+        float isSign = kind == ${PART.sign}.0 ? 1.0 : 0.0;
+        vec3 led = diffuseColor.rgb * texture(signs, signUv).r * step(0.5, vState.w);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.012) + 0.15 * led, isSign);
+        if (kind == ${PART.run}.0) diffuseColor.rgb *= mix(0.12, 1.0, vState.z);   // a lamp that is out is dark glass`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        float flash = blink * (kind == ${PART.blinkLeft}.0 ? mod(vState.y, 2.0) : kind == ${PART.blinkRight}.0 ? floor(vState.y / 2.0) : 0.0);
+        // a funicular's bands: green on the side whose doors open, red on the other; those on the shut
+        // leaves (vPart.z) only there
+        float ownDoors = vPart.y > 0.5 ? vState.y : vState.x, otherDoors = vPart.y > 0.5 ? vState.x : vState.y;
+        vec3 bands = vPart.z > 0.5 ? vec3(1.0, 0.05, 0.03) * smoothstep(0.0, 0.2, otherDoors) * step(ownDoors, 0.0)
+          : vec3(0.05, 1.0, 0.2) * smoothstep(0.0, 0.2, ownDoors);
+        totalEmissiveRadiance += (pane + vLit.z) * night * inside + vLit.y * diffuseColor.rgb * (0.4 + 2.6 * night)
+          + isSign * led * (0.8 + 1.2 * night) + flash * vec3(1.0, 0.5, 0.06) * (1.6 + 1.4 * night)
+          + (kind == ${PART.brake}.0 ? vState.z : 0.0) * diffuseColor.rgb * (1.6 + 1.0 * night)
+          + (kind == ${PART.run}.0 ? vState.z : 0.0) * diffuseColor.rgb * (1.4 + 1.6 * night)
+          + (kind == ${PART.strip}.0 ? max(vState.x, vState.y) : 0.0) * vec3(1.0, 0.97, 0.9) * (1.2 + 0.8 * night)
+          + (kind == ${PART.band}.0 ? bands : vec3(0.0)) * (1.2 + 0.4 * night);`);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+        attribute vec3 lit;
+        attribute vec3 part;
+        uniform highp sampler2D vehicleState;
+        varying vec3 vLit;
+        varying float vAlong;
+        varying vec3 vPart;
+        varying vec4 vState;
+        varying float vKind;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vLit = lit;
+        vAlong = position.x;
+        vPart = part;
+        int stateId = int(getIndirectIndex(gl_DrawID)), stateWidth = textureSize(vehicleState, 0).x;
+        vState = texelFetch(vehicleState, ivec2(stateId % stateWidth, stateId / stateWidth), 0);
+        vKind = part.x * 255.0;
+        float kind = floor(vKind + 0.5);
+        if (kind >= ${PART.wheel}.0) {
+          // how far its train has run turns the wheels, the right side's cranks a quarter behind the left's
+          float turned = -mod(vState.w, ${(2 * Math.PI * GEAR.wheel).toFixed(6)}) / ${GEAR.wheel.toFixed(3)} + (position.y > 0.0 ? 0.0 : 1.570796);
+          vec2 crank = vec2(cos(turned), sin(turned));
+          if (kind == ${PART.wheel}.0) {
+            vec2 axle = vec2(part.y * 2.55 - 1.275, part.z * 0.6375), spoke = transformed.xz - axle;
+            transformed.xz = axle + vec2(crank.x * spoke.x - crank.y * spoke.y, crank.y * spoke.x + crank.x * spoke.y);
+          } else {
+            vec2 along = ${GEAR.crank.toFixed(3)} * (crank - vec2(1.0, 0.0));
+            transformed.xz += kind == ${PART.rod}.0 ? along : vec2(along.x * part.y, 0.0);
+          }
+        }
+        if (kind == ${PART.slideFore}.0 || kind == ${PART.slideAft}.0) {
+          float doorsOpen = position.y > 0.0 ? vState.y : vState.x;   // on the left only a funicular's
+          transformed.y += sign(position.y) * 0.07 * smoothstep(0.0, 0.3, doorsOpen);
+          transformed.x += (kind == ${PART.slideFore}.0 ? 1.0 : -1.0) * part.y * ${LEAF} * smoothstep(0.25, 1.0, doorsOpen);
+        }`);
+    extend?.(shader, 'transit');
+  };
+  return m;
+}
+
+// What a display shows of a headsign: the place without the city's own name, as Bern's trams
+// and buses show it ("Bern, Bahnhof" is "Bahnhof", "Bern Wankdorf, Bahnhof" "Wankdorf Bahnhof").
+const destination = (s) => s.replace(/\s*\((Tram|Bus)\)$/, '').replace(/^Bern,\s*/, '').replace(/^Bern (?=[^,]+,)/, '').replace(/,\s*/g, ' ');
+
+// The displays' texts, line and destination, each in a cell SIGN_W × SIGN_H of one texture (the
+// text's brightness, one byte a pixel), drawn once when the timetable comes. `texts` is a list of
+// [line, headsign].
+function signAtlas(texts) {
+  const W = SIGN_COLS * SIGN_W, H = Math.max(1, Math.ceil(texts.length / SIGN_COLS)) * SIGN_H;
+  const ctx = new OffscreenCanvas(W, H).getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.textBaseline = 'middle';
+  texts.forEach(([line, headsign], i) => {
+    const x = (i % SIGN_COLS) * SIGN_W, y = Math.floor(i / SIGN_COLS) * SIGN_H, to = destination(headsign);
+    ctx.font = `bold ${SIGN_H * 0.62}px sans-serif`;
+    const lw = ctx.measureText(line).width, gap = SIGN_H * 0.3;
+    ctx.font = `${SIGN_H * 0.56}px sans-serif`;
+    const tw = ctx.measureText(to).width, k = Math.min(1, (SIGN_W - 12) / (lw + gap + tw));
+    ctx.setTransform(k, 0, 0, 1, x + 6, y + SIGN_H / 2 + 1);
+    ctx.font = `bold ${SIGN_H * 0.62}px sans-serif`;
+    ctx.fillText(line, 0, 0);
+    ctx.font = `${SIGN_H * 0.56}px sans-serif`;
+    ctx.fillText(to, lw + gap, 0);
+  });
+  // the text's coverage, as its alpha on a transparent canvas
+  const rgba = ctx.getImageData(0, 0, W, H).data, data = new Uint8Array(W * H);
+  for (let i = 0; i < data.length; i++) data[i] = rgba[4 * i + 3];
+  const tex = new THREE.DataTexture(data, W, H, THREE.RedFormat, THREE.UnsignedByteType);
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+// The vehicles of `city` (createCity), to be added to the same scene. Its first view is waited for
+// before the timetable is downloaded (1.5 MB, which would hold up the city's squares on a slow line)
+// and the vehicles are built.
+export function createTransit({ url, city, camera, extend }) {
+  const group = new THREE.Group();
+  group.name = 'transit';
+  group.matrixAutoUpdate = false;
+  const stateData = new Float32Array(STATE_WIDTH * Math.ceil(MAX_INSTANCES / STATE_WIDTH) * 4);
+  const stateTexture = new THREE.DataTexture(stateData, STATE_WIDTH, stateData.length / 4 / STATE_WIDTH, THREE.RGBAFormat, THREE.FloatType);
+  stateTexture.needsUpdate = true;
+  const look = { night: { value: 0 }, vehicleState: { value: stateTexture }, signs: { value: null }, blink: { value: 0 } };
+  const night = look.night;
+  const mesh = new THREE.BatchedMesh(MAX_INSTANCES, MAX_VERTICES, 0, material(look, extend));
+  mesh.name = 'transit: vehicles';
+  mesh.userData.outside = true;
+  mesh.sortObjects = false;
+  // each body is culled on its own (perObjectFrustumCulled); the batch's sphere isn't kept up to date
+  mesh.frustumCulled = false;
+  group.add(mesh);
+  const steam = createSteam({ group, shade: outdoors, extend });
+  const geometries = new Map();
+  const addGeometry = (key, make) => {
+    if (!geometries.has(key)) {
+      const g = make();
+      geometries.set(key, mesh.addGeometry(g));
+      g.dispose();
+    }
+    return geometries.get(key);
+  };
+
+  // `ready` once the vehicles are built too, which takes a while in slices (slice.js)
+  let data = null, ready = false, first = 0, maxDuration = 0, maxTripEnd = 0, tripEnd = null, failed = null;
+  let types = [], patterns = [], pools = [], used = null, prevUsed = null, signRow = null;
+  const inverse = new THREE.Matrix4();
+  // after the tiles, which show more of the city for the same bytes
+  const loading = city.firstView.then(() => loadBinary(url.includes('?') ? url : url + VERSION)).then(async (buffer) => {
+    data = parse(buffer);
+    const [y, m, d] = data.head.first.split('-').map(Number);
+    first = Date.UTC(y, m - 1, d) / 864e5;
+    group.matrix.copy(city.frame).multiply(new THREE.Matrix4().makeTranslation(data.head.origin[0], data.head.origin[1], 0));
+    group.updateMatrixWorld(true);
+    inverse.copy(group.matrixWorld).invert();
+    const pats = data.head.patterns;
+    const duration = new Int32Array(pats);
+    for (let p = 0; p < pats; p++) duration[p] = tripDuration(data, p);
+    tripEnd = new Int32Array(data.head.trips);
+    for (let i = 0; i < data.head.trips; i++) {
+      const end = data.trips[4 * i + 2] + duration[data.trips[4 * i]];
+      tripEnd[i] = end;
+      if (end - data.trips[4 * i + 2] > maxDuration) maxDuration = end - data.trips[4 * i + 2];
+      if (end > maxTripEnd) maxTripEnd = end;
+    }
+    // every kind of vehicle's bodies, before the first frame they are in, so none is added while
+    // drawing; a kind at a time, letting frames through
+    types = [];
+    for (const name of data.head.types) {
+      await slice();
+      const v = vehicle(name, addGeometry);
+      const beam = BEAM[v.mode];
+      // a train stands in the middle of its platform, a tram or bus with its front past the stop
+      types.push({ ...v, ahead: v.mode === 'rail' ? v.length / 2 : 4, radius: v.length / 2 + 5,
+        beamRange: beam.range, beamPower: beam.power });
+    }
+    // the displays' texts: each line and headsign that a tram or bus shows
+    signRow = new Uint16Array(pats);
+    const texts = new Map();
+    for (let i = 0; i < data.head.trips; i++) {
+      const p = data.trips[4 * i];
+      if (signRow[p] || types[data.trips[4 * i + 3]].mode === 'rail') continue;
+      const line = data.head.lines[data.patMeta[2 * p]], to = data.head.headsigns[data.patMeta[2 * p + 1]], key = `${line}\n${to}`;
+      if (!texts.has(key)) texts.set(key, { row: texts.size + 1, text: [line, to] });
+      signRow[p] = texts.get(key).row;
+    }
+    look.signs.value = signAtlas([...texts.values()].map((t) => t.text));
+    patterns = new Array(pats);
+    pools = Array.from({ length: geometries.size }, () => []);
+    used = new Uint16Array(geometries.size);
+    prevUsed = new Uint16Array(geometries.size);
+    ready = true;
+  }).catch((err) => { failed = err; console.warn(`no transit: ${err.message}`); });
+
+  // a date outside the timetable's year takes the same weekday in it
+  const wrapDay = (d) => {
+    const n = data.head.days;
+    if (d < 0) d += Math.ceil(-d / 7) * 7;
+    if (d >= n) d -= Math.ceil((d - n + 1) / 7) * 7;
+    return d;
+  };
+  const runs = (trip, day) => {
+    const c = data.trips[4 * trip + 1];
+    return (data.calendars[c * data.words + (day >> 5)] >>> (day & 31)) & 1;
+  };
+  // the trips of a day, by when they start (the file has them so), and which of them go on as another
+  // one (`next`) or took over from one (`previous`), made once a day
+  const days = new Map();
+  const tripsOn = (day) => {
+    if (!days.has(day)) {
+      const list = [];
+      for (let i = 0; i < data.head.trips; i++) if (runs(i, day)) list.push(i);
+      if (days.size > 3) days.delete(days.keys().next().value);
+      const next = successors(data, list), previous = new Map([...next].map(([i, j]) => [j, i]));
+      days.set(day, { list, next, previous });
+    }
+    return days.get(day);
+  };
+  // the first of a day's trips that starts at s or later
+  const firstFrom = (list, s) => {
+    let lo = 0, hi = list.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (data.trips[4 * list[m] + 2] < s) lo = m + 1; else hi = m; }
+    return lo;
+  };
+
+  const patternOf = (i) => patterns[data.trips[4 * i]] ??= tripPattern(data, data.trips[4 * i], types[data.trips[4 * i + 3]].mode);
+  // When trip j takes over trip i's vehicle at their stop (`successors`), halfway between i's arrival
+  // and j's departure; NaN if j leaves before i is there, and both are shown.
+  const takeover = (i, j) => {
+    const reach = data.trips[4 * i + 2] + patternOf(i).hops.at(-1).t1, leave = data.trips[4 * j + 2] + patternOf(j).hops[0].t0;
+    return reach <= leave ? (reach + leave) / 2 : NaN;
+  };
+
+  const pf = new THREE.Vector3(), pr = new THREE.Vector3(), fwd = new THREE.Vector3(), left = new THREE.Vector3();
+  const upv = new THREE.Vector3(), centre = new THREE.Vector3(), hlPos = new THREE.Vector3(), hlDir = new THREE.Vector3();
+  const sphere = new THREE.Sphere(), matrix = new THREE.Matrix4(), frustum = new THREE.Frustum();
+  const projScreen = new THREE.Matrix4(), lastProjScreen = new THREE.Matrix4();
+  const UP = new THREE.Vector3(0, 0, 1);
+  const camLocal = new THREE.Vector3();
+  const place = (geometryId) => {
+    const pool = pools[geometryId];
+    const k = used[geometryId];
+    if (k < pool.length) { used[geometryId] = k + 1; mesh.setVisibleAt(pool[k], true); return pool[k]; }
+    if (mesh.instanceCount >= MAX_INSTANCES) return null;
+    const id = mesh.addInstance(geometryId);
+    pool.push(id);
+    used[geometryId] = k + 1;
+    return id;
+  };
+
+  // active trips at the current timestamp (reused slots, no per-frame allocation); each vehicle's
+  // bodies are placed into the batch only once it enters the frustum, then toggled by visibility
+  const active = [];
+  let activeCount = 0;
+  const collectDay = (onDay, s) => {
+    const { list, next, previous } = tripsOn(onDay), end = firstFrom(list, s + 1), trips = data.trips;
+    for (let k = firstFrom(list, s - maxDuration); k < end; k++) {
+      const i = list[k];
+      if (tripEnd[i] <= s) continue;
+      if (next.has(i) && s >= takeover(i, next.get(i))) continue;
+      if (previous.has(i) && s < takeover(previous.get(i), i)) continue;
+      const p = trips[4 * i], v = types[trips[4 * i + 3]], { path, hops } = patternOf(i);
+      const tau = s - trips[4 * i + 2], front = distanceAt(hops, tau) + v.ahead;
+      pointAt(path, front - v.length / 2, centre);
+      let a = active[activeCount];
+      if (!a) active[activeCount] = a = { trip: 0, p: 0, v: null, path: null, hops: null, tau: 0, front: 0, cx: 0, cy: 0, cz: 0,
+        placed: false, visible: false, ids: [], count: 0, hlOk: false, hlOx: 0, hlOy: 0, hlOz: 0, hlFx: 0, hlFy: 0, hlFz: 0 };
+      a.trip = i; a.p = p; a.v = v; a.path = path; a.hops = hops; a.tau = tau; a.front = front;
+      a.cx = centre.x; a.cy = centre.y; a.cz = centre.z;
+      a.placed = false; a.visible = false; a.count = 0; a.hlOk = false;
+      activeCount++;
+    }
+  };
+  // A tram's or bus's doors, blinkers and brake lights by what it does (`phase`): the doors open
+  // from 1.5 s after it stops, over 2.5 s, and are shut 2 s before it leaves; it blinks left from
+  // 4 s before it leaves a stop to 4 s after (a bus pulling out), or towards a turn: where the way
+  // 24 to 30 m ahead of its front turns more than TURN from the last 6 m.
+  const TURN = Math.cos(35 * Math.PI / 180);
+  const ta = new THREE.Vector3(), tb = new THREE.Vector3();
+  const heading = (path, d0, d1, out) => { pointAt(path, d0, ta); pointAt(path, d1, tb); return out.set(tb.x - ta.x, tb.y - ta.y, 0).normalize(); };
+  const fwdNow = new THREE.Vector3(), fwdAhead = new THREE.Vector3();
+  const stateOf = (a, out) => {
+    out[0] = out[1] = out[2] = 0;
+    out[3] = signRow[a.p];
+    if (a.v.geared) out[3] = distanceAt(a.hops, a.tau);
+    if (a.v.mode === 'rail' && !a.v.runLights) return out;
+    const now = phase(a.hops, a.tau);
+    if (now.stand) out[0] = THREE.MathUtils.clamp(Math.min(now.since - 1.5, now.until - 2) / 2.5, 0, 1);
+    if (a.v.runLights) {
+      // The Gurtenbahn: its lamps are lit while it runs. At an end it lets people out on the left, then in on
+      // the other side, which is the left of the way it leaves; where the cars pass, towards the platform
+      const side = now.since === Infinity || now.until === Infinity ? 1 : a.v.opens;
+      if (side > 0) { out[1] = out[0]; out[0] = 0; }
+      out[2] = now.stand ? 0 : 1;
+      out[3] = 0;
+      return out;
+    }
+    out[2] = now.stand || now.braking ? 1 : 0;
+    if (!now.stand || now.until < 4) {
+      heading(a.path, a.front - 6, a.front, fwdNow);
+      heading(a.path, a.front + 24, a.front + 30, fwdAhead);
+      if (fwdNow.dot(fwdAhead) < TURN) out[1] = fwdNow.x * fwdAhead.y - fwdNow.y * fwdAhead.x > 0 ? 1 : 2;
+      else if (a.v.mode === 'bus' && (now.stand || now.since < 4)) out[1] = 1;
+    }
+    return out;
+  };
+  // where a steam locomotive's chimney is and was, for steam.js (one train at a time: there is one)
+  const steamMiddle = new THREE.Vector3();
+  const steamOf = ({ path, hops, tau, v, cx, cy, cz }) => ({
+    now: tau, middle: steamMiddle.set(cx, cy, cz),
+    speed: (s) => (distanceAt(hops, s + 0.1) - distanceAt(hops, s - 0.1)) / 0.2,
+    chimney(s, out) {
+      const seen = pointAt(path, distanceAt(hops, s) + v.ahead - v.steam.back, out);
+      out.z += v.steam.up;
+      return seen;
+    },
+  });
+  const state = [0, 0, 0, 0];
+  const placeEntry = (a) => {
+    const { v, path, front, ids } = a;
+    stateOf(a, state);
+    let count = 0;
+    a.hlOk = false;
+    for (let j = 0; j < v.bodies.length; j++) {
+      const b = v.bodies[j];
+      const seenF = pointAt(path, front - b.front, pf), seenR = pointAt(path, front - b.front - b.length, pr);
+      if (!seenF || !seenR) continue;
+      fwd.subVectors(pf, pr);
+      if (fwd.lengthSq() < 1e-6) continue;
+      fwd.normalize();
+      left.crossVectors(UP, fwd).normalize();
+      upv.crossVectors(fwd, left);
+      centre.addVectors(pf, pr).multiplyScalar(0.5);
+      matrix.makeBasis(fwd, left, upv).setPosition(centre);
+      const id = place(b.id);
+      if (id === null) continue;
+      mesh.setMatrixAt(id, matrix);
+      stateData.set(state, 4 * id);
+      ids[count++] = id;
+      if (j === 0) {
+        hlPos.copy(pf).addScaledVector(upv, v.lampZ).applyMatrix4(group.matrixWorld);
+        hlDir.copy(fwd).transformDirection(group.matrixWorld);
+        a.hlOx = hlPos.x; a.hlOy = hlPos.y; a.hlOz = hlPos.z;
+        a.hlFx = hlDir.x; a.hlFy = hlDir.y; a.hlFz = hlDir.z;
+        a.hlOk = !v.runLights || state[2] > 0;
+      }
+    }
+    a.count = count;
+    a.placed = true;
+    a.visible = true;
+  };
+
+  // Scratch list of visible headlights for binning into the 64×64 XZ grid (zero per-frame allocations)
+  const hlItems = [];
+  let hlCount = 0, lightsDirty = false;
+  const rebuildHeadlights = () => {
+    lightsDirty = false;
+    if (night.value <= 0) {
+      hlCount = 0;
+      headlightLook.hlStrength.value = 0;
+      return;
+    }
+    const [camX, camY, camZ] = camera.matrixWorld.elements.slice(12);
+    let count = 0, minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let k = 0; k < activeCount && count < HL_MAX; k++) {
+      const a = active[k];
+      if (!a.visible || !a.hlOk) continue;
+      const dx = a.hlOx - camX, dy = a.hlOy - camY, dz = a.hlOz - camZ;
+      const maxD = HL_FAR + a.v.beamRange;
+      if (dx * dx + dy * dy + dz * dz > maxD * maxD) continue;
+      const ox = a.hlOx, oy = a.hlOy, oz = a.hlOz;
+      const fx = a.hlFx, fy = a.hlFy, fz = a.hlFz;
+      const range = a.v.beamRange, power = a.v.beamPower;
+      const hLen = Math.hypot(fx, fz) || 1, hx = fx / hLen, hz = fz / hLen;
+      const rx = -hz, rz = hx;
+      const farW = 1.6 + range * 0.44;
+      const bx0 = ox - fx * 0.2, bz0 = oz - fz * 0.2;
+      const fx0 = ox + fx * range, fz0 = oz + fz * range;
+      const bMinX = Math.min(bx0 - rx * 1.65, bx0 + rx * 1.65, fx0 - rx * farW, fx0 + rx * farW);
+      const bMaxX = Math.max(bx0 - rx * 1.65, bx0 + rx * 1.65, fx0 - rx * farW, fx0 + rx * farW);
+      const bMinZ = Math.min(bz0 - rz * 1.65, bz0 + rz * 1.65, fz0 - rz * farW, fz0 + rz * farW);
+      const bMaxZ = Math.max(bz0 - rz * 1.65, bz0 + rz * 1.65, fz0 - rz * farW, fz0 + rz * farW);
+      if (bMinX < minX) minX = bMinX;
+      if (bMaxX > maxX) maxX = bMaxX;
+      if (bMinZ < minZ) minZ = bMinZ;
+      if (bMaxZ > maxZ) maxZ = bMaxZ;
+      let it = hlItems[count];
+      if (!it) hlItems[count] = it = {};
+      it.ox = ox; it.oy = oy; it.oz = oz; it.range = range;
+      it.fx = fx; it.fy = fy; it.fz = fz; it.power = power;
+      it.hx = hx; it.hz = hz; it.rx = rx; it.rz = rz;
+      it.bMinX = bMinX; it.bMaxX = bMaxX; it.bMinZ = bMinZ; it.bMaxZ = bMaxZ;
+      count++;
+    }
+    hlCount = count;
+    if (count === 0) {
+      headlightLook.hlStrength.value = 0;
+      return;
+    }
+    const span = Math.max(maxX - minX, maxZ - minZ, HL_GRID * HL_CELL_MIN);
+    const cellSize = span / HL_GRID, invCell = 1 / cellSize, pad = 0.72 * cellSize;
+    const origX = (minX + maxX - span) * 0.5, origZ = (minZ + maxZ - span) * 0.5;
+    headlightLook.hlBounds.value.set(origX, origZ, invCell, HL_GRID);
+    hlGridData.fill(0);
+    const row1 = (HL_MAX + 1) * 4;
+    for (let k = 0; k < count; k++) {
+      const it = hlItems[k], o0 = k * 4, o1 = row1 + o0;
+      hlLightData[o0] = it.ox; hlLightData[o0 + 1] = it.oy; hlLightData[o0 + 2] = it.oz; hlLightData[o0 + 3] = it.range;
+      hlLightData[o1] = it.fx; hlLightData[o1 + 1] = it.fy; hlLightData[o1 + 2] = it.fz; hlLightData[o1 + 3] = it.power;
+      const ix0 = Math.max(0, Math.floor((it.bMinX - origX) * invCell));
+      const ix1 = Math.min(HL_GRID - 1, Math.floor((it.bMaxX - origX) * invCell));
+      const iz0 = Math.max(0, Math.floor((it.bMinZ - origZ) * invCell));
+      const iz1 = Math.min(HL_GRID - 1, Math.floor((it.bMaxZ - origZ) * invCell));
+      const id = k + 1;
+      for (let iz = iz0; iz <= iz1; iz++) {
+        const cz = origZ + (iz + 0.5) * cellSize - it.oz;
+        for (let ix = ix0; ix <= ix1; ix++) {
+          const cx = origX + (ix + 0.5) * cellSize - it.ox;
+          const along = cx * it.hx + cz * it.hz;
+          if (along < -0.2 - pad || along > it.range + pad) continue;
+          const lat = Math.abs(cx * it.rx + cz * it.rz);
+          if (lat > 1.6 + Math.max(0, along) * 0.44 + pad) continue;
+          const base = (iz * HL_GRID + ix) * 4;
+          if (hlGridData[base] === 0) hlGridData[base] = id;
+          else if (hlGridData[base + 1] === 0) hlGridData[base + 1] = id;
+          else if (hlGridData[base + 2] === 0) hlGridData[base + 2] = id;
+          else if (hlGridData[base + 3] === 0) hlGridData[base + 3] = id;
+        }
+      }
+    }
+    hlGridTex.needsUpdate = true;
+    hlLightTex.needsUpdate = true;
+    headlightLook.hlStrength.value = night.value;
+  };
+
+  let shown = 0, cachedDate = null, cachedDay = -1, cachedPrevDay = -1, lastDay = -1, lastSeconds = NaN;
+  return {
+    group,
+    get loading() { return !ready && !failed; },
+    get shown() { return shown; },
+    // how dark it is, 0 by day to 1 at night: the windows and headlights light up
+    setNight(amount) {
+      if ((night.value > 0) !== (amount > 0)) lightsDirty = true;
+      night.value = amount;
+      headlightLook.hlStrength.value = hlCount > 0 ? amount : 0;
+    },
+    // for debugging: what runs now within FAR, with the middle of each in the scene, which way it
+    // heads, how far its doors are open, its blinkers and brake lights
+    vehicles() {
+      const out = [];
+      for (let k = 0; k < activeCount; k++) {
+        const a = active[k], maxD = FAR + a.v.length;
+        const dx = a.cx - camLocal.x, dy = a.cy - camLocal.y, dz = a.cz - camLocal.z;
+        if (dx * dx + dy * dy + dz * dz > maxD * maxD) continue;
+        const type = data.head.types[data.trips[4 * a.trip + 3]];
+        const at = centre.set(a.cx, a.cy, a.cz).applyMatrix4(group.matrixWorld);
+        const [doors, blink, brake] = stateOf(a, [0, 0, 0, 0]);
+        heading(a.path, a.front - 10, a.front, fwdNow).transformDirection(group.matrixWorld);
+        out.push({ trip: a.trip, type, line: data.head.lines[data.patMeta[2 * a.p]], to: data.head.headsigns[data.patMeta[2 * a.p + 1]],
+          at: at.toArray().map((x) => Math.round(x * 10) / 10), heading: fwdNow.toArray().map((x) => Math.round(x * 100) / 100),
+          doors: Math.round(doors * 100) / 100, blink: ['', 'left', 'right'][blink], brake: !!brake });
+      }
+      return out;
+    },
+    loaded: loading,
+    update(clock) {
+      if (!ready) return false;
+      if (group.matrixWorldNeedsUpdate) {
+        group.updateMatrixWorld();
+        inverse.copy(group.matrixWorld).invert();
+      }
+      if (clock.date !== cachedDate) {
+        cachedDate = clock.date;
+        const [y, m, d] = clock.date.split('-').map(Number);
+        cachedDay = wrapDay(Date.UTC(y, m - 1, d) / 864e5 - first);
+        cachedPrevDay = wrapDay(cachedDay - 1);
+      }
+      projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(group.matrixWorld);
+      let viewChanged = lastDay < 0;
+      if (!viewChanged) {
+        const a = projScreen.elements, b = lastProjScreen.elements;
+        for (let k = 0; k < 16; k++) if (a[k] !== b[k]) { viewChanged = true; break; }
+      }
+      const timeChanged = cachedDay !== lastDay || clock.seconds !== lastSeconds;
+      if (!timeChanged && !viewChanged && !lightsDirty) return clock.live && shown > 0;
+      if (viewChanged) {
+        lastProjScreen.copy(projScreen);
+        camLocal.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(inverse);
+        frustum.setFromProjectionMatrix(projScreen);
+      }
+      if (timeChanged) {
+        lastDay = cachedDay;
+        lastSeconds = clock.seconds;
+        // blinkers at 1.5 Hz, by the clock: a time held holds them too
+        look.blink.value = (clock.seconds * 1.5) % 1 < 0.5 ? 1 : 0;
+        prevUsed.set(used);
+        used.fill(0);
+        activeCount = 0;
+        // trips of the day running now, and of the day before running past midnight
+        collectDay(cachedDay, clock.seconds);
+        if (clock.seconds + 86400 <= maxTripEnd) collectDay(cachedPrevDay, clock.seconds + 86400);
+      }
+      let inView = 0, visChanged = false, steaming = null;
+      const cx = camLocal.x, cy = camLocal.y, cz = camLocal.z, beamPad = night.value > 0 ? 1 : 0;
+      for (let k = 0; k < activeCount; k++) {
+        const a = active[k], v = a.v, maxD = FAR + v.length;
+        const dx = a.cx - cx, dy = a.cy - cy, dz = a.cz - cz;
+        const want = dx * dx + dy * dy + dz * dz <= maxD * maxD
+          && (sphere.center.set(a.cx, a.cy, a.cz), sphere.radius = v.radius + beamPad * v.beamRange, frustum.intersectsSphere(sphere));
+        if (want) {
+          if (!a.placed) { placeEntry(a); visChanged = true; }
+          else if (!a.visible) {
+            for (let j = 0; j < a.count; j++) mesh.setVisibleAt(a.ids[j], true);
+            a.visible = true;
+            visChanged = true;
+          }
+          inView += a.count;
+          if (v.steam) steaming = a;
+        } else if (a.visible) {
+          for (let j = 0; j < a.count; j++) mesh.setVisibleAt(a.ids[j], false);
+          a.visible = false;
+          visChanged = true;
+        }
+      }
+      if (timeChanged) {
+        for (let g = 0; g < pools.length; g++) {
+          const pool = pools[g];
+          for (let k = used[g]; k < prevUsed[g]; k++) mesh.setVisibleAt(pool[k], false);
+        }
+      }
+      if (visChanged) stateTexture.needsUpdate = true;
+      // chosen by how far they are from the camera, so again when it moves, also with the clock held
+      if (timeChanged || visChanged || lightsDirty || (viewChanged && night.value > 0)) rebuildHeadlights();
+      steam.update(steaming && steamOf(steaming), camLocal);
+      mesh.visible = inView > 0;
+      shown = inView;
+      return clock.live && inView > 0;
+    },
+  };
+}

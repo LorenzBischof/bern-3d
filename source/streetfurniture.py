@@ -1,0 +1,269 @@
+"""What stands in the city's streets, from OpenStreetMap, on the city's ground (tiles/made/ground, so
+build that first): tiles/made/furniture/, one file a square of 1 km in the buildings' format
+(pack.py), each part of a thing with EGID 0 and its colour on all its faces; and
+tiles/made/lamps.bin, the street lamps, which the viewer draws itself (viewer/lamps.js), so that they
+glow at night.
+
+    nix develop -c python3 source/streetfurniture.py
+
+Benches, bins, post boxes, fire hydrants,
+recycling points, bike stands and picnic tables (nodes), as plain shapes of usual sizes turned to the nearest
+road; traffic signals, moved from the road, where OpenStreetMap has them, to the nearest edge of a
+sidewalk or island (the cadastral survey's) within SIGNAL_REACH, one at each corner; and the street
+lamps, their height where it is mapped, else LAMP_HEIGHT. The sizes are a likeness, not measured,
+and the same everywhere in the city. Toboggan runs and towers come from attractions.py. Fences, walls and hedges are not drawn (yet).
+
+tiles/made/lamps.bin: b'CLMP', uint32 version, uint32 count; then for each lamp east and north from
+ORIGIN, the ground's height and the lamp's height, in cm (int32)."""
+import hashlib, math, struct, sys
+import xml.etree.ElementTree as ET
+from collections import defaultdict
+
+import numpy as np
+import shapely
+
+import attractions
+from city_ground import ORIGIN, Ground
+from pack import pack
+import osm
+from transit import Decks
+from survey import SOURCE as SURVEY, objects as survey_objects
+from swissdata import MADE, to_lv95, write_index
+
+MAGIC, VERSION = b'CLMP', 1
+LAMP_HEIGHT = 6.0    # m, where OpenStreetMap has none (a guess)
+SIGNAL_REACH = 15    # m from where OpenStreetMap has a signal to the sidewalk's edge it stands on
+SIGNAL_APART = 4     # m: one signal at a corner
+STEP = 0.5           # m: a corner this far off the ground at the middle is over a wall or an edge
+SINK = 0.2           # m a thing reaches into the ground, so that none stands in the air on a slope
+ROADS = {'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential',
+         'living_street', 'service', 'primary_link', 'secondary_link', 'tertiary_link'}
+# colours, sRGB
+METAL, DARK, WOOD = (138, 141, 143), (62, 66, 70), (156, 123, 91)
+YELLOW, RED, BIN = (242, 194, 0), (184, 72, 58), (93, 106, 95)
+FILTER = ['n/highway=street_lamp,traffic_signals', 'n/crossing=traffic_signals',
+          'n/amenity=bench,waste_basket,post_box,recycling,bicycle_parking', 'n/emergency=fire_hydrant',
+          'n/leisure=picnic_table', 'w/highway=' + ','.join(sorted(ROADS)), *attractions.FILTER]
+SOURCES = {
+    'OpenStreetMap (street furniture and lamps)': {'url': osm.URL, 'licence': '© OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright'},
+    'Cadastral survey, land cover (the sidewalks, for the signals)': SURVEY,
+}
+
+
+def read_osm(path):
+    """OpenStreetMap's XML: the nodes as {id: (east, north, tags)} and the ways as [(tags, [node id,
+    ...])]."""
+    root = ET.parse(path).getroot()
+    if root.tag != 'osm':
+        raise ValueError(f'{path} is not an OSM XML extract')
+    tags = lambda el: {t.get('k'): t.get('v') for t in el.findall('tag')}
+    nodes = {nd.get('id'): (*to_lv95(float(nd.get('lat')), float(nd.get('lon'))), tags(nd)) for nd in root.iter('node')}
+    ways = [(tags(way), [r.get('ref') for r in way.findall('nd')]) for way in root.iter('way')]
+    return nodes, ways
+
+
+class Things:
+    """The parts of the things of a square: (surfaces, colour), each surface ('RoofSurface', its
+    corners (east, north, height)), all faces 'RoofSurface' so that they take the part's colour."""
+
+    def __init__(self, ground):
+        self.ground, self.parts = ground, []
+        self.middle = math.nan   # the ground's height at the middle of the thing being added
+
+    def standing(self, ring, base, top, colour):
+        """A prism on the ring (counter-clockwise from above) from `base` to `top` m above the
+        ground under each corner (but where that is a STEP away, as beside a wall, under the thing's
+        middle), reaching SINK into it where it stands on it."""
+        g = [self.middle if abs(h - self.middle) > STEP else h for h in self.ground.heights(np.array(ring))]
+        low = [h + base - (SINK if base == 0 else 0) for h in g]
+        high = [h + top for h in g]
+        n = len(ring)
+        surfaces = [('RoofSurface', [(*ring[k], low[k]), (*ring[(k + 1) % n], low[(k + 1) % n]),
+                                     (*ring[(k + 1) % n], high[(k + 1) % n]), (*ring[k], high[k])]) for k in range(n)]
+        surfaces.append(('RoofSurface', [(*p, h) for p, h in zip(ring, high)]))
+        self.parts.append((surfaces, colour))
+
+    def box(self, e, n, along, length, width, base, top, colour):
+        """A box `length` along the direction `along` (radians from east)."""
+        c, s = math.cos(along), math.sin(along)
+        ring = [(e + c * dl - s * dw, n + s * dl + c * dw) for dl, dw in
+                ((-length / 2, -width / 2), (length / 2, -width / 2), (length / 2, width / 2), (-length / 2, width / 2))]
+        self.standing(ring, base, top, colour)
+
+    def post(self, e, n, r, base, top, colour, sides=8):
+        self.standing([(e + r * math.cos(k * 2 * math.pi / sides), n + r * math.sin(k * 2 * math.pi / sides))
+                       for k in range(sides)], base, top, colour)
+
+
+def thing(T, kind, e, n, a):
+    """One thing at (e, n), turned to `a` (radians from east, along the nearest road)."""
+    if kind == 'bench':
+        T.box(e, n, a, 1.8, 0.45, 0.42, 0.47, WOOD)
+        c, s = math.cos(a + math.pi / 2), math.sin(a + math.pi / 2)
+        T.box(e - c * 0.22, n - s * 0.22, a, 1.8, 0.05, 0.5, 0.85, WOOD)
+    elif kind == 'picnic_table':
+        c, s = math.cos(a + math.pi / 2), math.sin(a + math.pi / 2)
+        T.box(e, n, a, 1.8, 0.75, 0.71, 0.76, WOOD)
+        for side in (-0.7, 0.7):
+            T.box(e + c * side, n + s * side, a, 1.8, 0.28, 0.41, 0.46, WOOD)
+        for end in (-0.65, 0.65):
+            T.box(e + math.cos(a) * end, n + math.sin(a) * end, a, 0.08, 1.5, 0.0, 0.41, WOOD)
+            T.box(e + math.cos(a) * end, n + math.sin(a) * end, a, 0.08, 0.6, 0.41, 0.71, WOOD)
+    elif kind == 'waste_basket':
+        T.post(e, n, 0.2, 0, 0.9, BIN)
+    elif kind == 'post_box':
+        T.post(e, n, 0.05, 0, 0.7, DARK, 6)
+        T.box(e, n, a, 0.45, 0.35, 0.7, 1.3, YELLOW)
+    elif kind == 'fire_hydrant':
+        T.post(e, n, 0.11, 0, 0.8, RED)
+    elif kind == 'recycling':
+        T.box(e, n, a, 1.5, 1.5, 0, 1.6, BIN)
+    elif kind == 'bicycle_parking':
+        c, s = math.cos(a), math.sin(a)
+        for k in range(-2, 3):
+            T.box(e + c * k * 0.8, n + s * k * 0.8, a + math.pi / 2, 0.7, 0.05, 0, 0.75, METAL)
+    elif kind == 'traffic_signals':
+        T.post(e, n, 0.06, 0, 3.0, DARK, 6)
+        T.box(e, n, a, 0.3, 0.25, 2.1, 3.0, DARK)
+
+
+def placed(T, kind, e, n, a):
+    """Adds a thing as thing() does, and whether it did: not where a corner of it is off the ground."""
+    before = len(T.parts)
+    T.middle = T.ground.heights(np.array([(e, n)]))[0]
+    thing(T, kind, e, n, a)
+    if all(math.isfinite(z) for surfaces, _ in T.parts[before:] for _, ring in surfaces for _, _, z in ring):
+        return True
+    del T.parts[before:]
+    return False
+
+
+def kind_of(tags):
+    if tags.get('amenity') in ('bench', 'waste_basket', 'post_box', 'recycling', 'bicycle_parking'):
+        return tags['amenity']
+    if tags.get('leisure') == 'picnic_table':
+        return 'picnic_table'
+    if tags.get('emergency') == 'fire_hydrant':
+        return 'fire_hydrant'
+    if tags.get('highway') == 'traffic_signals' or tags.get('crossing') == 'traffic_signals':
+        return 'traffic_signals'
+    return None
+
+
+def signal_places(signals, square):
+    """The signals of a square at the nearest sidewalk or island edge within SIGNAL_REACH, one at
+    a corner (SIGNAL_APART)."""
+    e, n = square
+    box = (e * 1000 - SIGNAL_REACH, n * 1000 - SIGNAL_REACH, e * 1000 + 1000 + SIGNAL_REACH, n * 1000 + 1000 + SIGNAL_REACH)
+    edges = [shapely.LinearRing(rings[0]) for kind, rings in survey_objects(box, 'LCSF')
+             if kind in ('Trottoir', 'Verkehrsinsel') and len(rings[0]) >= 4]
+    if not edges:
+        return []
+    tree, placed = shapely.STRtree(edges), []
+    for p in signals:
+        point = shapely.Point(p)
+        i = tree.nearest(point)
+        if edges[i].distance(point) > SIGNAL_REACH:
+            continue
+        at = shapely.get_coordinates(shapely.shortest_line(point, edges[i]))[1]
+        if all(math.dist(at, q) > SIGNAL_APART for q in placed):
+            placed.append(tuple(at))
+    return placed
+
+
+def main():
+    if len(sys.argv) != 1:
+        sys.exit(__doc__)
+    ground = Ground(MADE / 'ground')
+    if not ground.squares:
+        sys.exit('no ground in tiles/made/ground: make it first (docs/updating-data.md)')
+    nodes, ways = read_osm(osm.only('furniture', *FILTER))
+
+    # the roads' segments, for the direction a thing is turned to
+    segments = []
+    for tags, ids in ways:
+        if tags.get('highway') in ROADS:
+            pts = [nodes[i][:2] for i in ids if i in nodes]
+            segments += [shapely.LineString((a, b)) for a, b in zip(pts, pts[1:]) if a != b]
+    roads = shapely.STRtree(segments)
+
+    def angle(e, n):
+        if not segments:
+            return 0.0
+        (a, b) = shapely.get_coordinates(segments[roads.nearest(shapely.Point(e, n))])
+        return math.atan2(b[1] - a[1], b[0] - a[0])
+
+    things, signals, lamps, guessed = defaultdict(list), defaultdict(list), [], 0
+    for e, n, tags in nodes.values():
+        square = (math.floor(e / 1000), math.floor(n / 1000))
+        if square not in ground.squares:
+            continue
+        if tags.get('highway') == 'street_lamp':
+            try:
+                height = float(tags['height'])
+            except (KeyError, ValueError):
+                height, guessed = LAMP_HEIGHT, guessed + 1
+            lamps.append((e, n, height))
+        kind = kind_of(tags)
+        if kind == 'traffic_signals':
+            signals[square].append((e, n))
+        elif kind:
+            things[square].append((kind, e, n))
+    print(f'{len(lamps)} lamps ({guessed} {LAMP_HEIGHT:g} m by guess), {sum(map(len, things.values()))} things, '
+          f'{sum(map(len, signals.values()))} signals', file=sys.stderr)
+
+    sights = defaultdict(list)
+    for kind, (e, n), parts in attractions.attractions(nodes, ways, ground, Decks(MADE / 'structures')):
+        if parts:
+            sights[math.floor(e / 1000), math.floor(n / 1000)].append((kind, parts))
+
+    folder = MADE / 'furniture'
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.glob('*.bin'):
+        old.unlink()
+    done, off = {}, 0
+    for square in sorted(set(things) | set(signals) | set(sights)):
+        T = Things(ground)
+        counts = defaultdict(int)
+        for kind, e, n in sorted(things[square]):
+            if placed(T, kind, e, n, angle(e, n)):
+                counts[kind] += 1
+            else:
+                off += 1
+        for e, n in signal_places(sorted(signals[square]), square):
+            # a signal placed beyond its square stays in the square OpenStreetMap has it in
+            if placed(T, 'traffic_signals', e, n, angle(e, n)):
+                counts['traffic_signals'] += 1
+            else:
+                off += 1
+        for kind, parts in sights[square]:
+            T.parts += parts
+            counts[kind] += 1
+        if not T.parts:
+            continue
+        name = '{}-{}'.format(*square)
+        data = pack([(0, surfaces, colour) for surfaces, colour in T.parts], (square[0] * 1000, square[1] * 1000))
+        (folder / f'{name}.bin').write_bytes(data)
+        done[name] = {**dict(sorted(counts.items())), 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+        print(f'{name}: {dict(counts)}', file=sys.stderr)
+    if off:
+        print(f'{off} things and signals left out where the ground has no height', file=sys.stderr)
+    write_index('furniture', done, {'sources': SOURCES}, replace=True)
+
+    lamps.sort()
+    at = np.array([(e, n) for e, n, _ in lamps])
+    floor = ground.heights(at)
+    known = np.isfinite(floor)
+    if not known.all():
+        print(f'{(~known).sum()} lamps left out where the ground has no height', file=sys.stderr)
+    rows = np.round(np.column_stack([at - ORIGIN, floor, [h for _, _, h in lamps]])[known] * 100).astype('<i4')
+    data = MAGIC + struct.pack('<II', VERSION, len(rows)) + rows.tobytes()
+    (MADE / 'lamps.bin').write_bytes(data)
+    write_index('lamps', {'all': {'lamps': len(rows), 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}},
+                {'sources': {'OpenStreetMap (street lamps)': SOURCES['OpenStreetMap (street furniture and lamps)'],
+                             'heights': 'the city\'s ground (tiles/made/ground)'}}, replace=True)
+    print(f'tiles/made/lamps.bin: {len(rows)} lamps, {len(data) // 1024} KB', file=sys.stderr)
+
+
+if __name__ == '__main__':
+    main()

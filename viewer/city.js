@@ -1,0 +1,439 @@
+// The city's buildings and ground, streamed as 3D Tiles (build/build.mjs) by NASA-AMMOS's
+// 3DTilesRendererJS: each square in the detail its distance needs, to within a pixel
+// (ERROR_TARGET), so that switching between a coarse square and its finer ones doesn't show.
+// The tiles carry no materials of their own: each tile's buildings and ground are drawn with the
+// materials here, which a page can have compiled ahead with the rest of its scene.
+//
+// The city can be placed in another three.js scene (docs/embedding.md): `hide` lists the EGIDs of
+// buildings the scene draws itself, and `frame`, for a scene with axes of its own, takes LV95 (east,
+// north, height above the sea, z up) to it. `extend(shader, layer)`, if given, changes the
+// materials' shaders further (haze, rain, headlights); the ground's fragment shader has its point in
+// the scene as `vCityWorld`, before the earth's curve. `sky` is the sky's cube, which the water
+// reflects (water.js).
+import { DITHER } from './layer.js';
+import { retryFailedTiles } from './retry.js';
+import { fetchAgain } from './fetch.js';
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { TilesRenderer } from '3d-tiles-renderer';
+import { createWater } from './water.js';
+import { createTrees } from './trees.js';
+import { createRails } from './rails.js';
+import { createLamps, streetLight } from './lamps.js';
+import { createSunShadows, sunShadow } from './sun.js';
+
+// The scene's origin unless `frame` says otherwise: the Swiss grid's own (LV95 2 600 000 /
+// 1 200 000, in Bern), 540 m above the sea; x east, y up, z south.
+const FRAME = new THREE.Matrix4().set(1, 0, 0, -2600000, 0, 0, 1, -540, 0, -1, 0, 1200000, 0, 0, 0, 1);
+
+const FAILED = -1;   // 3d-tiles-renderer's, a tile's loadingState: its build for three.js alone doesn't export it
+const ERROR_TARGET = 1;   // px
+// The first view is loaded to within FIRST_ERROR_TARGET, and then to within ERROR_TARGET, as a
+// progressive picture: the near squares a level coarser and the far ones at the 2 km level first
+// (build/land.mjs, previewPart): a tenth of the download, and sharper in place after.
+const FIRST_ERROR_TARGET = 6;   // px
+const REVEAL_MS = 240;    // the first tiles dissolve in, rather than appearing at once
+const SLOW_FRAME = 100;   // ms: loading goes on without waiting for a frame slower than this (soon)
+const WALL = '#e6e2da';   // the walls a little lighter than the ground, so the outlines read from above
+// set by build/page.sh (?v=<version>), so that a deploy's scripts and data files stay together in the cache
+const VERSION = '';
+
+// The tiles renderer's queues start their next downloads, parses and tiles at the next animation
+// frame, which takes minutes for a view where frames are slow (in software rendering, seconds each).
+// So they go on at the next frame or after SLOW_FRAME ms, whichever comes first. What is already
+// queued also goes on in a hidden tab, where the timer runs about once a second.
+function soon(run) {
+  let done = false;
+  const go = () => { if (!done) { done = true; run(); } };
+  requestAnimationFrame(go);
+  setTimeout(go, SLOW_FRAME);
+}
+// The download queue makes a queue for each server as the first tile from it is asked for (and anew
+// once it is idle), and schedules that tile's run at once: so each gets soon() as it is stored.
+// `_schedulingCallback` and `originQueues` are 3DTilesRendererJS 0.5.4's own (pinned in
+// package.json). The queues are the library's, shared by every tiles renderer: set once.
+class SoonQueues extends Map {
+  set(origin, queue) {
+    queue._schedulingCallback = soon;
+    return super.set(origin, queue);
+  }
+}
+function loadSoon(tiles) {
+  if (tiles.downloadQueue.originQueues instanceof SoonQueues) return;
+  tiles.parseQueue._schedulingCallback = tiles.processNodeQueue._schedulingCallback = soon;
+  tiles.downloadQueue.originQueues = new SoonQueues(tiles.downloadQueue.originQueues);
+}
+
+// The first tiles dissolve in.
+function dissolveIn(shader, reveal) {
+  shader.uniforms.cityReveal = reveal;
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', `#include <common>\nuniform float cityReveal;${DITHER}`)
+    .replace('void main() {', 'void main() {\nif (cityReveal < 1.0 && cityDither() >= cityReveal) discard;');
+}
+
+// One material for every tile: the roof's colour (sRGB) where the corner has one (alpha 1), the
+// walls' colour where it doesn't; lit by the sun, the sky and the street lamps (lamps.js), not by the
+// lamps of anything placed in the city, as nothing in the city would stop their light.
+function buildingsMaterial(reveal, extend) {
+  const material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+  material.customProgramCacheKey = () => 'city-buildings';
+  material.onBeforeCompile = (shader) => {
+    dissolveIn(shader, reveal);
+    shader.uniforms.cityWall = { value: new THREE.Color(WALL) };
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform vec3 cityWall;')
+      .replace('#include <color_fragment>', `
+        diffuseColor.rgb *= vColor.a > 0.5 ? sRGBTransferEOTF(vec4(vColor.rgb, 1.0)).rgb : cityWall;`);
+    outdoorsLit(shader);
+    extend?.(shader, 'buildings');
+  };
+  return material;
+}
+
+// The earth's curve, seen from the camera: what is d m off lies d² / 2R lower, less the light's
+// bend in the air (k = 0.13, as the horizon's hills have it): 0.3 m at 2 km, 7 m at 10 km. The
+// city's tiles are in LV95, which is flat. `vCityWorld` is the point before it.
+const CURVE = (1 - 0.13) / (2 * 6371000);
+function curveProjection(shader) {
+  shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>', `
+    vec4 curvedWorld = vec4(transformed, 1.0);
+    #ifdef USE_BATCHING
+      curvedWorld = batchingMatrix * curvedWorld;
+    #endif
+    #ifdef USE_INSTANCING
+      curvedWorld = instanceMatrix * curvedWorld;
+    #endif
+    curvedWorld = modelMatrix * curvedWorld;
+    vCityWorld = curvedWorld.xyz;
+    vec2 curvedAway = curvedWorld.xz - cameraPosition.xz;
+    curvedWorld.y -= dot(curvedAway, curvedAway) * ${CURVE.toExponential(6)};
+    vec4 mvPosition = viewMatrix * curvedWorld;
+    gl_Position = projectionMatrix * mvPosition;`);
+}
+
+// Lit by the sun and the sky alone, and curved with the earth.
+export function outdoors(shader) {
+  noPointLights(shader);
+  outdoorAmbient(shader);
+  sunShadow(shader);
+  const common = '#include <common>\nvarying vec3 vCityWorld;';
+  shader.vertexShader = shader.vertexShader.replace('#include <common>', common);
+  shader.fragmentShader = shader.fragmentShader.replace('#include <common>', common);
+  curveProjection(shader);
+}
+
+function outdoorsLit(shader) {
+  outdoors(shader);
+  streetLight(shader);
+}
+
+// Lit by the sun and the sky alone, as the buildings.
+function noPointLights(shader) {
+  shader.fragmentShader = shader.fragmentShader.replace('#include <lights_fragment_begin>',
+    THREE.ShaderChunk.lights_fragment_begin.replace('#if ( NUM_POINT_LIGHTS > 0 ) && defined( RE_Direct )', '#if 0'));
+}
+
+// The sky's and the ground's light and the sun's share of it, for the city and what moves in it
+// (transit.js); setAmbient sets them.
+const cityAmbient = {
+  citySky: { value: new THREE.Color(0.57, 0.65, 0.76) },
+  cityGround: { value: new THREE.Color(0.18, 0.17, 0.15) },
+  citySun: { value: 1 },
+};
+
+// Outdoor sky/ground hemisphere in place of an environment map: symmetric around the horizon, so that
+// north slopes aren't lit brighter than sunlit south ones.
+function outdoorAmbient(shader) {
+  Object.assign(shader.uniforms, cityAmbient);
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', '#include <common>\nuniform vec3 citySky, cityGround;\nuniform float citySun;')
+    .replace('#include <lights_fragment_maps>', `
+      #if defined( RE_IndirectDiffuse )
+        // not made a unit again: a tree impostor's normal is shorter where its leaves spread (trees.js)
+        vec3 cityN = ( vec4( geometryNormal, 0.0 ) * viewMatrix ).xyz;
+        iblIrradiance += mix( cityGround, citySky, 0.5 + 0.5 * cityN.y ) * PI;
+      #endif`)
+    .replace('#include <lights_fragment_end>', `
+      reflectedLight.directDiffuse *= citySun;
+      #include <lights_fragment_end>`);
+}
+
+// One material for the ground of every tile: each corner's colour (sRGB, the cover's), shaded
+// smooth by the normals the build made (a riverbed or a basin's floor too, in its plain colour:
+// the water over it shows little of it). The first tiles dissolve in
+// with the buildings. The zebra crossings' stripes are painted here, from where a corner is in
+// their rhythm (build/ground.mjs, crossingPhases, in the colour's alpha): the paint's share of each
+// pixel, so that from afar a crossing fades evenly into its mean colour instead of into dots.
+const PAINT = '#e8c23a';   // COVER.Fussgaengerstreifen in build/ground.mjs
+function groundMaterial(reveal, extend) {
+  const material = new THREE.MeshLambertMaterial({ vertexColors: true });
+  material.customProgramCacheKey = () => 'city-ground';
+  material.onBeforeCompile = (shader) => {
+    dissolveIn(shader, reveal);
+    shader.uniforms.cityPaint = { value: new THREE.Color(PAINT) };
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        uniform vec3 cityPaint;
+        // the paint's share of [0, x] in the rhythm: a stripe on [0, 0.5) of each period
+        float cityStripes(float x) { return floor(x) * 0.5 + min(fract(x), 0.5); }`)
+      .replace('#include <color_fragment>', `
+        vec3 cityCover = sRGBTransferEOTF(vec4(vColor.rgb, 1.0)).rgb;
+        float cityRhythm = vColor.a * 255.0;
+        if (cityRhythm > 0.5 && cityRhythm < 253.5) {
+          float s = (cityRhythm - 1.0) / 252.0, w = max(fwidth(s), 1e-3);
+          cityCover = mix(cityCover, cityPaint, (cityStripes(s + 0.5 * w) - cityStripes(s - 0.5 * w)) / w);
+        }
+        diffuseColor.rgb *= cityCover;`);
+    outdoorsLit(shader);
+    extend?.(shader, 'ground');
+  };
+  return material;
+}
+
+// The triangles of the buildings not hidden, from the mesh's `egid` and `first` (its extras).
+function leaveOut(mesh, hide) {
+  const { egid, first } = mesh.userData;
+  if (!egid.some((id) => hide.has(id))) return;
+  const index = mesh.geometry.index.array, keep = [];
+  for (let b = 0; b < egid.length; b++) {
+    if (hide.has(egid[b])) continue;
+    keep.push(index.subarray(3 * first[b], 3 * (first[b + 1] ?? index.length / 3)));
+  }
+  const out = new index.constructor(keep.reduce((s, k) => s + k.length, 0));
+  let at = 0;
+  for (const k of keep) { out.set(k, at); at += k.length; }
+  mesh.geometry.setIndex(new THREE.BufferAttribute(out, 1));
+}
+
+// build.mjs gives every tile an axis-aligned box in the city grid. The standard
+// renderer tests all eight corners against each plane in both directions to
+// handle arbitrary rotations. For these boxes three.js needs only the extreme
+// corner per plane, and the reverse test is the frustum's extent on each axis.
+class CityTiles extends TilesRenderer {
+  viewBox = new THREE.Box3();
+
+  prepareForTraversal() {
+    super.prepareForTraversal();
+    if (this.cameraInfo.length === 1) this.viewBox.setFromPoints(this.cameraInfo[0].frustum.points);
+  }
+
+  // The tiles renderer takes a tile that failed for downloaded and hides its parent, which leaves a
+  // hole. A parent whose failed child would be drawn has no error, so it is drawn itself, until the
+  // child is in after all (retry.js).
+  calculateTileViewError(tile, target) {
+    this.ownViewError(tile, target);
+    if (!tile.content) return;   // nothing to draw in the child's place
+    for (const child of tile.children) {
+      if (child.internal?.loadingState !== FAILED) continue;
+      this.markTileUsed(child);   // or a full cache would drop it, and it would be asked for at once
+      const missing = {};
+      this.calculateTileViewError(child, missing);
+      if (missing.inView && (missing.error <= this.errorTarget || !child.children.length)) target.error = 0;
+    }
+  }
+
+  ownViewError(tile, target) {
+    // The viewer has one perspective camera. Any other setup takes the general path.
+    if (this.cameraInfo.length !== 1 || this.cameraInfo[0].isOrthographic) return super.calculateTileViewError(tile, target);
+    const { frustum, position, sseDenominator } = this.cameraInfo[0];
+    const data = tile.engineData;
+    if (!data.cityBox) {
+      data.cityBox = new THREE.Box3();
+      data.boundingVolume.getAABB(data.cityBox);
+    }
+    const box = data.cityBox;
+    const distance = box.distanceToPoint(position);
+    target.inView = this.viewBox.intersectsBox(box) && frustum.intersectsBox(box);
+    target.distanceFromCamera = distance;
+    target.error = distance === 0 ? Infinity : tile.geometricError / (distance * sseDenominator);
+  }
+}
+
+// Once the first tiles dissolve in, the worker can prepare the trees. Their
+// textures, tracks and vehicles wait for the preview at FIRST_ERROR_TARGET
+// (firstView), or FIRST_VIEW_WAIT if it stalls. The page can fetch the tileset
+// alongside the modules and pass the response in as tileset.
+const FIRST_VIEW_WAIT = 20000;   // ms
+export function createCity({ url, tileset, frame = FRAME, hide = new Set(), camera, renderer, invalidate, extend, sky }) {
+  let viewIn;
+  const firstView = new Promise((done) => { viewIn = done; });
+  setTimeout(viewIn, FIRST_VIEW_WAIT);
+  let startTrees;
+  const firstTiles = new Promise((done) => { startTrees = done; });
+  firstView.then(startTrees);   // the same timeout if no tiles arrive
+  const reveal = { value: 0 };
+  // the water, as the rest of the city lit by the sun and the sky alone, and curved with the earth;
+  // the haze as on the ground (its layer 'water')
+  const water = createWater({ sky, shade: (shader) => {
+    noPointLights(shader);
+    curveProjection(shader);
+  }, extend });
+  // the trees of the tree register, lit and curved as the rest (trees.js)
+  const base = new URL(url, location.href);
+  const trees = createTrees({ url: new URL('trees.bin', base).href, modelsUrl: new URL('trees/', base).href, query: VERSION || base.search,
+    frame, renderer, extend, invalidate, shade: outdoorsLit, after: firstTiles, showAfter: firstView });
+  trees.loaded.catch((e) => console.warn(`no trees: ${e.message}`));
+  // the railway tracks, lit and curved as the ground (rails.js)
+  const rails = createRails({ url: new URL('rails.bin', base).href, query: VERSION || base.search, frame, extend, invalidate,
+    shade: outdoorsLit, after: firstView });
+  rails.loaded.catch((e) => console.warn(`no rails: ${e.message}`));
+  // the street lamps, lit and curved as the rest (lamps.js)
+  const lamps = createLamps({ url: new URL('lamps.bin', base).href, shadowsUrl: new URL('shadows/lamps.bin.gz', base).href,
+    query: VERSION || base.search, frame, extend, invalidate,
+    shade: outdoors, after: firstView });
+  lamps.loaded.catch((e) => console.warn(`no lamps: ${e.message}`));
+  // the buildings' shadows by day (sun.js)
+  const sunShadows = createSunShadows({ url: new URL('shadows/', base).href, query: VERSION || base.search, frame, renderer,
+    invalidate, after: firstView });
+  const materials = { buildings: buildingsMaterial(reveal, extend), ground: groundMaterial(reveal, extend), water: water.material };
+  const ground = new Set();
+  const tiles = new CityTiles(url);
+  tiles.errorTarget = FIRST_ERROR_TARGET;
+  // the tiles' buffers are compressed (KHR_meshopt_compression) and decoded off the main thread
+  MeshoptDecoder.useWorkers(2);
+  tiles.manager.addHandler(/\.glb$/, new GLTFLoader(tiles.manager).setMeshoptDecoder(MeshoptDecoder));
+  // a coarser square stays while the finer ones load, so that nothing is ever missing
+  tiles.loadAncestors = true;
+  // three.js's own frustum test for each tile, besides the tiles renderer's for the main camera:
+  // a scene placed in the city may draw it from cameras of its own (a reflection, say), which
+  // otherwise drew every tile the main view has. Tiles out of the main view aren't in the scene at
+  // all, so such a camera doesn't show them.
+  tiles.autoDisableRendererCulling = false;
+  tiles.setCamera(camera);
+  tiles.group.name = 'city';
+  tiles.group.matrixAutoUpdate = false;
+  tiles.group.matrix.copy(frame);
+  let revealStart = null;
+  tiles.addEventListener('load-model', ({ scene }) => {
+    scene.traverse((o) => {
+      if (!o.isMesh) return;
+      const layer = o.userData.layer ?? 'buildings';
+      o.name = `city: ${layer}`;
+      o.material = materials[layer];
+      o.userData.outside = true;
+      if (layer === 'buildings') leaveOut(o, hide);
+      else if (layer === 'water') water.add(o);
+      else ground.add(o);
+    });
+    revealStart ??= performance.now();
+    stale = true;
+    invalidate();
+  });
+  tiles.addEventListener('dispose-model', ({ scene }) => scene.traverse((o) => ground.delete(o)));
+  tiles.addEventListener('needs-update', () => { stale = true; invalidate(); });
+
+  // A tile refused or dropped in passing is asked for again (fetch.js) while the tiles renderer has
+  // it as loading, so its coarser square stays in place, and 'load-retry' is dispatched. The library takes a tile's bytes as well as
+  // its response, so a connection that drops halfway counts too.
+  tiles.fetchData = async (tileUrl, options) => {
+    if (tileset && tileUrl === url) {
+      const early = tileset;
+      tileset = null;
+      const response = await early.catch(() => null);
+      if (response?.ok) return response;
+    }
+    return fetchAgain(tileUrl, options, (response) => (response.ok && /\.glb(\?|$)/.test(tileUrl) ? response.arrayBuffer() : response),
+      () => tiles.dispatchEvent({ type: 'load-retry', url: tileUrl }));
+  };
+  const failed = retryFailedTiles(tiles, () => { stale = true; invalidate(); });
+  loadSoon(tiles);
+
+  // The tiles are looked for again only when the view has changed or the tiles renderer asks (it
+  // does when the tileset, a tile or a tile's children are in): walking the tree for every frame the
+  // vehicles or the water alone draw takes a third of a phone's main thread.
+  let stale = true;
+  // the tileset or tiles for the view as it is still to load or dissolve in (loadProgress is 1
+  // before the tileset itself has come)
+  const tilesLoading = () => !tiles.root || tiles.loadProgress < 1 || (revealStart !== null && reveal.value < 1);
+  let extrasIn = false, sharpened = false;
+  Promise.allSettled([trees.loaded, rails.loaded, lamps.loaded]).then(() => { extrasIn = true; invalidate(); });
+  const seen = new THREE.Matrix4(), seenProjection = new THREE.Matrix4(), size = new THREE.Vector2(), seenSize = new THREE.Vector2();
+  const viewChanged = () => {
+    renderer.getDrawingBufferSize(size);
+    if (seen.equals(camera.matrixWorld) && seenProjection.equals(camera.projectionMatrix) && seenSize.equals(size)) return false;
+    seen.copy(camera.matrixWorld);
+    seenProjection.copy(camera.projectionMatrix);
+    seenSize.copy(size);
+    return true;
+  };
+  // a mesh with each material, for a page that calls renderer.compileAsync on its scene before the
+  // first tile comes (main.js doesn't); hidden, as three.js compiles what is hidden too and doesn't
+  // draw it, and kept: the page may compile after the first updates. The buildings' without normals,
+  // as their tiles (flat shading): three.js compiles another program with them.
+  const warmGeometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(9), 3))
+    .setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(9), 3))
+    .setAttribute('color', new THREE.Uint8BufferAttribute(new Uint8Array(12), 4, true));
+  const warmBuildings = warmGeometry.clone().deleteAttribute('normal');
+  const warm = Object.entries(materials).map(([layer, m]) =>
+    Object.assign(new THREE.Mesh(layer === 'buildings' ? warmBuildings : warmGeometry, m), { visible: false }));
+  tiles.group.add(...warm);
+  // the trees are placed in the scene, worked out in double precision (trees.js), not in the
+  // tiles' frame, which this holder takes off again
+  const treesHolder = new THREE.Group();
+  treesHolder.matrixAutoUpdate = false;
+  treesHolder.matrix.copy(frame).invert();
+  treesHolder.add(trees.group, rails.group, lamps.group);
+  tiles.group.add(treesHolder);
+  return {
+    group: tiles.group,
+    // LV95 to the scene, for what else is placed in it (transit.js)
+    frame,
+    // Before a frame is drawn, with the camera's matrices up to date: which squares to draw and
+    // load. True while the first tiles dissolve in, so that the frames keep coming.
+    update() {
+      if (viewChanged() || stale) {
+        stale = false;
+        tiles.setResolutionFromRenderer(camera, renderer);
+        tiles.update();
+      }
+      // the first view in, or but for tiles that failed: everything else may come, and the view sharpens
+      if (!sharpened && !tilesLoading() && (tiles.visibleTiles.size || !failed.pending)) {
+        sharpened = true;
+        viewIn();
+        tiles.errorTarget = ERROR_TARGET;
+        stale = true;
+        invalidate();
+      }
+      this.waterMoving = water.update();
+      rails.update(camera, renderer);
+      lamps.update(camera);
+      sunShadows.update(camera);
+      const treesRevealing = trees.update(camera);
+      if (revealStart === null || reveal.value >= 1) return treesRevealing;
+      reveal.value = Math.min(1, (performance.now() - revealStart) / REVEAL_MS);
+      if (reveal.value >= 1) startTrees();
+      return true;
+    },
+    // the tileset, tiles for the view as it is, the trees, the tracks, the lamps or the shadows still
+    // to load or dissolve in; not what has failed for good
+    get loading() { return tilesLoading() || failed.pending || !sharpened || !extrasIn || trees.loading || lamps.loading || sunShadows.loading; },
+    // when the first view's tiles are in (or FIRST_VIEW_WAIT has passed)
+    firstView,
+    tiles,
+    water,
+    trees,
+    rails,
+    lamps,
+    sunShadows,
+    // whether the water was drawn in the last frame and moves, so that another frame should follow;
+    // a frame for it alone doesn't keep the view from counting as settled
+    waterMoving: false,
+    // The ground's meshes drawn now, for picking a point on the ground. A tile out of view stays
+    // loaded with its scene taken out of tiles.group, so its meshes still have a parent; their
+    // matrixWorld then lacks the frame, which puts them hundreds of metres off.
+    get ground() {
+      const drawn = (o) => { for (; o; o = o.parent) if (o === tiles.group) return true; else if (!o.visible) return false; return false; };
+      return [...ground].filter(drawn);
+    },
+    // where the sun is: the direction to it in the scene and its altitude in degrees; without this
+    // the buildings throw no shadows by day
+    setSun: sunShadows.setSun,
+    setAmbient(skyColor, groundColor, sunScale = 1) {
+      cityAmbient.citySky.value.copy(skyColor);
+      cityAmbient.cityGround.value.copy(groundColor);
+      cityAmbient.citySun.value = sunScale;
+    },
+  };
+}

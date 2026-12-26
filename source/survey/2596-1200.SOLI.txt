@@ -1,0 +1,10 @@
+wichtige_Treppe 362436 402051 -36 995
+wichtige_Treppe 362685 402060 -33 997
+wichtige_Treppe 362933 402070 -30 997
+wichtige_Treppe 363181 402080 -26 997
+wichtige_Treppe 363430 402090 -24 997
+wichtige_Treppe 363678 402099 -20 1000
+wichtige_Treppe 363927 402110 -18 999
+wichtige_Treppe 364175 402120 -14 999
+wichtige_Treppe 364423 402130 -11 999
+wichtige_Treppe 364672 402139 -8 1001

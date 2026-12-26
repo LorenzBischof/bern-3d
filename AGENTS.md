@@ -1,0 +1,95 @@
+# Adding objects and features
+
+These rules are for people and coding agents alike. Apply changes across the dataset.
+Read docs/development.md on building and checking the viewer. Keep the first view
+responsive and preserve coverage, detail, shading and transitions as the camera
+moves.
+
+- Compute static data in the build when the download cost permits. For repeated
+  objects, share geometry and materials, instance by spatial chunk and check
+  culling. Keep expensive preparation off the render path. Give preview tiles
+  priority over optional assets.
+- Index shared vertices where every attribute agrees. Keep splits at seams
+  and discontinuities. See viewer/rails.js for flat faces and a byte attribute
+  holding small integer codes. Compare the expanded triangles, attributes and
+  bounds before and after a geometry optimization.
+- Profile large texture uploads. See viewer/trees.js for decoding atlases with
+  ImageBitmapLoader, including orientation, premultiplication and fallback.
+  Check transparent edges, normals and distant mip levels.
+- Measure the added requests, bytes, calls and triangles. Run tools/startup.mjs
+  cold and tools/shots.mjs --frames=90 on the same views before and after.
+  Include rotation and zoom both ways while new tiles arrive. Check the slowest
+  frames and how many were loading. A tile outside the first view can cover the
+  next turn. Verify parent coverage before changing sibling requests.
+- Compare fixed shots with hold, including close and distant views of the
+  addition. Repeat unchanged controls for noise. Run tools/smoke.mjs and
+  keep software rendering working for CI. Use hardware for timing claims.
+- Before pushing a change to viewer/, build/ or tiles/ from a machine with a GPU,
+  run tools/gpu-check.mjs (docs/development.md, "Before pushing, on a GPU"). Look at the
+  pictures that differ, and report its failures and warnings. Without a GPU, say
+  that it wasn't run.
+
+## Before writing code
+
+- Look at how others solve it: three.js's examples, papers, established tools for
+  terrain, trees or roads. A method of your own that needs one fix after another
+  is a sign to stop and look again.
+- When something looks wrong, find the cause first: the source, the script that
+  makes the layer, the build, or the viewer. Measure it in the data, or colour
+  the suspect part in the shader. If a fix didn't help, take it out before
+  trying the next.
+- Take out what didn't help before you commit, and what will need attention
+  again with every new object.
+
+## Working with the sources
+
+- Count how often a problem occurs in the whole city before writing the rule for
+  it, and what the rule changes afterwards. Look at a random sample and at the
+  largest changes, not only at the place where you noticed it.
+- Use each source for what it is good at. A map or register says that something is
+  there and of what kind, an aerial photo or the laser scan where exactly. Where
+  neither shows it, use the usual size and say in a comment that it is a guess,
+  or leave the thing out.
+- Before adding a source, check what it shares with the layers there are. Draw
+  each thing once (build/duplicates.mjs).
+- Take heights from tiles/made/ground and tiles/made/structures, so that things
+  stand on what is drawn. The scan counts some decks as ground, and the terrain
+  model cuts bridges out: check both ends of anything that crosses one.
+- Real data has outliers. Fit with medians or a robust fit, and compute relative to
+  a local origin: LV95 coordinates are so large that small angles and 32-bit floats
+  lose metres.
+- A square is made on its own, so what crosses its edge must come out the same from
+  both sides. Derive it from the whole object, never from the part inside.
+  Cutting a shape can also leave points and lines behind (areas_only in
+  source/ground_tin.py).
+- Let the build stop on impossible results, such as a height that isn't a number or
+  crossings missing from the ground. Otherwise they show up as holes in the map.
+
+## Drawing
+
+- Paint and other flat markings belong in the ground's triangles or its shader. A
+  layer laid over the ground floats or sinks when the ground is made again.
+- Decide how something looks once it is thinner than a pixel: fade it by the share
+  of the pixel it covers (the crossings in viewer/city.js) or leave it out of the
+  coarse squares (thinAway in build/ground.mjs). Otherwise it breaks into dots.
+- Avoid drawing the scene a second time, for reflections or refraction. In a city
+  that multiplies the cost of every frame.
+- Compile new materials ahead, on a mesh with the same attributes and instancing as
+  the real one (viewer/layer.js). Otherwise the shader is compiled again at first use.
+- For anything on rails or roads, take pictures along the whole route from
+  just above it, and measure what reaches into the vehicles' space. A few chosen
+  views miss most faults.
+
+## Comparing measurements
+
+- Alternate the two versions (A B B A) in one session, on one machine. Runs differ
+  with heat, other work and tiles still arriving, and GitHub's runners differ
+  from each other by more than most improvements. If the runs of one version
+  differ as much as the two versions do, there is no result.
+- Phones are usually limited by JavaScript, computers by pixels. Measure on both,
+  with the page in the foreground.
+
+## Lighting
+
+Lighting extensions can sample world position. Supply vCityWorld for new
+non-water layers, including instance transforms. See viewer/lamps.js.

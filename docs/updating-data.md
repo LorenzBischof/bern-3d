@@ -1,0 +1,102 @@
+# Updating the data
+
+Two kinds of data make the city:
+
+- **`tiles/made/`, not in git**: the buildings, the ground, the bridges, the rails, street furniture and lamps, the doors and the
+  timetable. GitHub makes them when their scripts change ([Deployment](development.md#deployment)). To make them here,
+  what has changed and only that:
+
+  ```sh
+  nix develop -c python3 source/make.py
+  ```
+
+  Every download is kept and used again, also with `--remake`, but for the timetable. For newer data at a source,
+  delete its files in `~/.cache/bern-3d/downloads` first, then run it with `--remake`.
+  The first time takes an hour or more and downloads the laser scan, some 19 GB, kept in `~/.cache/bern-3d/`
+  (with `--drop-scan` only its extracts, some 1 GB). To try a change to the ground, make a square or two with
+  `source/swissground.py` as below.
+- **The rest of `tiles/`, committed**: it changes only when a script here is run, to be committed on its own. The
+  crossings and the bus stops among the markings take aerial photos, gigabytes for the city. So do the roofs'
+  colours, which are committed in `source/roofs.txt`.
+  A line or a file changes only where the data does, so look at the diff.
+
+A layer is committed, unless it is big and changes often, or has to match one that does: then GitHub makes it, if its
+runners reach the sources reliably.
+
+The scripts need Python 3 with numpy, scipy and shapely (`nix develop` includes these and osmium),
+and some:
+
+| Tool | For |
+|---|---|
+| [osmium-tool](https://osmcode.org/osmium-tool/) (`osmium`) | the scripts that read OpenStreetMap: `swisscrossings.py`, `bernmarkings.py`, `swisswater.py`, `streetfurniture.py`, `transit_network.py` |
+| [GDAL](https://gdal.org/) (`gdal_translate`, `ogr2ogr`) | `swissregion.py`, `swissforest.py`, `swisstunnels.py`, `mountain_relief.py`, `survey.py` |
+| Node.js, the npm modules and Chromium | `tree_models.mjs` |
+
+The default flake shell supplies these tools on Linux. On macOS set `CHROME` to a local browser.
+The layer cache includes `flake.lock`, so updating nixpkgs triggers a full regeneration.
+
+```sh
+nix develop -c python3 source/swisscrossings.py --bfs 351
+nix develop -c python3 source/bernmarkings.py --bfs 351
+nix develop -c python3 source/swissregion.py --bfs 351
+nix develop -c python3 source/bernshelters.py
+nix develop -c python3 source/swissfountains.py --bfs 351
+nix develop -c python3 source/swisswater.py
+nix develop -c python3 source/swisstunnels.py
+nix develop -c python3 source/swisstrees.py --bfs 351
+nix develop -c python3 source/swissforest.py --bfs 351
+nix develop -c python3 source/mountain_relief.py
+```
+
+To try the ground on some squares: `nix develop -c python3 source/swissground.py 2600-1200 2601-1201`.
+
+The trees' models (`tiles/tree-models/`) are made once and change only with the trees' look:
+`nix develop -c node source/tree_models.mjs` grows them in headless Chrome
+(`$CHROME` names the browser, by default `chromium`).
+
+`--bfs 351` selects the municipality of Bern, with the squares of `BESIDE` in `swissdata.py` (the Gurten). `swissbuildings.py` and `swissground.py` also take a
+range of squares (`E-N E-N`) to rebuild only those, and `swissground.py` takes `--jobs`, how many to make at once.
+The ground takes a few minutes per square. It reads swissSURFACE3D's point cloud, 120 to 220 MB
+per km² (`scan.py`), and paints the zebra crossings
+from `tiles/crossings` and the other street markings from `tiles/markings`, so make those first
+(the rules they are placed by are in `swisscrossings.py`'s and `bernmarkings.py`'s docstrings;
+the markings keep clear of the crossings, so those come first). `bernmarkings.py` finds the bus
+stops' zigzags at the timetable's platforms: the newest, which it downloads as `transit.py` does, or
+`--gtfs`. `bernshelters.py` leaves out the shelters that swissBUILDINGS3D
+already has, so it runs after `swissbuildings.py`. `bernstructures.py` reads the scan too, for
+the squares of the ground, so it runs after the ground.
+
+The tracks (`swissrails.py`) and the trains (`transit.py`) both take a train track's heights from
+`rail_heights.py`: one smooth line along each track, fitted to the ground, so that the trains stay
+on the rails.
+The scripts that read OpenStreetMap take it from `osm.py`: Geofabrik's extract of Switzerland (some 500 MB), cut to
+Bern and kept in `~/.cache/bern-3d/osm`; delete it there for a newer one. `transit_network.py` keeps what the
+rails and the timetable need of it, and the survey's kerbs, in `tiles/made/transit-network.npz`.
+`transit.py` then needs nothing but the newest GTFS timetable, which it downloads from
+opentransportdata.swiss (about 130 MB).
+`streetfurniture.py` reads the same extract, and the survey's sidewalks for the traffic signals;
+`swissdoors.py` downloads the official building address directory (about 140 MB) and puts the
+doors on the walls of `tiles/made/buildings`, so it runs after `swissbuildings.py`.
+
+After updating the crossings or the markings, run `source/make.py` again before the build: the ground is
+painted with them. When it says that buildings have no roof colour yet, look those up in the aerial photo
+and commit `source/roofs.txt`:
+
+```sh
+nix develop -c python3 source/swissbuildings.py --bfs 351 --photo
+```
+
+Then build the site again ([development.md](development.md#building)): with its cache, the build
+makes again only the tiles of the squares that changed.
+
+## The survey
+
+The streets, sidewalks, gardens, steps and fountains are the canton's cadastral survey, in `source/survey/`. It is in
+the repository because the canton's server doesn't answer GitHub's runners. For a newer one, now and then:
+
+```sh
+nix develop -c python3 source/survey.py
+```
+
+It downloads 780 MB (delete `~/.cache/bern-3d/downloads/mopube.gpkg.zip` first if it is there from an earlier
+time, or it is read again), cuts out the city and writes a line for each object, so that the diff shows which changed.

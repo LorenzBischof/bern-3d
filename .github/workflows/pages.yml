@@ -1,0 +1,201 @@
+# Makes the data that isn't in the repository (source/make.py), builds the tiles from it (build/build.mjs) and publishes them on GitHub Pages,
+# with the code that draws them (viewer/) beside them (docs/development.md, "Deployment"). A pull request is built and
+# checked in the same way (docs/development.md, "Checks"), and not published.
+name: pages
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/pages.yml
+      - flake.nix
+      - flake.lock
+      - package.json
+      - package-lock.json
+      - docs/data-sources.md
+      - build/**
+      - viewer/**
+      - tools/*.mjs
+      - source/**
+      - tiles/**
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      remake:
+        description: Make tiles/made/ again, from the sources as they are now
+        type: boolean
+  # for a new timetable: about twice a week, on no fixed days
+  schedule:
+    - cron: '20 4 * * *'
+
+permissions:
+  contents: read
+
+# a newer push stops the run of the one before it, on main or in the same pull request; the schedule waits
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+
+jobs:
+  # The buildings, the ground and what stands on them, which aren't in the repository: they are kept in the cache, and only what a
+  # change touches is made again (docs/development.md, "Deployment").
+  made:
+    # In a fork only when started by hand: its cache is empty, so the first run downloads some 19 GB and
+    # takes two hours. The other jobs need this one, so they are left out with it.
+    if: ${{ !github.event.repository.fork || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    # a minute when nothing is made, an hour or two for all of it
+    timeout-minutes: 350
+    outputs:
+      current: ${{ steps.live.outputs.current }}
+      cache: ${{ steps.make.outputs.made && steps.restore.outputs.cache-primary-key || steps.restore.outputs.cache-matched-key }}
+    env:
+      # a pull request is built with the timetable there is, as a new one is no part of it
+      ARGS: ${{ inputs.remake && '--remake' || github.event_name == 'pull_request' && '--same-timetable' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # the newest there is: this pull request's, else main's
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: restore
+        with:
+          path: tiles/made
+          key: made-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: made-
+      # Dependabot opens its first pull requests a minute after the repository is there, and each would make all of it
+      - name: main's data is there to start from
+        if: github.event_name == 'pull_request' && steps.restore.outputs.cache-matched-key == ''
+        run: |
+          echo "::error::main has no data in the cache yet: run this again once a run of pages on main has made it"
+          exit 1
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: what is to be made
+        id: stale
+        run: nix develop .#data -c python3 source/make.py --stale ${ARGS:+"$ARGS"}
+      # The laser scan's extracts, some 1 GB made from 19 GB. The daily run restores them too, as GitHub
+      # drops what nobody asked for in a week.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: scan
+        if: steps.stale.outputs.stale != '' || github.event_name == 'schedule'
+        with:
+          path: ~/.cache/bern-3d/downloads/swisssurface3d*.npy
+          key: scan-${{ hashFiles('source/scan.py') }}
+      - name: make it
+        id: make
+        if: steps.stale.outputs.stale != ''
+        run: nix develop .#data -c python3 -u source/make.py --drop-scan ${ARGS:+"$ARGS"}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ always() && steps.make.outputs.scanned == 'true' && github.event_name != 'pull_request' && steps.scan.outputs.cache-hit != 'true' }}
+        with:
+          path: ~/.cache/bern-3d/downloads/swisssurface3d*.npy
+          key: ${{ steps.scan.outputs.cache-primary-key }}
+      # also what was made before a layer failed or a newer push stopped this, so that the next run goes on from there
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ always() && steps.make.outputs.made != '' }}
+        with:
+          path: tiles/made
+          key: made-${{ github.run_id }}-${{ github.run_attempt }}
+      # The commit and the data can be newer than the site after a failed build or deploy.
+      - name: Check which commit and data reached Pages
+        if: github.event_name == 'schedule' && steps.make.outputs.made == ''
+        id: live
+        env:
+          DATA_KEY: ${{ steps.restore.outputs.cache-matched-key }}
+        run: |
+          url="https://$GITHUB_REPOSITORY_OWNER.github.io/${GITHUB_REPOSITORY#*/}/data-version.txt"
+          if live=$(curl -fsSL --max-time 30 "$url") && [ -n "$DATA_KEY" ] && [ "$live" = "$GITHUB_SHA $DATA_KEY" ]; then
+            echo 'current=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: made
+    if: needs.made.outputs.current != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BERN3D_TILE_CACHE: ${{ github.workspace }}/.tile-cache
+      CHROME: google-chrome
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      # Never fall back to a different run (it may have stopped halfway through).
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tiles/made
+          key: ${{ needs.made.outputs.cache }}
+          fail-on-cache-miss: true
+      # What was built from the same tiles/ and build/ is taken as it is, so a change to the viewer
+      # builds nothing; else the newest build's tiles (docs/development.md, "Building"). Some 460 MB of the
+      # 10 GB GitHub keeps a repository's caches in, as public/ holds hard links to .tile-cache.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: built
+        with:
+          path: |
+            .tile-cache
+            public
+          key: tiles-${{ hashFiles('tiles/**', 'build/**', 'flake.nix', 'flake.lock', 'package.json', 'package-lock.json', '.github/workflows/pages.yml') }}
+          restore-keys: tiles-
+      - name: Link npm modules and use the flake's Node for the rest of the job
+        shell: bash   # with pipefail, so that a failure isn't lost in the pipe
+        run: nix develop .#viewer -c node -p 'require("node:path").dirname(process.execPath)' | tail -1 >> "$GITHUB_PATH"
+      - if: steps.built.outputs.cache-hit != 'true'
+        run: node build/build.mjs tiles public --cache-only-used
+      # not from pull requests: some twenty of them would push main's out of the 10 GB
+      - if: steps.built.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .tile-cache
+            public
+          key: ${{ steps.built.outputs.cache-primary-key }}
+      # a name for each run, as a scheduled one publishes new data from the same commit
+      - run: sh build/page.sh public "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - name: Package the generated layers for local builds
+        env:
+          DATA_KEY: ${{ needs.made.outputs.cache }}
+        run: |
+          echo "$GITHUB_SHA $DATA_KEY" > public/data-version.txt
+          tar -czf public/made.tar.gz -C docs data-sources.md -C ../tiles/made .
+      # GitHub Pages takes at most 1 GB a site: stop here with the reason rather than at the deploy.
+      # Count the generated download as well as the files used by the map.
+      - name: the site's size
+        run: |
+          size=$(du -s --apparent-size --count-links --block-size=1MB public | cut -f1)
+          echo "the site is $size MB, GitHub Pages takes 1000"
+          [ "$size" -le 950 ] || { echo "too large for GitHub Pages"; exit 1; }
+      - run: node --test tools/*.test.mjs
+      - run: nix develop .#data -c python3 -m unittest discover -s source -p '*_test.py'
+      - name: it comes up and nothing logs an error
+        run: node tools/smoke.mjs public
+      # published with the site, for the next pull requests to be compared with
+      - name: what it asks of a device
+        run: node tools/budget.mjs public --out=public/budget.json
+      - name: against the published site
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          if curl -fsSL --retry 2 "https://$GITHUB_REPOSITORY_OWNER.github.io/${GITHUB_REPOSITORY#*/}/budget.json" -o base.json; then
+            node tools/budget.mjs --compare base.json public/budget.json | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo '::warning::could not fetch budget.json from the published site, nothing compared'
+          fi
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: public
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -1,0 +1,215 @@
+import { bern, startTime } from './clock.js';
+import * as THREE from 'three';
+import { MapControls } from 'three/addons/controls/MapControls.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { createCity } from './city.js';
+import { createTransit, vehicleHeadlights } from './transit.js';
+import { SITE, sunDirection, streetLighting, daylight, skyColor } from './sky.js';
+import { createAtmosphere, untoneMapAgX, outdoorExposure, outdoorFlat, outdoorSun } from './atmosphere.js';
+import { createWeather, falling, PRESETS } from './weather.js';
+import { createRain, wetCity, rainLook, setRainLook } from './rain.js';
+
+const renderer = new THREE.WebGLRenderer();
+renderer.toneMapping = THREE.AgXToneMapping;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 5, 60000);
+// from above the Rosengarten, looking over the old town
+camera.position.set(1900, 360, -700);
+const controls = new MapControls(camera, renderer.domElement);
+controls.target.set(650, -15, 300);
+controls.maxPolarAngle = Math.PI * 0.48;
+controls.minDistance = 20;
+controls.maxDistance = 30000;
+controls.enableDamping = true;
+// or the eye and the point looked at from a link, in the scene's metres (#cam=x,y,z,x,y,z)
+const options = new URLSearchParams(location.hash.slice(1));
+const cam = options.get('cam')?.split(',').map(Number);
+if (cam?.length === 6 && cam.every(Number.isFinite)) {
+  camera.position.set(cam[0], cam[1], cam[2]);
+  controls.target.set(cam[3], cam[4], cam[5]);
+}
+controls.update();
+// another link pasted into this tab
+addEventListener('hashchange', () => location.reload());
+
+const opened = Date.now(), hold = options.has('hold');
+const shift = startTime(opened, options.get('time'), options.get('date')) - opened;
+const now = () => new Date((hold ? opened : Date.now()) + shift);
+
+let dirty = false, pending = false;
+function requestFrame() {
+  if (!pending && !document.hidden) {
+    pending = true;
+    requestAnimationFrame(draw);
+  }
+}
+function invalidate() {
+  dirty = true;
+  requestFrame();
+}
+
+// the sky, the mountains on the horizon and the haze between
+const atmosphere = createAtmosphere(renderer);
+scene.add(atmosphere.mountains);
+atmosphere.compile().then(light);
+new THREE.TextureLoader().loadAsync('mountain-relief.png').then((relief) => {
+  atmosphere.setRelief(relief);
+  invalidate();
+}).catch(error => console.warn(`No mountain relief: ${error.message}`));
+
+const sun = new THREE.DirectionalLight(0xffffff, 1);
+scene.add(sun, sun.target);
+
+// The scene is drawn into `picture`, whose depth tells the rain what stands in front of it,
+// and then tone-mapped onto the screen (output), the rain over it.
+const picture = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(1, 1) });
+const output = new OutputPass();
+output.renderToScreen = true;
+const rain = createRain(picture.depthTexture);
+rainLook.rainSky.value = atmosphere.sky;
+function resize() {
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));   // the browser's zoom changes it
+  renderer.setSize(innerWidth, innerHeight);
+  const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+  picture.setSize(size.x, size.y);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+}
+resize();
+
+// what falls in Bern at the time shown and the wind, or what a link fixes (#weather=rain, snow
+// or none); while anything falls the sky is grey
+const weather = createWeather(SITE, light);
+const fixed = options.get('weather');
+const fixedWeather = Object.hasOwn(PRESETS, fixed ?? '') ? PRESETS[fixed] : null;
+
+// lit by the vehicles' headlights at night, wet in the rain, under the veil in rain and snow (water
+// is wet already), and fading into the haze
+const extend = (shader, layer) => {
+  if (layer !== 'water') vehicleHeadlights(shader);
+  wetCity(shader, layer !== 'water');
+  atmosphere.haze(shader);
+};
+const city = createCity({ url: new URL('tileset.json', location.href).href, tileset: window.tilesetIn,
+  camera, renderer, invalidate, sky: atmosphere.sky, extend });
+scene.add(city.group);
+// A link without vehicles needs neither the timetable nor the vehicle models.
+const transit = options.get('transit') === 'off' ? null : createTransit({
+  url: new URL('transit.bin', location.href).href, city, camera, extend,
+});
+if (transit) {
+  scene.add(transit.group);
+  transit.loaded.then(invalidate);
+}
+
+const windTo = new THREE.Vector3();
+let lightPending = false;
+function light() {
+  lightPending = document.hidden;
+  if (lightPending) return;
+  const ms = now().getTime();
+  const { dir: d, deg } = sunDirection(ms, SITE);
+  const dir = new THREE.Vector3(...d), day = daylight(deg);
+  // rain or snow: the wind blows from windDir, degrees clockwise from north (-z)
+  const w = fixedWeather ?? weather.at(ms), [what, amount] = w ? falling(w) : [null, 0];
+  setRainLook(what, amount);
+  if (what) {
+    const bearing = (w.windDir + 180) * Math.PI / 180;
+    windTo.set(Math.sin(bearing), 0, -Math.cos(bearing)).multiplyScalar(w.wind / 3.6);
+  }
+  rain.set(what, amount, windTo, day);
+  atmosphere.set(dir, deg, what ? 1 : 0);
+  renderer.toneMappingExposure = outdoorExposure(day);
+  sun.position.copy(dir).multiplyScalar(1000);
+  sun.color.copy(atmosphere.sunColour);
+  sun.intensity = outdoorSun * atmosphere.sunShare;
+  atmosphere.light(city, sun.intensity, outdoorFlat(day));
+  // a plain colour until the sky's shaders are ready
+  renderer.setClearColor(untoneMapAgX(new THREE.Color(skyColor(deg)), renderer.toneMappingExposure));
+  if (atmosphere.draw(renderer.toneMappingExposure)) scene.background = atmosphere.sky;
+  transit?.setNight(1 - day);
+  city.lamps.setNight(streetLighting(deg));
+  city.setSun(dir, deg);
+  city.water.setDate(ms);
+  invalidate();
+}
+light();
+setInterval(light, 60000);
+
+const clock = () => ({ ...bern(now()), live: !hold });
+
+controls.addEventListener('change', invalidate);
+addEventListener('resize', () => { resize(); invalidate(); });
+rain.compile(renderer, camera).then(invalidate);
+
+// for looking into from the browser's console or a test (tools/shots.mjs waits for loading)
+window.bern3d = { renderer, camera, controls, city, transit, rain, invalidate, get loading() { return city.loading; } };
+
+const status = document.getElementById('status');
+const share = document.getElementById('share');
+let resetCopied;
+// a tick in the button, and the words for a screen reader
+function showCopied(copied) {
+  share.classList.toggle('copied', copied);
+  document.getElementById('copied').textContent = copied ? 'View link copied' : '';
+}
+share.onclick = async () => {
+  const link = new URL(location.href);
+  link.search = '';
+  const position = [...camera.position.toArray(), ...controls.target.toArray()];
+  const params = new URLSearchParams();
+  for (const key of ['date', 'time', 'hold', 'weather', 'transit']) {
+    if (options.has(key)) params.set(key, options.get(key));
+  }
+  link.hash = [`cam=${position.map(n => n.toFixed(2)).join(',')}`, params.toString()].filter(Boolean).join('&');
+  try {
+    await navigator.clipboard.writeText(link.href);
+    showCopied(true);
+    clearTimeout(resetCopied);
+    resetCopied = setTimeout(showCopied, 2000, false);
+  } catch {
+    prompt('Copy this view link', link.href);
+  }
+};
+for (const trouble of ['load-retry', 'load-error']) {
+  city.tiles.addEventListener(trouble, () => {
+    if (!status.hidden) status.textContent = 'Could not load the map. Retrying…';
+  });
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (lightPending) light();
+  invalidate();
+});
+
+function draw() {
+  pending = false;
+  if (document.hidden) return;
+  controls.update();
+  camera.updateMatrixWorld();
+  const revealing = city.update();
+  const moving = transit?.update(clock());
+  // while only the rain moves, the last picture again with the rain over it
+  const changed = dirty || revealing || moving || city.waterMoving, raining = rain.visible();
+  // A draw can expose moving water. Check again next frame. Live traffic
+  // can enter the view even when no vehicle is currently visible.
+  if (changed || raining || city.loading || (transit && !hold)) requestFrame();
+  if (!(changed || raining)) return;
+  dirty = false;
+  if (changed) {
+    // Only precipitation samples the resolved depth. Keep MSAA for colour.
+    picture.resolveDepthBuffer = raining;
+    renderer.setRenderTarget(picture);
+    renderer.render(scene, camera);
+  }
+  output.render(renderer, null, picture);
+  if (raining) rain.draw(renderer, camera, performance.now(), controls.target);
+  if (!status.hidden && city.tiles.visibleTiles.size) {
+    status.hidden = true;
+    share.hidden = false;
+    // a build of a few squares (docs/local-preview.md)
+    document.getElementById('preview').hidden = !city.tiles.root.extras?.area;
+  }
+}
