@@ -1,0 +1,13 @@
+{
+  "private": true,
+  "type": "module",
+  "name": "bern-3d",
+  "description": "The city of Bern in 3D, from open data, streamed to the browser",
+  "license": "MIT",
+  "dependencies": {
+    "3d-tiles-renderer": "0.5.4",
+    "esbuild": "0.28.2",
+    "meshoptimizer": "1.3.0",
+    "three": "0.187.0"
+  }
+}

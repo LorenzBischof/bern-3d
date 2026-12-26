@@ -1,0 +1,73 @@
+// The ground under the railway tracks, for build.mjs: kept under their ballast beds. The tracks'
+// heights are the scan's ground along their lines (source/swissrails.py), and the beds' tops stand
+// BALLAST over them (viewer/rails.js), but across a bed the ground is up to 20 cm higher in places,
+// and shows through it. Ground more than OVER over a track is something else (a platform, 0.55 m, a
+// cover, the hill over a tunnel) and stays.
+
+import { copy, readHead } from './binary.mjs';
+
+const BALLAST = 0.06;          // m, the bed's top over the line (BALLAST in viewer/rails.js)
+const BED = { 1435: 1.65, 1000: 1.25 };   // m, the bed's top half-width by gauge (GAUGE there)
+const SIDE = 0.75;             // m: its sides go this far out (a triangle from beyond them reaches over it)
+const UNDER = 0.02;            // m: the ground kept this far under the bed
+const OVER = 0.3;              // m
+const CELL = 4;
+const STREET = 2;               // the rank of a track in the street (source/swissrails.py)
+
+// rails.bin (source/swissrails.py says its format) as its parts, and each line as [east, north,
+// height in m, seen] (`tracks`).
+export function readRails(buffer, origin) {
+  const { head, at } = readHead(buffer, 'CRAL', 1, origin);
+  const metaAt = at + 4 * (head.lines + 1), pointsAt = metaAt + 2 * head.lines + (-2 * head.lines & 3);
+  const first = copy(Uint32Array, buffer, at, head.lines + 1), points = copy(Int32Array, buffer, pointsAt, 3 * head.points);
+  const seen = buffer.subarray(pointsAt + 12 * head.points, pointsAt + 13 * head.points), tracks = [];
+  for (let l = 0; l < head.lines; l++) {
+    const line = [];
+    for (let i = first[l]; i < first[l + 1]; i++) line.push([points[3 * i] / 100, points[3 * i + 1] / 100, points[3 * i + 2] / 100, seen[i]]);
+    tracks.push(line);
+  }
+  return { head, first, meta: buffer.subarray(metaAt, pointsAt), points, seen, tracks };
+}
+
+// Lower the ground's corners (as build.mjs reads its squares, in place) that stand in a seen track's
+// bed (`rails` as readRails returns it); returns how many.
+export function bedsOverGround(grounds, rails) {
+  const { head, first, meta, tracks, seen } = rails;
+  // each seen stretch, by the cells it reaches
+  const cells = new Map();
+  for (let l = 0; l < head.lines; l++) {
+    if (meta[2 * l + 1] === STREET) continue;   // a tram's rails lie in the street: no bed
+    const half = BED[head.gauges[meta[2 * l]]] ?? BED[1435];
+    for (let i = first[l]; i + 1 < first[l + 1]; i++) {
+      if (!seen[i]) continue;
+      const a = tracks[l][i - first[l]], b = tracks[l][i + 1 - first[l]], reach = half + SIDE;
+      const stretch = { a, b, half };
+      for (let x = Math.floor((Math.min(a[0], b[0]) - reach) / CELL); x <= Math.floor((Math.max(a[0], b[0]) + reach) / CELL); x++) {
+        for (let y = Math.floor((Math.min(a[1], b[1]) - reach) / CELL); y <= Math.floor((Math.max(a[1], b[1]) + reach) / CELL); y++) {
+          const k = `${x},${y}`;
+          if (!cells.has(k)) cells.set(k, []);
+          cells.get(k).push(stretch);
+        }
+      }
+    }
+  }
+  let lowered = 0;
+  for (const g of grounds) {
+    const { raw } = g;
+    for (let c = 0; c < raw.length / 3; c++) {
+      const e = g.e0 + raw[3 * c] / 1000, n = g.n0 + raw[3 * c + 1] / 1000, h = raw[3 * c + 2] / 1000;
+      let top = Infinity;
+      for (const { a, b, half } of cells.get(`${Math.floor(e / CELL)},${Math.floor(n / CELL)}`) ?? []) {
+        const dx = b[0] - a[0], dy = b[1] - a[1], len2 = dx * dx + dy * dy;
+        const t = len2 > 0 ? Math.min(1, Math.max(0, ((e - a[0]) * dx + (n - a[1]) * dy) / len2)) : 0;
+        const off = Math.hypot(e - a[0] - dx * t, n - a[1] - dy * t);
+        if (off > half + SIDE) continue;
+        const line = a[2] + (b[2] - a[2]) * t;
+        if (h > line + OVER) continue;
+        top = Math.min(top, line + BALLAST - UNDER);
+      }
+      if (h > top) { raw[3 * c + 2] = Math.round(top * 1000); lowered++; }
+    }
+  }
+  return lowered;
+}

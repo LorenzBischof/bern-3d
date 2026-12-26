@@ -1,0 +1,489 @@
+// The railway tracks (source/swissrails.py makes rails.bin and says its format): the ballast bed,
+// the sleepers and the rails, along each track's line at the height the trains run on; and the
+// trams' tracks in the street (rank STREET), only their rails' tops, a groove's dark band just over
+// the street (STREET_UP), drawn as thin as the rails are.
+//
+// One level of detail for the whole city, made cheap far off by the shaders rather than by a
+// second model:
+// - the bed is a strip with sloping sides, in a photo of crushed stone (ambientCG Rocks006, CC0)
+//   mapped in plan, so that two beds overlapping at a switch show the same stones; its mean is the
+//   track area's colour in the ground (COVER.Bahn in build/ground.mjs), so from afar the bed is what the ground shows there.
+//   The sleepers are painted into it, box-filtered along the track, so that far off they become
+//   their share of the colour instead of flickering stripes. Where two beds overlap (a switch), the
+//   main line's is drawn over the siding's: each line is moved a little towards the camera by its
+//   rank (`railBias`), which changes nothing on the screen but the depth.
+// - the rails are their profile, widened to at least RAIL_PX pixels across and faded into the
+//   ballast's colour by the square root of their real share of that width, as the thin lines of the
+//   street are (Persson's "phone-wire AA"): narrower than a pixel they would break into dashes.
+// - within NEAR m of the camera the sleepers are also boxes standing 3 cm out of the ballast
+//   (instanced), dissolving into the painted ones over the last FADE of that.
+//
+// The heights: the line is the top of the ballast as the scan sees it (the ground); the bed's top is
+// BALLAST over it, as the scan's ground under the tracks is within 6 cm of the line in 95% of
+// places; the sleepers 3 cm out of it, a pad of 1 cm and the rail on them: RAIL_TOP in all, which
+// transit.py lifts the trains by.
+import * as THREE from 'three';
+import { warmMaterials, loadBinary, jsonHeader, plainPicture, DITHER } from './layer.js';
+import { slice } from './slice.js';
+
+const BALLAST = 0.06;         // m, the bed's top over the line
+const SLEEPER_OUT = 0.03;     // m out of the ballast
+const PAD = 0.01;
+const RAIL = { height: 0.172, head: 0.072, foot: 0.15, web: 0.017, headDepth: 0.05, footDepth: 0.012 };   // UIC 60
+const RAIL_TOP = BALLAST + SLEEPER_OUT + PAD + RAIL.height;
+const SPACING = 0.6;          // m from one sleeper to the next (SBB, concrete B 91)
+const SLEEPER_WIDTH = 0.26;   // m along the track
+const DUTY = SLEEPER_WIDTH / SPACING;
+const SLEEPER_DEPTH = 0.2;    // m, of which SLEEPER_OUT shows
+// by gauge (mm): the sleepers' length and the bed's top half-width; the sides go down 1 in 1.5
+const GAUGE = { 1435: { sleeper: 2.6, bed: 1.65 }, 1000: { sleeper: 1.9, bed: 1.25 } };
+const SIDE = 0.75;            // m out from the bed's top edge to its foot, 0.5 m down
+const STONES = 2.5;           // m, the photo of the stones across
+// the photo's mean colour (linear), so that the bed's mean is the track area's in the ground
+const STONES_MEAN = [0.1704, 0.1592, 0.1523];
+const TRACK_AREA = '#817f7b'; // COVER.Bahn in build/ground.mjs
+const STREET_COLOUR = '#959593';   // COVER.Strasse_Weg in build/ground.mjs
+const SLEEPER = '#8d8a84';    // concrete, weathered
+const STEEL = '#b7b4ae', RUST = '#5a4232';
+const RAIL_PX = 1.2;
+const NEAR = 60, FADE = 0.25;  // m within which the sleepers are boxes; the share of it they dissolve over
+const MOVE = 6;               // m the camera moves before the boxes are placed again
+const MAX_SLEEPERS = 12000;
+const CHUNK = 2000;           // m, the squares the beds and rails are drawn by (culled by the camera)
+const STREET = 2;             // the rank of a track in the street (source/swissrails.py)
+const STREET_UP = 0.02;       // m, its rails' tops over the line (the street's height there)
+const GROOVE = '#606266';     // from above the groove beside the head reads as a dark band
+
+function parse(buffer) {
+  let { head, at } = jsonHeader(buffer, 'CRAL', 'rails');
+  const first = new Uint32Array(buffer, at, head.lines + 1);
+  at += 4 * (head.lines + 1);
+  const meta = new Uint8Array(buffer, at, 2 * head.lines);
+  at += 2 * head.lines + (-2 * head.lines & 3);
+  const points = new Int32Array(buffer, at, 3 * head.points);
+  at += 12 * head.points;
+  return { head, first, meta, points, seen: new Uint8Array(buffer, at, head.points) };
+}
+
+// the rails across a track, as their middles' distance right of its line, and the bed's sizes
+function layout(gauges, gauge) {
+  const middle = (g) => (g / 1000 + RAIL.head) / 2;
+  if (gauge === 0xff) {
+    // three rails: the narrow track shares the left rail of the wide one
+    const wide = middle(gauges[0]), narrow = middle(gauges[1]);
+    return { rails: [-wide, wide, -wide + 2 * narrow], ...GAUGE[gauges[0]] };
+  }
+  const g = gauges[gauge] ?? 1435;
+  return { rails: [-middle(g), middle(g)], ...(GAUGE[g] ?? GAUGE[1435]) };
+}
+
+// Across the rail, (right, up) from its foot. The steel top has its own
+// vertices. The rusted faces share edges since the shader uses flat shading.
+const R = RAIL, hw = R.head / 2, fw = R.foot / 2, ww = R.web / 2;
+const TOP = [[-hw, R.height], [hw, R.height]];
+const PROFILE = [
+  ...TOP,
+  [-hw, R.height], [hw, R.height],
+  [-hw, R.height - R.headDepth], [hw, R.height - R.headDepth],
+  [-ww, R.footDepth * 2], [ww, R.footDepth * 2],
+  [-fw, 0], [fw, 0],
+];
+const TOP_FACE = [[0, 1]];
+const FACES = [...TOP_FACE, [4, 2], [3, 5], [6, 4], [5, 7], [8, 6], [7, 9]];
+
+// A point's way to the right, coming in along d0 and going on along d1 (unit vectors): mitred at the
+// bend, at most twice as far.
+function mitre(right, i, d0, d1) {
+  let tx = d0[0] + d1[0], ty = d0[1] + d1[1];
+  const t = Math.hypot(tx, ty) || 1;
+  tx /= t; ty /= t;
+  const scale = 1 / Math.max(tx * d1[0] + ty * d1[1], 0.5);
+  right[2 * i] = ty * scale;
+  right[2 * i + 1] = -tx * scale;
+}
+
+// Each line's points as runs of seen segments, with each point's way to the right (mitred at a
+// bend, at most twice as far) and the distance along the line.
+function runs(data) {
+  const { head, first, meta, points, seen } = data;
+  const out = [];
+  for (let l = 0; l < head.lines; l++) {
+    let a = first[l];
+    const end = first[l + 1];
+    // the distance along the whole line, so that the sleepers keep their spacing through unseen parts
+    let along = 0;
+    const alongOf = new Float64Array(end - first[l]);
+    for (let i = first[l] + 1; i < end; i++) {
+      along += Math.hypot(points[3 * i] - points[3 * i - 3], points[3 * i + 1] - points[3 * i - 2]) / 100;
+      alongOf[i - first[l]] = along;
+    }
+    while (a < end - 1) {
+      if (!seen[a]) { a++; continue; }
+      let b = a;
+      while (b < end - 1 && seen[b]) b++;
+      // points a..b
+      const n = b - a + 1, p = new Float64Array(3 * n), right = new Float32Array(2 * n), dist = new Float64Array(n);
+      for (let i = 0; i < n; i++) {
+        for (let k = 0; k < 3; k++) p[3 * i + k] = points[3 * (a + i) + k] / 100;
+        dist[i] = alongOf[a + i - first[l]];
+      }
+      const dir = (i) => {
+        const dx = p[3 * i + 3] - p[3 * i], dy = p[3 * i + 4] - p[3 * i + 1], d = Math.hypot(dx, dy) || 1;
+        return [dx / d, dy / d];
+      };
+      for (let i = 0; i < n; i++) mitre(right, i, dir(Math.max(i - 1, 0)), dir(Math.min(i, n - 2)));
+      out.push({ line: l, gauge: meta[2 * l], rank: meta[2 * l + 1], p, right, dist });
+      a = b;
+    }
+  }
+  joinEnds(out);
+  return out;
+}
+
+// Where a run ends at the point another one goes on from (one OSM way into the next), both ends
+// mitred to the bend between them, as within a run, rather than square to each their own.
+const STRAIGHT_ON = Math.cos(20 * Math.PI / 180);
+function joinEnds(runs) {
+  // each end, with the way out of the run there
+  const ends = new Map();
+  for (const run of runs) {
+    const { p, right } = run, n = run.dist.length;
+    for (const [i, j] of [[0, 1], [n - 1, n - 2]]) {
+      const dx = p[3 * i] - p[3 * j], dy = p[3 * i + 1] - p[3 * j + 1], d = Math.hypot(dx, dy);
+      if (d < 1e-6) continue;
+      const key = `${Math.round(p[3 * i] * 100)},${Math.round(p[3 * i + 1] * 100)}`;
+      if (!ends.has(key)) ends.set(key, []);
+      ends.get(key).push({ i, out: [dx / d, dy / d], right });
+    }
+  }
+  for (const list of ends.values()) {
+    if (list.length !== 2) continue;   // a switch: left as it is
+    const [a, b] = list;
+    if (a.out[0] * b.out[0] + a.out[1] * b.out[1] > -STRAIGHT_ON) continue;
+    // each end, along its own run's way: from the other run into it, or out of it into the other
+    for (const [e, o] of [[a, b], [b, a]]) {
+      if (e.i === 0) mitre(e.right, 0, o.out, [-e.out[0], -e.out[1]]);
+      else mitre(e.right, e.i, e.out, [-o.out[0], -o.out[1]]);
+    }
+  }
+}
+
+// the bias each line is drawn with: by rank, then a little by line, so that no two lines tie
+const biasOf = (run) => (Math.max(2 - run.rank, 0) + ((run.line * 0.6180339887) % 1)) * 3e-5;
+
+// The beds and the rails of the runs in one chunk, as two geometries.
+function build(list, gauges) {
+  const bed = { position: [], track: [], line: [], index: [] }, rail = { position: [], widen: [], steel: [], index: [] };
+  for (const run of list) {
+    const { p, right, dist } = run, n = dist.length, lay = layout(gauges, run.gauge), bias = biasOf(run);
+    const street = run.rank === STREET;
+    // the bed: foot, top edge, top edge, foot
+    if (!street) {
+      const across = [-lay.bed - SIDE, -lay.bed, lay.bed, lay.bed + SIDE], up = [BALLAST - 0.5, BALLAST, BALLAST, BALLAST - 0.5];
+      const base = bed.position.length / 3;
+      for (let i = 0; i < n; i++) {
+        for (let k = 0; k < 4; k++) {
+          bed.position.push(p[3 * i] + right[2 * i] * across[k], p[3 * i + 1] + right[2 * i + 1] * across[k], p[3 * i + 2] + up[k]);
+          bed.track.push(dist[i], across[k]);
+          bed.line.push(lay.sleeper / 2, bias);
+        }
+        if (i) for (let k = 0; k < 3; k++) {
+          const a = base + 4 * (i - 1) + k, b = a + 4;
+          bed.index.push(a, a + 1, b, b, a + 1, b + 1);
+        }
+      }
+    }
+    // One strip along the run for each profile vertex. Street tracks have only the top.
+    const profile = street ? TOP : PROFILE;
+    for (const middle of lay.rails) {
+      const start = rail.position.length / 3;
+      for (let k = 0; k < profile.length; k++) {
+        const [x, z] = profile[k], r = middle + x;
+        const h = street ? STREET_UP + z - RAIL.height : BALLAST + SLEEPER_OUT + PAD + z;
+        for (let i = 0; i < n; i++) {
+          rail.position.push(p[3 * i] + right[2 * i] * r, p[3 * i + 1] + right[2 * i + 1] * r, p[3 * i + 2] + h);
+          rail.widen.push(right[2 * i], right[2 * i + 1], x);
+          rail.steel.push(street ? 2 : k < TOP.length ? 1 : 0);
+        }
+      }
+      for (const [left, right] of street ? TOP_FACE : FACES) {
+        for (let i = 0; i < n - 1; i++) {
+          const a = start + left * n + i, b = start + right * n + i;
+          rail.index.push(a, b, a + 1, a + 1, b, b + 1);
+        }
+      }
+    }
+  }
+  const geometry = (attrs, sizes) => {
+    const g = new THREE.BufferGeometry();
+    for (const [name, size] of sizes) {
+      const Attribute = name === 'steel' ? THREE.Uint8BufferAttribute : THREE.Float32BufferAttribute;
+      g.setAttribute(name, new Attribute(attrs[name], size));
+    }
+    g.setIndex(attrs.position.length / 3 > 65535 ? new THREE.Uint32BufferAttribute(attrs.index, 1) : new THREE.Uint16BufferAttribute(attrs.index, 1));
+    g.computeBoundingSphere();
+    return g;
+  };
+  return {
+    bed: geometry(bed, [['position', 3], ['track', 2], ['line', 2]]),
+    rail: geometry(rail, [['position', 3], ['widen', 3], ['steel', 1]]),
+  };
+}
+
+// What all three materials share: lit as the city's ground, curved with the earth, the haze and
+// the rest the caller adds (`extend`, as layer 'ground'), and the bias towards the camera.
+function material(name, { shade, extend }, setup) {
+  const m = new THREE.MeshLambertMaterial({ flatShading: true });
+  m.customProgramCacheKey = () => name;
+  m.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nfloat railBias = 0.0;');
+    setup(shader);
+    shade(shader);
+    // after the earth's curve (curveProjection writes this line): moved towards the camera, the same
+    // on the screen
+    const project = 'gl_Position = projectionMatrix * mvPosition;';
+    if (!shader.vertexShader.includes(project)) console.warn(`rails: no '${project}' in ${name}'s shader: no switch priority`);
+    shader.vertexShader = shader.vertexShader.replace(project, `mvPosition.xyz *= 1.0 - railBias;\n${project}`);
+    extend?.(shader, 'ground');
+  };
+  return m;
+}
+
+// a periodic pulse of `duty` of each period, averaged over `w` periods (a box filter)
+const PULSE = /* glsl */`
+  float railPulse(float x, float duty, float w) {
+    w = max(w, 1e-4);
+    float a = x - 0.5 * w, b = x + 0.5 * w;
+    float fa = floor(a) * duty + min(fract(a), duty), fb = floor(b) * duty + min(fract(b), duty);
+    return clamp((fb - fa) / w, 0.0, 1.0);
+  }`;
+
+function bedMaterial(stones, context) {
+  const mean = new THREE.Color(TRACK_AREA);
+  const scale = new THREE.Vector3(mean.r / STONES_MEAN[0], mean.g / STONES_MEAN[1], mean.b / STONES_MEAN[2]);
+  return material('rails-bed', context, (shader) => {
+    Object.assign(shader.uniforms, { railStones: { value: stones }, railScale: { value: scale }, railSleeper: { value: new THREE.Color(SLEEPER) },
+      railRust: { value: new THREE.Color(RUST) } });
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+        attribute vec2 track, line;
+        varying vec2 vRailPlan, vRailTrack;
+        varying float vRailHalf;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vRailPlan = position.xy / ${STONES.toFixed(2)};
+        vRailTrack = track;
+        vRailHalf = line.x;
+        railBias = line.y;`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        uniform sampler2D railStones;
+        uniform vec3 railScale, railSleeper, railRust;
+        varying vec2 vRailPlan, vRailTrack;
+        varying float vRailHalf;
+        ${PULSE}`)
+      .replace('#include <color_fragment>', `
+        vec3 stones = texture2D(railStones, vRailPlan).rgb * railScale;
+        // the sleepers: SLEEPER_WIDTH of each SPACING along, the sleeper's length across
+        float along = vRailTrack.x / ${SPACING.toFixed(2)};
+        float sleeper = railPulse(along, ${DUTY.toFixed(4)}, fwidth(along));
+        float aa = max(fwidth(vRailTrack.y), 0.01);
+        sleeper *= 1.0 - smoothstep(vRailHalf - aa, vRailHalf + aa, abs(vRailTrack.y));
+        // brake dust and rust between the sleepers, darkest along the rails
+        float rails = 1.0 - smoothstep(vRailHalf - 0.6, vRailHalf, abs(vRailTrack.y));
+        stones = mix(stones, stones * railRust / 0.12, 0.35 * rails);
+        diffuseColor.rgb = mix(stones, railSleeper, sleeper);`);
+  });
+}
+
+function railMaterial(context, viewport) {
+  const m = material('rails-rail', context, (shader) => {
+    Object.assign(shader.uniforms, { railSteel: { value: new THREE.Color(STEEL) }, railRustColour: { value: new THREE.Color(RUST) },
+      railBallast: { value: new THREE.Color(TRACK_AREA) }, railGroove: { value: new THREE.Color(GROOVE) },
+      railStreet: { value: new THREE.Color(STREET_COLOUR) }, railViewport: viewport });
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+        attribute vec3 widen;
+        attribute float steel;
+        uniform float railViewport;
+        varying float vRailSteel, vRailShare;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        // a pixel's size here, and the rail widened to RAIL_PX of them across
+        float railDepth = max(-(modelViewMatrix * vec4(position, 1.0)).z, 1e-3);
+        float railPixel = 2.0 * railDepth / (projectionMatrix[1][1] * railViewport);
+        float railWiden = max(1.0, ${RAIL_PX.toFixed(2)} * railPixel / ${RAIL.head.toFixed(3)});
+        transformed.xy += widen.xy * widen.z * (railWiden - 1.0);
+        vRailShare = inversesqrt(railWiden);
+        vRailSteel = steel;
+        railBias = 1e-4;`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        uniform vec3 railSteel, railRustColour, railBallast, railGroove, railStreet;
+        varying float vRailSteel, vRailShare;`)
+      .replace('#include <color_fragment>', `
+        // 0 rust, 1 steel, 2 a rail in the street (its groove), each fading into what is round it
+        vec3 railOwn = vRailSteel > 1.5 ? railGroove : mix(railRustColour, railSteel, vRailSteel);
+        diffuseColor.rgb = mix(vRailSteel > 1.5 ? railStreet : railBallast, railOwn, vRailShare);`);
+  });
+  m.side = THREE.DoubleSide;   // the profile's faces aren't wound alike
+  return m;
+}
+
+function sleeperMaterial(context, near) {
+  const m = material('rails-sleepers', context, (shader) => {
+    Object.assign(shader.uniforms, { railNear: near });
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying float vRailFar;')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vRailFar = length((modelViewMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz);`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\nuniform float railNear;\nvarying float vRailFar;${DITHER}`)
+      .replace('void main() {', `void main() {
+        float railKeep = 1.0 - smoothstep(railNear * ${(1 - FADE).toFixed(2)}, railNear, vRailFar);
+        if (railKeep < 1.0 && cityDither() >= railKeep) discard;`);
+  });
+  m.color = new THREE.Color(SLEEPER);
+  return m;
+}
+
+// `after`, if given, is waited for before the tracks are downloaded and built (a second of a phone's
+// main thread).
+export function createRails({ url, frame, query = '', shade, extend, invalidate, after }) {
+  const group = new THREE.Group();
+  group.name = 'rails';
+  group.matrixAutoUpdate = false;
+  const viewport = { value: 1000 }, near = { value: NEAR };
+  // the stones before anything is drawn with them, which would be black until they came, or their
+  // mean colour if they fail
+  const stonesLoaded = Promise.resolve(after)
+    .then(() => new THREE.ImageLoader().loadAsync(new URL('textures/rails-ballast.jpg', import.meta.url).href))
+    .catch(() => {
+      console.warn('no picture of the ballast: drawn in a plain colour');
+      return plainPicture(new THREE.Color(...STONES_MEAN).getStyle());
+    });
+  const stones = new THREE.Texture();
+  stones.colorSpace = THREE.SRGBColorSpace;
+  stones.wrapS = stones.wrapT = THREE.RepeatWrapping;
+  stones.anisotropy = 8;
+  const context = { shade, extend };
+  const materials = { bed: bedMaterial(stones, context), rail: railMaterial(context, viewport), sleeper: sleeperMaterial(context, near) };
+
+  // the boxes, placed again as the camera moves
+  const box = new THREE.BoxGeometry(1, SLEEPER_WIDTH, SLEEPER_DEPTH);
+  box.translate(0, 0, BALLAST + SLEEPER_OUT - SLEEPER_DEPTH / 2);
+  const sleepers = new THREE.InstancedMesh(box, materials.sleeper, MAX_SLEEPERS);
+  sleepers.name = 'rails: sleepers';
+  sleepers.count = 0;
+  sleepers.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  sleepers.frustumCulled = false;
+  sleepers.userData.outside = true;
+  group.add(sleepers);
+
+  const retire = warmMaterials(group, [materials.bed, materials.rail]);
+
+  let cells = null, gauges = null;   // cells once the tracks are drawn
+  const loaded = Promise.all([Promise.resolve(after).then(() => loadBinary(url + query)), stonesLoaded]).then(async ([buffer, picture]) => {
+    stones.image = picture;
+    stones.needsUpdate = true;
+    const data = parse(buffer), segments = new Map();
+    gauges = data.head.gauges;
+    if (Math.abs(data.head.railTop - RAIL_TOP) > 1e-3)
+      console.warn(`rails.bin lifts the trains by ${data.head.railTop} m, rails.js builds the rails to ${RAIL_TOP.toFixed(3)} m`);
+    group.matrix.copy(frame).multiply(new THREE.Matrix4().makeTranslation(data.head.origin[0], data.head.origin[1], 0));
+    inverse.copy(group.matrix).invert();
+    const all = runs(data);
+    // by chunk, of each run's first point, and the runs' segments in a grid for the sleepers
+    const chunks = new Map();
+    for (const run of all) {
+      const key = `${Math.floor(run.p[0] / CHUNK)},${Math.floor(run.p[1] / CHUNK)}`;
+      if (!chunks.has(key)) chunks.set(key, []);
+      chunks.get(key).push(run);
+      for (let i = 0; i + 1 < run.dist.length; i++) {
+        const segment = { run, i };
+        const x0 = Math.min(run.p[3 * i], run.p[3 * i + 3]), x1 = Math.max(run.p[3 * i], run.p[3 * i + 3]);
+        const y0 = Math.min(run.p[3 * i + 1], run.p[3 * i + 4]), y1 = Math.max(run.p[3 * i + 1], run.p[3 * i + 4]);
+        for (let cx = Math.floor(x0 / NEAR); cx <= Math.floor(x1 / NEAR); cx++)
+          for (let cy = Math.floor(y0 / NEAR); cy <= Math.floor(y1 / NEAR); cy++) {
+            const k = `${cx},${cy}`;
+            if (!segments.has(k)) segments.set(k, []);
+            segments.get(k).push(segment);
+          }
+      }
+    }
+    // a chunk at a time, letting frames through (slice.js), and drawn once all are built
+    const meshes = [];
+    for (const [key, list] of chunks) {
+      await slice();
+      const { bed, rail } = build(list, gauges);
+      for (const [geometry, m, part] of [[bed, materials.bed, 'bed'], [rail, materials.rail, 'rails']]) {
+        const mesh = new THREE.Mesh(geometry, m);
+        mesh.name = `rails: ${part} ${key}`;
+        mesh.userData.outside = true;
+        meshes.push(mesh);
+      }
+    }
+    group.add(...meshes);
+    group.updateMatrixWorld(true);
+    cells = segments;
+    invalidate?.();
+  });
+
+  // the sleepers within NEAR of the camera, as boxes
+  const inverse = new THREE.Matrix4(), camLocal = new THREE.Vector3(), placedAt = new THREE.Vector3(Infinity, 0, 0);
+  const size = new THREE.Vector2(), m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), t = new THREE.Vector3(), zAxis = new THREE.Vector3(0, 0, 1);
+  function place() {
+    const found = [];
+    const cx = Math.floor(camLocal.x / NEAR), cy = Math.floor(camLocal.y / NEAR), seen = new Set();
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      for (const segment of cells.get(`${cx + dx},${cy + dy}`) ?? []) {
+        if (seen.has(segment)) continue;
+        seen.add(segment);
+        const { run, i } = segment;
+        if (run.rank === STREET) continue;
+        const { p, dist } = run, lay = layout(gauges, run.gauge);
+        const ax = p[3 * i], ay = p[3 * i + 1], bx = p[3 * i + 3], by = p[3 * i + 4];
+        const len = dist[i + 1] - dist[i];
+        if (len < 1e-3) continue;
+        // the part of the segment within NEAR of the camera, in plan
+        const ux = (bx - ax) / len, uy = (by - ay) / len;
+        const along = (camLocal.x - ax) * ux + (camLocal.y - ay) * uy;
+        const off = Math.abs((camLocal.x - ax) * uy - (camLocal.y - ay) * ux);
+        if (off > NEAR || Math.abs(camLocal.z - (p[3 * i + 2] + p[3 * i + 5]) / 2) > NEAR) continue;
+        const half = Math.sqrt(NEAR * NEAR - off * off);
+        const from = Math.max(0, along - half), to = Math.min(len, along + half);
+        // the sleepers' middles, as the bed paints them: (k + DUTY / 2) * SPACING along the line
+        for (let k = Math.ceil((dist[i] + from) / SPACING - DUTY / 2); (k + DUTY / 2) * SPACING <= dist[i] + to; k++) {
+          const d = (k + DUTY / 2) * SPACING - dist[i], f = d / len;
+          const x = ax + (bx - ax) * f, y = ay + (by - ay) * f, z = p[3 * i + 2] + (p[3 * i + 5] - p[3 * i + 2]) * f;
+          found.push([(x - camLocal.x) ** 2 + (y - camLocal.y) ** 2, x, y, z, Math.atan2(uy, ux) + Math.PI / 2, lay.sleeper]);
+        }
+      }
+    }
+    if (found.length > MAX_SLEEPERS) found.sort((a, b) => a[0] - b[0]).length = MAX_SLEEPERS;
+    found.forEach(([, x, y, z, turn, length], n) => {
+      sleepers.setMatrixAt(n, m4.compose(t.set(x, y, z), q.setFromAxisAngle(zAxis, turn), s.set(length, 1, 1)));
+    });
+    sleepers.count = found.length;
+    if (found.length) {
+      sleepers.instanceMatrix.clearUpdateRanges();
+      sleepers.instanceMatrix.addUpdateRange(0, 16 * found.length);
+      sleepers.instanceMatrix.needsUpdate = true;
+    }
+    sleepers.boundingSphere = null;   // for raycasts, made again from where they are now
+  }
+
+  return {
+    group,
+    loaded,
+    // before each frame, with the camera's matrices up to date
+    update(camera, renderer) {
+      retire();
+      if (!cells) return;
+      viewport.value = renderer.getDrawingBufferSize(size).y;
+      camLocal.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(inverse);
+      if (camLocal.distanceTo(placedAt) > MOVE) {
+        placedAt.copy(camLocal);
+        place();
+      }
+    },
+  };
+}

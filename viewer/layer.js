@@ -1,0 +1,71 @@
+import * as THREE from 'three';
+import { fetchAgain } from './fetch.js';
+
+// compileAsync sees these meshes in the scene. A viewer that renders directly
+// warms them on its first frame instead. Three selects programs by mesh type
+// and the presence of normals and vertex alpha, not by the custom attributes. Zero vertices draw no pixels.
+export function warmMaterials(group, materials, { instanced = false } = {}) {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute([], 3));
+  if (materials.some((m) => !m.flatShading)) geometry.setAttribute('normal', new THREE.Float32BufferAttribute([], 3));
+  if (materials.some((m) => m.vertexColors)) geometry.setAttribute('color', new THREE.Uint8BufferAttribute([], 4, true));
+  const meshes = materials.map((material) => {
+    const mesh = instanced ? new THREE.InstancedMesh(geometry, material, 1) : new THREE.Mesh(geometry, material);
+    mesh.frustumCulled = false;
+    mesh.onAfterRender = () => { mesh.visible = false; };
+    group.add(mesh);
+    return mesh;
+  });
+  // Detach between frames. Keep the materials and their compiled programs.
+  return function retire() {
+    if (!meshes.length || meshes.some((mesh) => mesh.visible)) return;
+    for (const mesh of meshes) {
+      mesh.removeFromParent();
+      if (mesh.isInstancedMesh) mesh.dispose();
+    }
+    geometry.dispose();
+    meshes.length = 0;
+  };
+}
+
+// A noise from 0 to 1 in each pixel (Jimenez's interleaved gradient noise): what dissolves is left out
+// where it is above the share that shows.
+export const DITHER = /* glsl */`
+  float cityDither() { return fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))); }`;
+
+// In place of a picture that is missing for good: one pixel of its mean colour.
+export function plainPicture(colour) {
+  const plain = new OffscreenCanvas(1, 1).getContext('2d');
+  plain.fillStyle = colour;
+  plain.fillRect(0, 0, 1, 1);
+  return plain.canvas;
+}
+
+export async function loadBinary(url) {
+  const buffer = await fetchAgain(url, { priority: 'low' }, (response) => (response.ok ? response.arrayBuffer() : response));
+  if (buffer instanceof Response) throw new Error(`${url}: ${buffer.status}`);
+  return buffer;
+}
+
+// A file gzipped by the build. A host that says so (Content-Encoding) has the browser unpack it.
+export async function loadGzip(url) {
+  const buffer = await loadBinary(url), start = new Uint8Array(buffer, 0, 2);
+  if (start[0] !== 0x1f || start[1] !== 0x8b) return buffer;
+  return new Response(new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+}
+
+// Version 1 starts with four magic bytes, the version and a count or JSON length.
+export function fileCount(buffer, magic, name) {
+  const view = new DataView(buffer);
+  if (buffer.byteLength < 12 || String.fromCharCode(...new Uint8Array(buffer, 0, 4)) !== magic || view.getUint32(4, true) !== 1)
+    throw new Error(`${name}.bin: not a ${name} file of version 1`);
+  return view.getUint32(8, true);
+}
+
+// Tree files start directly with the JSON length.
+export function jsonHeader(buffer, magic, name) {
+  const offset = magic ? 12 : 4;
+  const length = magic ? fileCount(buffer, magic, name) : new DataView(buffer).getUint32(0, true);
+  const head = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, offset, length)));
+  return { head, buffer, at: offset + length };
+}

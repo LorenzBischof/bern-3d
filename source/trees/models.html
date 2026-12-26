@@ -1,0 +1,397 @@
+<!doctype html>
+<!-- The trees' models, made by source/tree_models.mjs in headless Chrome: each kind of tree (KINDS)
+     grown by EZ-Tree in one lean 3D level, and seen from FRAMES × FRAMES directions across an
+     endpoint-inclusive hemi-octahedron for the impostor that stands in for it further off (with
+     normals for its light and depth for virtual-plane projection and parallax). -->
+<html><head><meta charset="utf-8">
+<script type="importmap">{"imports": {"three": "./three/build/three.module.js", "three/addons/": "./three/examples/jsm/"}}</script>
+<script>
+  // What the module's own try doesn't see: an import that can't be loaded, or an error outside it.
+  const done = (error = '') => fetch('done', { method: 'POST', body: error });
+  addEventListener('error', (e) => done(e.message || `can't load ${e.target.src || 'the page\'s modules'}`), true);
+  addEventListener('unhandledrejection', (e) => done(String(e.reason?.stack ?? e.reason)));
+</script>
+</head><body><script type="module">
+import * as THREE from 'three';
+import { Tree, TreePreset } from './ez-tree.js';
+import { KEEP_ALPHA } from './viewer/trees.js';
+
+const VARIANTS = 1;      // one model per kind so 100% of trees match their exact impostor
+const FRAMES = 9;        // odd, endpoint-inclusive: exact horizon on borders and exact zenith at centre
+const FRAME = 160;       // px per view
+const TEXTURE = 512;     // px, the leaves' and bark's pictures
+const DILATE_PX = 10;    // gutter dilation on the normal and depth atlases for clean filtering and parallax
+// Each kind: an EZ-Tree preset, what is changed in it (dotted paths), its leaves and bark. The kinds
+// stand for the register's genera (source/swisstrees.py, KINDS), not for one species each. Each
+// kind's seed, a straight trunk (gnarliness 0) and for some half the branches' curl were chosen out
+// of 80–170 grown, for the crown that changes least as the view turns round it, so the impostor's
+// neighbouring views (~22° apart) differ little; the spruce has 150 branches instead of 100 for it.
+const KINDS = [
+  { name: 'broad', preset: 'Ash Large', leaves: 'ash', bark: 'Bark001', leafTint: '#c8d8a8',
+    changes: { seed: 23857, 'branch.gnarliness.0': 0, 'branch.gnarliness.1': 0.1, 'branch.gnarliness.2': 0.08, 'branch.gnarliness.3': 0.025 } },
+  { name: 'oak', preset: 'Oak Large', leaves: 'oak', bark: 'Bark001', leafTint: '#d5d0b8',
+    changes: { seed: 15475, 'branch.gnarliness.0': 0 } },
+  { name: 'slender', preset: 'Aspen Large', leaves: 'ash', bark: 'Bark002', leafTint: '#d8e4b0',
+    changes: { seed: 24879, 'branch.gnarliness.1': -0.015, 'branch.gnarliness.2': 0.06, 'branch.gnarliness.3': 0.01 } },
+  { name: 'small', preset: 'Ash Small', leaves: 'oak', bark: 'Bark001', leafTint: '#d5d0b8',
+    changes: { 'leaves.count': 40, seed: 1564, 'branch.gnarliness.0': 0, 'branch.gnarliness.1': 0.045, 'branch.gnarliness.2': 0.025, 'branch.gnarliness.3': 0.045 } },
+  { name: 'spruce', preset: 'Pine Large', leaves: 'pine', bark: 'Bark003', leafTint: '#ffffff',
+    changes: { seed: 59561, 'branch.children.0': 150, 'branch.gnarliness.0': 0, 'branch.gnarliness.1': 0.04 } },
+  { name: 'pine', preset: 'Pine Large', leaves: 'pine', bark: 'Bark003', leafTint: '#e8f0d8',
+    changes: { 'branch.start.1': 0.55, 'branch.children.0': 60, 'branch.length.1': 22, 'branch.angle.1': 100, seed: 53017, 'branch.gnarliness.0': 0 } },
+];
+// Single lean 3D model per kind (~3–8k triangles, crossed double leaf cards): looks indistinguishable
+// from the 22k full mesh up close while eliminating the close-up LOD switch and halving draw calls.
+const MODEL_DETAIL = { sectionStride: 4, segmentFactor: 0.5, leafStride: 2, leafScale: 1.3, billboard: 'double' };
+
+async function post(path, body) {
+  const response = await fetch(path, { method: 'POST', body });
+  if (!response.ok) throw new Error(`${path}: ${response.status}`);
+}
+const send = (name, body) => post(`out/${name}`, body);
+const log = (text) => fetch('log', { method: 'POST', body: text });
+
+const loader = new THREE.TextureLoader();
+const load = (url) => new Promise((done, fail) => loader.load(url, done, undefined, () => fail(new Error(`can't load ${url}`))));
+
+// a picture made smaller, as WebP (lossy, with alpha) or JPEG. What is transparent has no colour
+// (a canvas keeps none under it): the viewer takes the pictures with their colours multiplied by
+// their alpha, so that the smaller mip levels don't blend in black.
+function shrink(image, type, quality) {
+  const c = new OffscreenCanvas(TEXTURE, TEXTURE);
+  c.getContext('2d').drawImage(image, 0, 0, TEXTURE, TEXTURE);
+  return c.convertToBlob({ type, quality });
+}
+
+// The binary: every array one after the other, each at a multiple of 4 bytes, named in the head.
+const chunks = [];
+let offset = 0;
+function put(array) {
+  const at = offset;
+  chunks.push(array);
+  offset += array.byteLength;
+  const pad = (4 - offset % 4) % 4;
+  if (pad) { chunks.push(new Uint8Array(pad)); offset += pad; }
+  return [at, array.length];
+}
+// a geometry in the model's units (height 1): positions as Int16 of ±1 and normals as Int8, each
+// padded to four, uvs as Float32 (the bark's repeat along the branch), indices as Uint32;
+// tree_models.mjs compresses them (meshopt)
+function encode(g) {
+  const p = g.attributes.position.array, n = g.attributes.normal.array, uv = g.attributes.uv.array;
+  const pos = new Int16Array(p.length / 3 * 4), nor = new Int8Array(n.length / 3 * 4);
+  for (let i = 0; i < p.length / 3; i++) for (let k = 0; k < 3; k++) pos[4 * i + k] = Math.round(Math.max(-1, Math.min(1, p[3 * i + k])) * 32767);
+  for (let i = 0; i < n.length / 3; i++) for (let k = 0; k < 3; k++) nor[4 * i + k] = Math.round(n[3 * i + k] * 127);
+  return { position: put(pos), normal: put(nor), uv: put(new Float32Array(uv)), index: put(new Uint32Array(g.index.array)) };
+}
+
+// a direction for the frame at (u, v) in [-1, 1]², on the upper half of an octahedron unfolded
+// into a square (endpoint-inclusive: borders are y=0 horizon, centre is (0,1,0) zenith)
+function frameDirection(u, v) {
+  const x = (u + v) / 2, z = (u - v) / 2;
+  return new THREE.Vector3(x, Math.max(0, 1 - Math.abs(x) - Math.abs(z)), z).normalize();
+}
+// the axes of the picture seen from direction d (as the viewer's)
+function frameAxes(d) {
+  const right = Math.abs(d.y) > 0.999 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0).cross(d).normalize();
+  return { right, up: d.clone().cross(right) };
+}
+
+// straight alpha: a canvas's premultiplied colours, taken as straight, came out brighter.
+// Render one frame at a time so we stay far below WebGL2's 4096 renderbuffer limit.
+const renderer = new THREE.WebGLRenderer({ alpha: true, premultipliedAlpha: false, preserveDrawingBuffer: true });
+const ATLAS = FRAMES * FRAME;
+renderer.setSize(FRAME, FRAME);
+renderer.setPixelRatio(1);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.setClearColor(0x000000, 0);
+
+// the tree in its normal colours, unlit (the viewer lights the impostor by its normals); its normal
+// as plain xyz (RGB), so that the atlas's smaller mip levels hold the average of the normals they
+// cover, shorter where they spread (the viewer lights by that, trees.js); and its signed depth along
+// viewDir (grey), each in an opaque picture of its own, as WebP's alpha plane is lossless and big
+function bakeMaterials(barkMap, leafMap, leafTint, centre, radius) {
+  const viewDir = { value: new THREE.Vector3(0, 0, 1) }, depthPass = { value: false };
+  const normals = (map) => new THREE.ShaderMaterial({
+    side: THREE.DoubleSide,
+    uniforms: { map: { value: map }, uCentre: { value: centre.clone() }, uRadius: { value: radius }, uViewDir: viewDir, uDepth: depthPass },
+    vertexShader: `varying vec3 vN; varying vec2 vUv; varying vec3 vPos;
+      void main() { vN = normal; vUv = uv; vPos = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `uniform sampler2D map; uniform vec3 uCentre, uViewDir; uniform float uRadius; uniform bool uDepth;
+      ${KEEP_ALPHA}
+      varying vec3 vN; varying vec2 vUv; varying vec3 vPos;
+      void main() {
+        ${map ? 'if (treeMipAlpha(texture2D(map, vUv).a, map, vUv) < 0.5) discard;' : ''}
+        float z = clamp(dot(vPos - uCentre, uViewDir) / uRadius * 0.5 + 0.5, 0.0, 1.0);
+        gl_FragColor = vec4(uDepth ? vec3(z) : normalize(vN) * 0.5 + 0.5, 1.0);
+      }`,
+  });
+  // a leaf's pixel is there or not: opaque where it passes the test
+  const leaves = new THREE.MeshBasicMaterial({ map: leafMap, color: leafTint, alphaTest: 0.5, side: THREE.DoubleSide });
+  leaves.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\n${KEEP_ALPHA}`)
+      .replace('#include <map_fragment>', `
+        vec4 sampledDiffuseColor = texture2D(map, vMapUv);
+        diffuseColor *= vec4(sRGBTransferEOTF(vec4(sampledDiffuseColor.rgb / max(sampledDiffuseColor.a, 1e-4), 1.0)).rgb, sampledDiffuseColor.a);`)
+      .replace('#include <alphatest_fragment>', 'diffuseColor.a = treeMipAlpha(diffuseColor.a, map, vMapUv);\n#include <alphatest_fragment>\ndiffuseColor.a = 1.0;');
+  };
+  const both = [normals(null), normals(leafMap)];
+  return {
+    viewDir, depthPass,
+    colour: [new THREE.MeshBasicMaterial({ map: barkMap }), leaves],
+    normal: both,
+    depth: both,
+  };
+}
+
+// Flood-fill the normal or depth pixels outward by DILATE_PX within each FRAME × FRAME tile so
+// bilinear filtering and 1-tap parallax never sample empty background near the silhouette.
+function dilateAtlas(data, covered) {
+  const tmpData = new Uint8ClampedArray(data.length);
+  const tmpCov = new Uint8Array(covered.length);
+  let curD = data, curC = covered, nxtD = tmpData, nxtC = tmpCov;
+  for (let step = 0; step < DILATE_PX; step++) {
+    nxtD.set(curD);
+    nxtC.set(curC);
+    for (let tj = 0; tj < FRAMES; tj++) for (let ti = 0; ti < FRAMES; ti++) {
+      const x0 = ti * FRAME, y0 = tj * FRAME;
+      for (let ly = 0; ly < FRAME; ly++) for (let lx = 0; lx < FRAME; lx++) {
+        const idx = (y0 + ly) * ATLAS + (x0 + lx);
+        if (curC[idx]) continue;
+        let r = 0, g = 0, b = 0, n = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          const nyi = ly + dy;
+          if (nyi < 0 || nyi >= FRAME) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const nxi = lx + dx;
+            if (nxi < 0 || nxi >= FRAME || (dx === 0 && dy === 0)) continue;
+            const nidx = (y0 + nyi) * ATLAS + (x0 + nxi);
+            if (!curC[nidx]) continue;
+            const o = 4 * nidx;
+            r += curD[o]; g += curD[o + 1]; b += curD[o + 2]; n++;
+          }
+        }
+        if (n) {
+          const o = 4 * idx;
+          nxtD.set([Math.round(r / n), Math.round(g / n), Math.round(b / n), 255], o);
+          nxtC[idx] = 1;
+        }
+      }
+    }
+    [curD, nxtD] = [nxtD, curD];
+    [curC, nxtC] = [nxtC, curC];
+  }
+  // the remaining empty pixels: no normal (a length of 0) and the middle depth, opaque
+  for (let i = 0; i < curC.length; i++) if (!curC[i]) {
+    const o = 4 * i;
+    curD[o] = 128; curD[o + 1] = 128; curD[o + 2] = 128; curD[o + 3] = 255;
+  }
+  if (curD !== data) data.set(curD);
+}
+
+async function bake(name, meshes, mats, centre, radius) {
+  const scene = new THREE.Scene();
+  meshes.forEach((m) => scene.add(m));
+  const camera = new THREE.OrthographicCamera(-radius, radius, radius, -radius, 0, 4 * radius);
+  const frameCtx = new OffscreenCanvas(FRAME, FRAME).getContext('2d', { willReadFrequently: true });
+  for (const pass of ['colour', 'normal', 'depth']) {
+    meshes.forEach((m, i) => { m.material = mats[pass][i]; });
+    mats.depthPass.value = pass === 'depth';
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, FRAME, FRAME);
+    const c = new OffscreenCanvas(ATLAS, ATLAS), g = c.getContext('2d'), image = g.createImageData(ATLAS, ATLAS);
+    const covered = pass === 'colour' ? null : new Uint8Array(ATLAS * ATLAS);
+    for (let j = 0; j < FRAMES; j++) for (let i = 0; i < FRAMES; i++) {
+      const u = i / (FRAMES - 1) * 2 - 1, v = j / (FRAMES - 1) * 2 - 1;
+      const d = frameDirection(u, v);
+      const { up } = frameAxes(d);
+      mats.viewDir.value.copy(d);
+      camera.position.copy(centre).addScaledVector(d, 2 * radius);
+      camera.up.copy(up);
+      camera.lookAt(centre);
+      camera.updateMatrixWorld();
+      renderer.clear();
+      renderer.render(scene, camera);
+      frameCtx.clearRect(0, 0, FRAME, FRAME);
+      frameCtx.drawImage(renderer.domElement, 0, 0);
+      const from = frameCtx.getImageData(0, 0, FRAME, FRAME).data;
+      const x0 = i * FRAME, y0 = j * FRAME;
+      for (let ly = 0; ly < FRAME; ly++) for (let lx = 0; lx < FRAME; lx++) {
+        const k = 4 * (ly * FRAME + lx), at = (y0 + ly) * ATLAS + (x0 + lx);
+        if (from[k + 3] === 0) continue;
+        image.data.set(from.subarray(k, k + 3), 4 * at);
+        image.data[4 * at + 3] = covered ? 255 : from[k + 3];
+        if (covered) covered[at] = 1;
+      }
+    }
+    if (covered) dilateAtlas(image.data, covered);
+    g.putImageData(image, 0, 0);
+    await send(`impostor-${name}-${pass}.webp`, await c.convertToBlob({ type: 'image/webp', quality: { colour: 0.85, normal: 0.8, depth: 0.8 }[pass] }));
+  }
+}
+
+// How much brighter each kind's impostor comes out than its 3D model, where the one takes over
+// from the other, as the viewer draws them (viewer/trees.js, from the files just made).
+async function measureShade(names) {
+  const { createTrees, MODEL_REACH } = await import('./viewer/trees.js');
+  const HEIGHT = 15, SIZE = 256;
+  const head = JSON.stringify({
+    version: 2, kinds: names, origin: [0, 0], count: names.length,
+    squares: names.map((_, k) => [k, 0, 0, 1]),
+  });
+  const length = 4 + head.length + (-(4 + head.length) & 3);
+  const buffer = new ArrayBuffer(length + 12 * names.length), view = new DataView(buffer);
+  view.setUint32(0, length - 4, true);
+  new Uint8Array(buffer).set(new TextEncoder().encode(head.padEnd(length - 4, ' ')), 4);
+  names.forEach((_, k) => {
+    const at = length + 12 * k;
+    view.setUint16(at + 6, HEIGHT * 100, true);
+    view.setUint8(at + 8, Math.round(HEIGHT * 2.5));
+    view.setUint8(at + 9, k);
+    view.setUint8(at + 11, 1);
+  });
+  const frame = new THREE.Matrix4().set(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1);
+  const trees = createTrees({ url: URL.createObjectURL(new Blob([buffer])), modelsUrl: new URL('models/', location.href).href,
+    frame, renderer, shade: () => {} });
+  await trees.textures;
+  const scene = new THREE.Scene();
+  scene.add(trees.group, new THREE.HemisphereLight('#a9bdd6', '#3a3a30', 2));
+  const sun = new THREE.DirectionalLight('#fff3df', 3);
+  sun.position.set(Math.cos(0.7), Math.tan(40 * Math.PI / 180), Math.sin(0.7));
+  scene.add(sun);
+  const far = MODEL_REACH;
+  const distance = far * HEIGHT;
+  const camera = new THREE.PerspectiveCamera(2 * Math.atan(SIZE / 2 * Math.tan(25 * Math.PI / 180) / 1080 * 2) * 180 / Math.PI, 1, 1, 1000);
+  while (trees.update(camera)) await new Promise((r) => setTimeout(r, 50));
+  const target = new THREE.WebGLRenderTarget(SIZE, SIZE, { samples: 0 });
+  const pxM = new Uint8Array(4 * SIZE * SIZE), pxI = new Uint8Array(4 * SIZE * SIZE);
+  renderer.setRenderTarget(target);
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, SIZE, SIZE);
+  const drawInto = (buf) => {
+    renderer.clear();
+    renderer.render(scene, camera);
+    renderer.readRenderTargetPixels(target, 0, 0, SIZE, SIZE, buf);
+    let sum = 0, n = 0;
+    for (let i = 0; i < buf.length; i += 4) if (buf[i + 3] > 0) { sum += buf[i] * 0.2126 + buf[i + 1] * 0.7152 + buf[i + 2] * 0.0722; n++; }
+    return { lum: n ? sum / n : NaN, n };
+  };
+  const shade = {};
+  for (let k = 0; k < names.length; k++) {
+    let model = 0, impostor = 0, iouSum = 0, iouMin = 1, covSum = 0, views = 0;
+    for (let side = 0; side < 8; side++) for (const up of [0.02, 0.35, 0.75, 1.3]) {
+      const a = side * Math.PI / 4 + 0.17;
+      camera.position.set(1000 * k + distance * Math.cos(up) * Math.sin(a), HEIGHT / 2 + distance * Math.sin(up), distance * Math.cos(up) * Math.cos(a));
+      camera.lookAt(1000 * k, HEIGHT / 2, 0);
+      camera.updateMatrixWorld();
+      trees.setModelReach(1000); trees.update(camera);
+      const rm = drawInto(pxM);
+      trees.setModelReach(0.001); trees.update(camera);
+      const ri = drawInto(pxI);
+      model += rm.lum; impostor += ri.lum;
+      let inter = 0, uni = 0;
+      for (let i = 3; i < pxM.length; i += 4) {
+        const a1 = pxM[i] > 0, a2 = pxI[i] > 0;
+        if (a1 && a2) inter++;
+        if (a1 || a2) uni++;
+      }
+      iouSum += uni ? inter / uni : 1;
+      iouMin = Math.min(iouMin, uni ? inter / uni : 1);
+      covSum += rm.n ? ri.n / rm.n : 1;
+      views++;
+    }
+    shade[names[k]] = model / impostor;
+    await log(`${names[k]}: impostor ${(100 * (impostor / model - 1)).toFixed(1)}% brighter, IoU=${(iouSum / views).toFixed(3)} (worst side ${iouMin.toFixed(3)}), cov=${(covSum / views).toFixed(3)}`);
+  }
+  renderer.setRenderTarget(null);
+  return shade;
+}
+
+try {
+  const barks = [...new Set(KINDS.map((k) => k.bark))], leaves = [...new Set(KINDS.map((k) => k.leaves))];
+  const maps = {};
+  for (const b of barks) {
+    const t = await load(`src/${b}_Color.jpg`);
+    await send(`bark-${b}.jpg`, await shrink(t.image, 'image/jpeg', 0.85));
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    maps[b] = t;
+  }
+  for (const l of leaves) {
+    const t = await load(`src/${l}.png`);
+    await send(`leaves-${l}.webp`, await shrink(t.image, 'image/webp', 0.9));
+    t.premultiplyAlpha = true;
+    maps[l] = t;
+  }
+  const head = { frames: FRAMES, frame: FRAME, kinds: [] };
+  for (const kind of KINDS) {
+    const entry = { name: kind.name, leaves: kind.leaves, bark: kind.bark, leafTint: kind.leafTint, variants: [] };
+    for (let v = 0; v < VARIANTS; v++) {
+      const tree = new Tree();
+      const options = structuredClone(TreePreset[kind.preset]);
+      options.seed += 7919 * v;
+      for (const [path, value] of Object.entries(kind.changes)) {
+        const keys = path.split('.');
+        keys.slice(0, -1).reduce((o, k) => o[k], options)[keys.at(-1)] = value;
+      }
+      tree.options.copy(options);
+      tree.options.bark.textured = true;
+      tree.options.leaves.map = maps[kind.leaves];
+      tree.generate();
+      const lod = tree.createGeometry(MODEL_DETAIL);
+      // to the model's units: the trunk's foot at the origin, the height 1
+      const box = new THREE.Box3();
+      for (const g of Object.values(lod)) { g.computeBoundingBox(); box.union(g.boundingBox); }
+      const scale = 1 / (box.max.y - box.min.y);
+      for (const g of Object.values(lod)) {
+        g.translate(0, -box.min.y, 0);
+        g.scale(scale, scale, scale);
+      }
+      // the crown's radius: the leaves' reach out from the trunk, but the farthest tenth
+      const p = lod.leaves.attributes.position.array, reach = [];
+      for (let i = 0; i < p.length; i += 3) reach.push(Math.hypot(p[i], p[i + 2]));
+      reach.sort((a, b) => a - b);
+      const radius = reach[Math.floor(0.9 * reach.length)];
+      entry.variants.push({ radius, lods: [{ bark: encode(lod.branches), leaves: encode(lod.leaves) }] });
+      await log(`${kind.name} ${v}: ${(lod.branches.index.count + lod.leaves.index.count) / 3} triangles (bark ${lod.branches.index.count / 3}, leaves ${lod.leaves.index.count / 3}), crown ${radius.toFixed(3)}`);
+      if (v === 0) {
+        const meshes = [new THREE.Mesh(lod.branches), new THREE.Mesh(lod.leaves)];
+        const all = new THREE.Box3();
+        for (const g of Object.values(lod)) { g.computeBoundingBox(); all.union(g.boundingBox); }
+        const centre = all.getCenter(new THREE.Vector3());
+        let r = 0, rx = 0, ry = 0;
+        for (const g of Object.values(lod)) {
+          const a = g.attributes.position.array;
+          for (let i = 0; i < a.length; i += 3) {
+            const dx = a[i] - centre.x, dy = a[i + 1] - centre.y, dz = a[i + 2] - centre.z;
+            const hr = Math.hypot(dx, dz);
+            r = Math.max(r, Math.hypot(hr, dy));
+            rx = Math.max(rx, hr);
+            ry = Math.max(ry, Math.abs(dy));
+          }
+        }
+        // Leave a 2-px transparent border around every frame so UV clamping never bleeds.
+        r *= FRAME / (FRAME - 4);
+        const halfExt = [Math.min(1, rx / r * 1.04), Math.min(1, ry / r * 1.04)];
+        entry.barkRepeat = 1 / options.bark.textureScale.y;
+        const bark = maps[kind.bark].clone();
+        bark.repeat.set(1, entry.barkRepeat);
+        entry.impostor = { centre: centre.toArray(), radius: r, halfExt };
+        await bake(kind.name, meshes, bakeMaterials(bark, maps[kind.leaves], new THREE.Color(kind.leafTint), centre, r), centre, r);
+      }
+    }
+    head.kinds.push(entry);
+  }
+  const json = new TextEncoder().encode(JSON.stringify(head));
+  const pad = (4 - (4 + json.length) % 4) % 4;
+  const prefix = new Uint8Array(4 + json.length + pad).fill(32, 4);
+  new DataView(prefix.buffer).setUint32(0, json.length + pad, true);
+  prefix.set(json, 4);
+  await send('models.bin', new Blob([prefix, ...chunks]));
+  await post('shade', JSON.stringify(await measureShade(head.kinds.map((k) => k.name))));
+  await done();
+} catch (e) {
+  await done(String(e?.stack ?? e));
+}
+</script></body></html>

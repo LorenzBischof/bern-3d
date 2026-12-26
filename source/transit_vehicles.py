@@ -1,0 +1,37 @@
+"""Which vehicle runs a trip, for source/transit.py. The timetable doesn't say: this is by the
+operator, the kind of line and the line, from the operators' published fleet allocations; where a line has more than one kind, the trip's hash picks one. Each is
+'model livery units', the model's name in the viewer's vehicles.js."""
+
+# BERNMOBIL's double-articulated trolleybuses (Hess lighTram 25) run on 12 and 20
+DOUBLE = {'12', '20'}
+# BLS's S-Bahn lines by unit: the double-deck MUTZ, and the single-deck MIKA and NINA
+BLS = {'S1': 'mutz', 'S3': 'mutz', 'S31': 'mutz', 'S6': 'mutz', 'S2': 'mika', 'S4': 'mika', 'S5': 'nina',
+       'S44': 'nina', 'S52': 'nina', 'S51': 'mutz', 'S11': 'mutz', 'S22': 'mutz'}
+
+
+def vehicle(route, trip, h):
+    op, mode, line, kind = route['operator'], route['mode'], route['line'], route['type']
+    if mode == 'tram':
+        return ('tramlink' if h % 2 else 'combino') + ' bernmobil 1'
+    if mode == 'bus':
+        if op.startswith('Städtische Verkehrsbetriebe Bern'):
+            if line in DOUBLE:
+                return 'lightram bernmobil 1'
+            return 'citaro-g bernmobil 1'
+        if op.startswith('PostAuto'):
+            return 'citaro-g postauto 1'
+        if 'RBS' in op:
+            return 'citaro-g rbs 1'
+        return 'citaro-g white 1'
+    # trains
+    if op.startswith('Regionalverkehr Bern-Solothurn'):
+        return 'worbla rbs 2' if kind == 106 else 'worbla rbs 1'
+    if op.startswith('BLS'):
+        if kind == 109:
+            return f'{BLS.get(line, "mutz")} bls 1'
+        return 'mutz bls 2'
+    if op.startswith('Schweizerische Bundesbahnen'):
+        if kind in (101, 102):
+            return 'ic2000 sbb 1'
+        return 'fv-dosto sbb 1'
+    return 'ic2000 sbb 1'

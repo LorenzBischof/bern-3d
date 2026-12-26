@@ -1,0 +1,6 @@
+wichtige_Treppe 993564 175361 822 -1169
+wichtige_Treppe 993913 175605 822 -1166
+wichtige_Treppe 994313 178428 -1208 -862
+wichtige_Treppe 994576 178039 -1215 -854
+wichtige_Treppe 994837 177651 -1220 -848
+wichtige_Treppe 995100 177262 -1226 -840

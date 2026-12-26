@@ -1,0 +1,43 @@
+# Data sources and terms
+
+Anyone who publishes the city or something made from it has to name these sources.
+`tiles/index.json` and `tiles/made/index.json` list the sources of each layer and of each square.
+
+| Data | Source | Terms |
+|---|---|---|
+| Buildings | swisstopo swissBUILDINGS3D 3.0 | © swisstopo, [open geodata terms](https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices) |
+| Municipal boundary | swisstopo swissBOUNDARIES3D | © swisstopo |
+| Roof and ground colours, where the zebra crossings' stripes and the bus stops' zigzags lie | swisstopo SWISSIMAGE (WMS of geo.admin.ch) | © swisstopo |
+| Bridges and structures, shelters | City of Bern, [3D city model](https://map.bern.ch/geoportal/#/produkt/3D_Stadtmodell), layers Kunstbauten and Unterstände | Source: Geodaten Stadt Bern. Free use with attribution |
+| Terrain, fountain heights, trees' heights and crowns, the trees outside the register, the decks of bridges the city's model lacks | swisstopo swissSURFACE3D (2023, classified point cloud) | © swisstopo |
+| Terrain under buildings, bridges and water | swisstopo swissALTI3D (2 m) | © swisstopo |
+| Broadleaf and conifer trees | FOEN, [forest mix rate NFI](https://opendata.swiss/en/dataset/waldmischungsgrad-lfi) (Waldmischungsgrad LFI) | Source: Federal Office for the Environment FOEN. [Open use, source required](https://opendata.swiss/terms-of-use#terms_by) |
+| Parking spaces' lines | City of Bern, [public parking spaces](https://opendata.swiss/en/dataset/parkplatze-offentlich) (Parkplätze öffentlich) | Source: Stadt Bern, Tiefbauamt. Open use, commercial use too, with the source named |
+| Trees | City of Bern, [tree register](https://opendata.swiss/en/dataset/baumkataster1) (Baumkataster) | Source: Geodaten Stadt Bern. [Open use](https://opendata.swiss/terms-of-use#terms_open) |
+| Tree models | Grown with [EZ-Tree](https://github.com/dgreenheck/ez-tree), with its leaves | © Daniel Greenheck, [MIT](../source/trees/LICENSE-ez-tree) |
+| Bark, track ballast | [ambientCG](https://ambientcg.com/) Bark001–003, Rocks006 | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) |
+| Land cover, outdoor steps, fountains, kerbs the buses stop at, where the lane lines and traffic signals go | Canton of Bern, cadastral survey ([MOPUBE](https://geofiles.be.ch/geoportal/pub/download/MOPUBE/mopube.gpkg.zip)), its part over the city in `source/survey/` | Amtliche Vermessung vereinfacht © Amt für Geoinformation des Kantons Bern. Free use with the source named; [the terms](https://geofiles.be.ch/internet/geo/geodaten/agi-dv-nutzungsbedingungen-de.pdf) bind whoever gets it from here too |
+| Surrounding terrain, mountain panorama | swisstopo swissALTIRegio, height profiles of geo.admin.ch | © swisstopo, see below |
+| Watercourses and flow direction, the tunnels' lines and heights | swisstopo swissTLM3D | © swisstopo |
+| Aare discharge | FOEN, station 2135 Bern-Schönau, [hydrodaten.admin.ch](https://www.hydrodaten.admin.ch/en/seen-und-fluesse/stations/2135) | Source: Federal Office for the Environment FOEN |
+| Weirs, drops, bed widths and banks | FOEN, Ökomorphologie Stufe F, [opendata.swiss](https://opendata.swiss/de/dataset/okomorphologie-stufe-f-abschnitte) | Source: Federal Office for the Environment FOEN |
+| Weirs, dams and waterfalls | OpenStreetMap ([Geofabrik](https://download.geofabrik.de/europe/switzerland.html)'s extract) | © OpenStreetMap contributors, ODbL |
+| Timetable, where the bus stops are | [opentransportdata.swiss](https://opentransportdata.swiss/en/terms-of-use/) (GTFS) | Published under its terms |
+| Front doors (where the entrances are) | swisstopo, [official building address directory](https://www.swisstopo.admin.ch/en/official-directory-of-building-addresses) (amtliches Gebäudeadressverzeichnis) | © swisstopo, [open geodata terms](https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices) |
+| Transit routes, railway and tram tracks, zebra crossings, lane lines, street lamps and furniture | OpenStreetMap | © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright) |
+| Rain, snow and wind | [Open-Meteo](https://open-meteo.com/), fetched by the page | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), Weather data by Open-Meteo.com |
+| Water normal maps | three.js Water2 example | © three.js authors, [MIT](https://github.com/mrdoob/three.js/blob/dev/LICENSE) |
+
+swissALTIRegio source credits: Bundesamt für Landestopografie swisstopo; Tarquini S., I. Isola,
+M. Favalli, A. Battistini, G. Dotta (2023). TINITALY, a digital elevation model of Italy with a
+10 meters cell size (Version 1.1). Istituto Nazionale di Geofisica e Vulcanologia (INGV).
+[DOI](https://doi.org/10.13127/tinitaly/1.1); DGM Österreich, [geoland.at](https://www.geoland.at/);
+DGM1, Bayerische Vermessungsverwaltung – [www.geodaten.bayern.de](https://www.geodaten.bayern.de/);
+DGM1, Baden-Württemberg: LGL, [www.lgl-bw.de](https://www.lgl-bw.de/), dl-de/by-2-0;
+RGEAlti, Institut National de l’information géographique et forestière, données originales
+téléchargées sur [geoservices.ign.fr/rgealti](https://geoservices.ign.fr/rgealti#telechargement5m),
+mise à jour du juillet 2023.
+
+`transit.bin`, `transit-network.npz`, `rails.bin`, `lamps.bin`, `tiles/made/furniture`, `tiles/crossings`, `tiles/markings`, `tiles/water/weirs.json` and the crossings' stripes and lane
+lines in `tiles/made/ground` contain data derived from OpenStreetMap and are available under the
+[ODbL](https://opendatacommons.org/licenses/odbl/).

@@ -1,0 +1,265 @@
+"""The ground of squares of 1 km on the LV95 grid, into tiles/: one file for each square (written by
+`pack`) with the ground's heights as triangles and what covers each (street, sidewalk,
+garden, water, wood...), and its line in tiles/index.json.
+
+    nix develop -c python3 source/swissground.py --bfs 351
+    nix develop -c python3 source/swissground.py 2600-1200 2601-1201
+
+As swissbuildings.py: the first builds every square that touches the municipality with that BFS
+number (351 is Bern) and removes the others, the second the squares from the first to the second
+and leaves the others. Squares are built side by side on the cores (--jobs). Downloads are kept in
+~/.cache/bern-3d/downloads.
+
+The heights are those of swissSURFACE3D's ground points (its classified laser scan, 2023), the
+median of each square metre's (scan_ground in scan.py). swissALTI3D, the 2 m terrain model made from
+the same scan, is bare earth: it agrees with them within a few cm on streets, but leaves out
+what people and traffic stand on that is built (a bridge's abutments, a deck over tracks, a ramp
+over a garage), and its 2 m smooth every wall over 2 to 4 m. It fills in where the scan sees no
+ground (under buildings, bridges and on water), and where it is two years newer than the scan and
+the ground has been raised since (RAISED). The heights are smoothed on the streets
+(ground_streets.py); the triangles follow the edges of every kind of cover in the cadastral survey, and the sidewalks stand
+on kerbs above the street (ground_tin.py). Each square is triangulated from the data of a margin
+round it too, so that two squares agree where they meet. The zebra crossings' stripes
+(tiles/crossings, from swisscrossings.py) and the other paint on the street, the lines of the
+parking spaces and between the lanes (tiles/markings, from bernmarkings.py: build both first), are
+edges of the triangles too, and the street's triangles inside them are painted."""
+import argparse, hashlib, os, struct, sys
+from concurrent.futures import ProcessPoolExecutor, as_completed
+
+import numpy as np
+import shapely
+from scipy.ndimage import gaussian_filter, label, median_filter
+from scipy.spatial import cKDTree
+
+from scan import STEP, scan_ground
+from survey import SOURCE as SURVEY, objects as survey_objects
+from swissdata import MADE, TILES, Grid, alti_items, fetch, squares_asked, union, write_index
+from street_paint import PAINTS, PAVED, read_crossings, read_markings
+from ground_streets import smooth_streets
+from ground_tin import Tin
+
+MARGIN = 40    # m of data round a square
+RAISED = 3     # m: swissALTI3D this far over the scan's ground, flat (FLAT) and on RAISED_AREA m² at
+RAISED_AREA = 40   # least, is ground raised since the scan (a building pit filled)
+FLAT = 0.2     # m/m
+# The cover of a triangle, as the file has it: the cadastral survey's kinds of land cover
+# (Bodenbedeckung, its `Art`), and after them what this script adds. 0: none known. Only ever
+# appended to, so that a number keeps its meaning.
+KINDS = ['', 'Gebaeude', 'Strasse_Weg', 'Trottoir', 'Verkehrsinsel', 'Bahn', 'Flugplatz', 'Wasserbecken',
+         'uebrige_befestigte', 'Acker_Wiese_Weide', 'Reben', 'uebrige_Intensivkultur', 'Gartenanlage',
+         'Hoch_Flachmoor', 'uebrige_humusierte', 'Gewaesser_stehendes', 'Gewaesser_fliessendes',
+         'Schilfguertel', 'geschlossener_Wald', 'uebrige_bestockte', 'Fels', 'Gletscher_Firn',
+         'Geroell_Sand', 'Abbau_Deponie', 'uebrige_vegetationslose',
+         # the survey's single objects (Einzelobjekte): outdoor steps, over the land cover
+         'Treppe',
+         # the face of a kerb, where a sidewalk meets what is next to it
+         'Randstein',
+         'Stufenkante',
+         # the stripes of a zebra crossing (swisscrossings.py), on the street
+         'Fussgaengerstreifen',
+         # the other paint on the street (bernmarkings.py): white, blue and yellow
+         'Markierung_weiss', 'Markierung_blau', 'Markierung_gelb']
+MARKING = dict(zip(PAINTS, ('Markierung_weiss', 'Markierung_blau', 'Markierung_gelb')))
+# what the cover is for the ground's shape: streets (smoothed) and sidewalks (raised on kerbs)
+STREET, SIDEWALK = ('Strasse_Weg',), ('Trottoir', 'Verkehrsinsel')
+SHAPED_COVER = {*STREET, *SIDEWALK}
+SOURCES = {
+    'swissALTI3D': {
+        'url': 'https://www.swisstopo.admin.ch/en/height-model-swissalti3d',
+        'licence': 'swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices'},
+    'Zebra crossings': {'url': 'tiles/crossings (source/swisscrossings.py)',
+                        'licence': 'from OpenStreetMap (ODbL) and swisstopo SWISSIMAGE, see the crossings layer'},
+    'Street markings': {'url': 'tiles/markings (source/bernmarkings.py)',
+                        'licence': "from the city of Bern's parking register (Stadt Bern), OpenStreetMap (ODbL) "
+                                   'and the cadastral survey, see the markings layer'},
+    'swissSURFACE3D': {
+        'url': 'https://www.swisstopo.admin.ch/en/height-model-swisssurface3d',
+        'licence': 'swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices'},
+    'Cadastral survey, land cover and single objects (amtliche Vermessung)': SURVEY,
+}
+MAGIC, VERSION = b'CGND', 1
+
+
+def ground_grid(bare, reach):
+    """The ground on STEP cells over the box `reach`, as a swissdata.Grid: the scan's, and where it
+    sees none swissALTI3D (`bare`) moved by how far the scan is off it round there (so that a hole in a deck
+    the scan calls ground isn't a pit down to the bare earth under it); the scan's items used."""
+    e0, n0, e1, n1 = reach
+    w, h = round((e1 - e0) / STEP), round((n1 - n0) / STEP)
+    z, items = np.full((h, w), np.nan), []
+    for se in range(e0 // 1000, (e1 - 1) // 1000 + 1):
+        for sn in range(n0 // 1000, (n1 - 1) // 1000 + 1):
+            item, sheet = scan_ground((se, sn))
+            items.append(item)
+            # the sheet's cells within the box, and where they go in it
+            i0, j0 = round((se * 1000 - e0) / STEP), round((sn * 1000 - n0) / STEP)
+            a, b = max(i0, 0), min(i0 + sheet.shape[1], w)
+            c, d = max(j0, 0), min(j0 + sheet.shape[0], h)
+            z[c:d, a:b] = sheet[c - j0:d - j0, a - i0:b - i0]
+    jj, ii = np.mgrid[0:h, 0:w]
+    centres = np.stack([e0 + (ii.ravel() + 0.5) * STEP, n0 + (jj.ravel() + 0.5) * STEP], 1)
+    alti = bare.at_many(centres).reshape(h, w)
+    # swissALTI3D is two years newer: where it is flat and well over the scan's ground on an area,
+    # the ground has been raised since (bare earth is never over the ground, and its smoothed walls
+    # and banks aren't flat), and the scan's is left out there
+    gy, gx = np.gradient(alti, STEP)
+    raised, _ = label(np.isfinite(z) & (alti - z > RAISED) & (np.hypot(gx, gy) < FLAT), np.ones((3, 3)))
+    size = np.bincount(raised.ravel()) * STEP ** 2
+    z[(raised > 0) & (size[raised] >= RAISED_AREA)] = np.nan
+    # the scan's offset from swissALTI3D carried into the holes, from ever further round them (a
+    # hole wider than some 100 m keeps swissALTI3D's own heights); nothing from beyond the box, so
+    # that two squares side by side agree
+    known = np.isfinite(z)
+    seen = np.where(known, z - alti, 0.0)
+    off, filled, weights = seen.copy(), known.copy(), known.astype(float)
+    for sigma in (1, 2, 4, 8, 16, 32):
+        if filled.all():
+            break
+        weight = gaussian_filter(weights, sigma / STEP, mode='constant')
+        new = ~filled & (weight > 0.05)
+        if new.any():
+            off[new] = gaussian_filter(seen, sigma / STEP, mode='constant')[new] / weight[new]
+            filled |= new
+    return Grid.of(e0 + STEP / 2, n0 + STEP / 2, STEP, median_filter(alti + off, 3)), items
+
+
+def land_cover(box):
+    """The cadastral survey's land cover in the box as {kind: [polygon of rings of (east, north)]}."""
+    areas = {}
+    for kind, rings in survey_objects(box, 'LCSF'):
+        areas.setdefault(kind, []).append(rings)
+    return areas
+
+
+def build_square(square, items):
+    """The ground of a square (E, N in km): (corners as (east, north, height) in mm from its
+    south-west corner and above the sea, triangles, the cover of each, the sources used)."""
+    e, n = square
+    box = (e * 1000, n * 1000, e * 1000 + 1000, n * 1000 + 1000)
+    reach = (box[0] - MARGIN, box[1] - MARGIN, box[2] + MARGIN, box[3] + MARGIN)
+    tiles = sorted({f'{te}-{tn}' for te in range((reach[0]) // 1000, (reach[2] - 1) // 1000 + 1)
+                    for tn in range((reach[1]) // 1000, (reach[3] - 1) // 1000 + 1)})
+    if missing := set(tiles) - items.keys():
+        raise ValueError(f'elevation sheets missing from the catalogue: {", ".join(sorted(missing))}')
+    bare = Grid([fetch(items[t][1], f'{items[t][0]}.xyz.zip') for t in tiles], reach, 2)
+    if not np.isfinite(bare.z).all():
+        raise ValueError(f'{e}-{n}: gaps in the elevation grid')
+    ground, scans = ground_grid(bare, reach)
+    survey = land_cover(reach)
+    steps = [rings for kind, rings in survey_objects(reach, 'SOSF') if kind == 'wichtige_Treppe']
+    treads = [shapely.LineString(line) for kind, lines in survey_objects(reach, 'SOLI')
+              if kind == 'wichtige_Treppe' for line in lines if len(line) >= 2]
+    areas = {'street': [p for k in STREET for p in survey.get(k, [])],
+             'sidewalk': [p for k in SIDEWALK for p in survey.get(k, [])]}
+    planes, changed, kept = smooth_streets(ground, areas['street'])
+    # every other kind's outline is a breakline too, so that each triangle has one cover. The
+    # buildings' too: without, triangles under a building reach out into the garden round it and
+    # take the cover of the nearest one, which shows as spikes where swissBUILDINGS3D has no
+    # building on the survey's outline (houses built since its edition)
+    covers = {k: union(v) for k, v in survey.items() if k in KINDS and k not in SHAPED_COVER}
+    covers['Treppe'] = union(steps)
+    # Show the surveyed edges as strokes 4 cm wide.
+    covers['Stufenkante'] = shapely.union_all(shapely.buffer(treads, 0.02, cap_style='flat'))
+    # the crossings of the square and those round it that reach into the margin
+    stripes = [s for de in (-1, 0, 1) for dn in (-1, 0, 1) for s in read_crossings(f'{e + de}-{n + dn}')]
+    covers['Fussgaengerstreifen'] = shapely.intersection(shapely.union_all(stripes), shapely.box(*reach))
+    # the other paint, of the square and those round it, under the crossings where they meet
+    marks = [read_markings(f'{e + de}-{n + dn}') for de in (-1, 0, 1) for dn in (-1, 0, 1)]
+    for paint, kind in MARKING.items():
+        covers[kind] = shapely.difference(shapely.intersection(shapely.union_all([p for m in marks for p in m[paint]]),
+                                                               shapely.box(*reach)), covers['Fussgaengerstreifen'])
+    tin = Tin(ground, areas, box, planes, reach, outlines=[covers[k] for k in sorted(covers)])
+    corners, triangles = tin.mesh()
+    # the cover of each triangle: by its middle (the breaklines keep each in one); kerbs are the
+    # triangles mesh() adds after the ground's own
+    middles = corners[triangles].mean(1)[:, :2]
+    cover = np.zeros(len(triangles), np.uint8)
+    kerb = np.zeros(len(triangles), bool)
+    kerb[len(tin.triangles):] = True
+    for kind in [k for k in KINDS if k in survey]:
+        area = covers[kind] if kind in covers else union(survey[kind])
+        inside = shapely.contains_xy(area, middles[:, 0], middles[:, 1])
+        cover[inside] = KINDS.index(kind)
+    # where the survey has nothing: the nearest triangle's land cover, before the steps go on top,
+    # so that a step's cover doesn't spread
+    known, missing = (cover > 0) & ~kerb, (cover == 0) & ~kerb
+    if known.any() and missing.any():
+        _, nearest = cKDTree(middles[known]).query(middles[missing])
+        cover[missing] = cover[known][nearest]
+    for kind in ('Treppe', 'Stufenkante'):
+        cover[shapely.contains_xy(covers[kind], middles[:, 0], middles[:, 1])] = KINDS.index(kind)
+    street = cover == KINDS.index('Strasse_Weg')
+    paved = np.isin(cover, [KINDS.index(k) for k in PAVED])
+    for kind in MARKING.values():
+        cover[paved & shapely.contains_xy(covers[kind], middles[:, 0], middles[:, 1])] = KINDS.index(kind)
+    cover[street & shapely.contains_xy(covers['Fussgaengerstreifen'], middles[:, 0], middles[:, 1])] = KINDS.index('Fussgaengerstreifen')
+    cover[kerb] = KINDS.index('Randstein')
+    mm = np.round((corners - (box[0], box[1], 0)) * 1000).astype(np.int64)
+    print(f'{e}-{n}: {len(corners)} corners, {len(triangles)} triangles ({int(kerb.sum())} kerb) in {tin.rounds} rounds; '
+          f'{changed} street heights smoothed, {kept} kept; {tin.given_up} breakline pieces not kept', file=sys.stderr)
+    return mm, triangles, cover, {'swissALTI3D': [items[t][0] for t in tiles], 'swissSURFACE3D': scans}
+
+
+def pack(corners, triangles, cover):
+    """The file of a square, in a fixed order: corners by where they are (east, then north, then
+    height), triangles by their first corner, each starting at its lowest."""
+    order = np.lexsort((corners[:, 2], corners[:, 1], corners[:, 0]))
+    rank = np.empty_like(order)
+    rank[order] = np.arange(len(order))
+    tris = rank[triangles]
+    # each triangle from its lowest corner, keeping its turn
+    first = tris.argmin(1)
+    tris = np.stack([tris[np.arange(len(tris)), (first + k) % 3] for k in range(3)], 1)
+    sort = np.lexsort((tris[:, 2], tris[:, 1], tris[:, 0]))
+    return b''.join([MAGIC, struct.pack('<III', VERSION, len(corners), len(tris)),
+                     corners[order].astype('<i4').tobytes(), tris[sort].astype('<u4').tobytes(),
+                     cover[sort].astype(np.uint8).tobytes(), b'\0' * (-len(tris) % 4)])
+
+
+def write_square(square, items):
+    corners, triangles, cover, sources = build_square(square, items)
+    data = pack(corners, triangles, cover)
+    name = '{}-{}'.format(*square)
+    (MADE / 'ground' / f'{name}.bin').write_bytes(data)
+    counts = np.bincount(cover, minlength=len(KINDS))
+    return name, {'corners': len(corners), 'triangles': len(triangles), 'bytes': len(data),
+                  'sha256': hashlib.sha256(data).hexdigest(),
+                  'cover': {KINDS[k]: int(c) for k, c in enumerate(counts) if c and k},
+                  'sources': sources | {'land cover': 'source/survey'}}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--jobs', type=int, default=os.cpu_count())
+    args, chosen, whole = squares_asked(parser)
+    box = (min(e for e, _ in chosen) * 1000 - MARGIN, min(n for _, n in chosen) * 1000 - MARGIN,
+           (max(e for e, _ in chosen) + 1) * 1000 + MARGIN, (max(n for _, n in chosen) + 1) * 1000 + MARGIN)
+    for layer, what, script in (('crossings', 'their stripes', 'swisscrossings.py'), ('markings', 'their paint', 'bernmarkings.py')):
+        have = {p.stem for p in (TILES / layer).glob('*.json')}
+        if lacking := [f'{e}-{n}' for e, n in chosen if f'{e}-{n}' not in have]:
+            print(f'warning: no {layer} for {len(lacking)} of the squares ({", ".join(lacking[:5])}): the ground is '
+                  f'built without {what}; make them first with source/{script} (docs/updating-data.md)', file=sys.stderr)
+    items = alti_items(box)
+    (MADE / 'ground').mkdir(parents=True, exist_ok=True)
+    # the scan's sheets first, each once (every square reads up to nine)
+    sheets = {(e, n) for se, sn in chosen
+              for e in range((se * 1000 - MARGIN) // 1000, (se * 1000 + 1000 + MARGIN - 1) // 1000 + 1)
+              for n in range((sn * 1000 - MARGIN) // 1000, (sn * 1000 + 1000 + MARGIN - 1) // 1000 + 1)}
+    with ProcessPoolExecutor(args.jobs) as pool:
+        list(pool.map(scan_ground, sorted(sheets)))
+    if whole:
+        for old in (MADE / 'ground').glob('*.bin'):
+            if tuple(map(int, old.stem.split('-'))) not in chosen:
+                old.unlink()
+    done = {}
+    with ProcessPoolExecutor(args.jobs) as pool:
+        pending = [pool.submit(write_square, square, items) for square in sorted(chosen)]
+        for job in as_completed(pending):
+            name, entry = job.result()
+            done[name] = entry
+            print(f'{name}: {entry["triangles"]} triangles, {entry["bytes"] // 1024} KB', file=sys.stderr)
+    write_index('ground', done, {'sources': SOURCES, 'kinds': KINDS}, replace=whole)
+
+
+if __name__ == '__main__':
+    main()

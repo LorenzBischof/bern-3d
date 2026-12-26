@@ -1,0 +1,74 @@
+"""Tests of make.py that need no data and only Python itself:
+
+    python3 -m unittest discover -s source -p '*_test.py'"""
+import contextlib, io, json, tempfile, unittest
+from pathlib import Path
+from unittest import mock
+
+import make
+
+LAYERS = {
+    'low': (('low.py',), (), ('data',), ('low',)),
+    'high': (('high.py',), ('low',), (), ('high.bin',)),
+    'other': (('other.py',), (), (), ('other.bin',)),
+}
+CODE = {'low.py': 'import shared\n', 'high.py': 'print(1)\n', 'other.py': 'print(2)\n', 'shared.py': 'SIZE = 1\n'}
+
+
+class Stale(unittest.TestCase):
+    """What there is to make again, of layers just made."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = root = Path(folder.name)
+        self.source, self.made = root / 'source', root / 'tiles' / 'made'
+        for path in (self.source, self.made / 'low', root / 'data'):
+            path.mkdir(parents=True)
+        for name, text in {**CODE, '../flake.lock': '{}', '../data/input.txt': 'a'}.items():
+            (self.source / name).write_text(text)
+        for name in ('low/1-1.bin', 'high.bin', 'other.bin'):
+            (self.made / name).write_bytes(b'made')
+        patch = mock.patch.multiple(make, ROOT=root, SOURCE=self.source, MADE=self.made, INDEX=self.made / 'index.json', LAYERS=LAYERS)
+        patch.start()
+        self.addCleanup(patch.stop)
+        make.code.cache_clear()
+        self.addCleanup(make.code.cache_clear)
+        squares = {'low': '1-1', 'high': 'all', 'other': 'all'}
+        make.INDEX.write_text(json.dumps({name: {'squares': {square: {'bytes': 4}}, 'from': make.made_from(name)}
+                                          for name, square in squares.items()}))
+
+    def stale(self):
+        make.code.cache_clear()
+        with mock.patch('sys.argv', ['make.py', '--stale', '--same-timetable']), contextlib.redirect_stdout(io.StringIO()) as out:
+            make.main()
+        return out.getvalue().strip()
+
+    def test_nothing(self):
+        self.assertEqual(self.stale(), 'nothing to make')
+
+    def test_comment(self):
+        (self.source / 'high.py').write_text('# says more\nprint(1)\n')
+        self.assertEqual(self.stale(), 'nothing to make')
+
+    def test_what_makes_it(self):
+        for name, stale in {'source/high.py': 'high', 'source/shared.py': 'low high', 'data/input.txt': 'low high',
+                            'flake.lock': 'low high other'}.items():
+            with self.subTest(name):
+                path = self.root / name
+                before = path.read_text()
+                path.write_text('changed = 1\n')
+                self.assertEqual(self.stale(), stale)
+                path.write_text(before)
+
+    def test_incomplete(self):
+        (self.made / 'other.bin').write_bytes(b'cut')
+        self.assertEqual(self.stale(), 'other')
+        (self.made / 'other.bin').unlink()
+        self.assertEqual(self.stale(), 'other')
+        (self.made / 'low' / '2-1.bin').write_bytes(b'from before')
+        self.assertEqual(self.stale(), 'low high other')
+
+
+if __name__ == '__main__':
+    unittest.main()
