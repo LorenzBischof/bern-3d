@@ -1,8 +1,9 @@
 import { bern, startTime } from './clock.js';
 import * as THREE from 'three';
-import { MapControls } from 'three/addons/controls/MapControls.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { createCity } from './city.js';
+import { createControls } from './controls.js';
+import { createPick } from './pick.js';
 import { createTransit, vehicleHeadlights } from './transit.js';
 import { SITE, sunDirection, streetLighting, daylight, skyColor } from './sky.js';
 import { createAtmosphere, untoneMapAgX, outdoorExposure, outdoorFlat, outdoorSun } from './atmosphere.js';
@@ -17,12 +18,8 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 5, 60000);
 // from above the Rosengarten, looking over the old town
 camera.position.set(1900, 360, -700);
-const controls = new MapControls(camera, renderer.domElement);
+const controls = createControls(camera, renderer.domElement, (ndc, found) => pick.at(ndc, found));
 controls.target.set(650, -15, 300);
-controls.maxPolarAngle = Math.PI * 0.48;
-controls.minDistance = 20;
-controls.maxDistance = 30000;
-controls.enableDamping = true;
 // or the eye and the point looked at from a link, in the scene's metres (#cam=x,y,z,x,y,z)
 const options = new URLSearchParams(location.hash.slice(1));
 const cam = options.get('cam')?.split(',').map(Number);
@@ -68,6 +65,7 @@ const picture = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, s
 const output = new OutputPass();
 output.renderToScreen = true;
 const rain = createRain(picture.depthTexture);
+const pick = createPick(renderer, camera, picture.depthTexture);
 rainLook.rainSky.value = atmosphere.sky;
 function resize() {
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));   // the browser's zoom changes it
@@ -192,22 +190,24 @@ function draw() {
   const revealing = city.update();
   const moving = transit?.update(clock());
   // while only the rain moves, the last picture again with the rain over it
-  const changed = dirty || revealing || moving || city.waterMoving, raining = rain.visible();
+  const changed = dirty || revealing || moving || city.waterMoving || pick.pending, raining = rain.visible();
   // A draw can expose moving water. Check again next frame. Live traffic
   // can enter the view even when no vehicle is currently visible.
   if (changed || raining || city.loading || (transit && !hold)) requestFrame();
   if (!(changed || raining)) return;
   dirty = false;
   if (changed) {
-    // Only precipitation samples the resolved depth. Keep MSAA for colour.
-    picture.resolveDepthBuffer = raining;
+    // Only precipitation and picking sample the resolved depth. Keep MSAA for colour.
+    picture.resolveDepthBuffer = raining || pick.pending;
     renderer.setRenderTarget(picture);
     renderer.render(scene, camera);
+    if (pick.pending) pick.read();
   }
   output.render(renderer, null, picture);
   if (raining) rain.draw(renderer, camera, performance.now(), controls.target);
   if (!status.hidden && city.tiles.visibleTiles.size) {
     status.hidden = true;
+    pick.at(new THREE.Vector2(), () => {});   // compiles its shader before the first touch
     share.hidden = false;
     // a build of a few squares (docs/local-preview.md)
     document.getElementById('preview').hidden = !city.tiles.root.extras?.area;
