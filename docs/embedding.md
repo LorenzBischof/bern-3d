@@ -122,7 +122,10 @@ switches circuits in stages according to measured brightness. The viewer uses th
 from 0° to −6° as a proxy for the aggregate transition at dusk and dawn. These are rendering
 choices. The map has no circuit assignments, sensor readings or fixture photometry.
 [Bern's lighting guidelines](https://www.bern.ch/themen/umwelt-natur-und-energie/larm/downloads-und-links/downloads/2020_Richtlinien%20fuer%20die%20oeffentliche%20Beleuchtung%20im%20Aussenraum.pdf/at_download/file)
-inform the downward emission and warm light. The same model applies to all mapped lamps.
+inform the downward emission and warm light. The same model applies to all mapped lamps: a road
+luminaire's, whose light reaches 5 pole heights along the street or path nearest to the lamp and
+less far behind it (`lampGround` in `viewer/lamps.js`). The street each lamp faces is worked out from the map by
+`source/streetfurniture.py`. A lamp with neither within 15 m lights a round place.
 [Bern's 2022 trial](https://www.bern.ch/mediencenter/medienmitteilungen/aktuell_ptk/strassenbeleuchtung-wird-testweise-schon-ab-21-uhr-gedimmt)
 had exceptions and does not establish a current dimming schedule for each street.
 

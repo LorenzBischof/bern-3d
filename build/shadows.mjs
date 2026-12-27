@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { writeHead } from './binary.mjs';
 
-const COLUMNS = 64, SLOT = 48, RANGE = 26;   // RANGE: beyond the reach of nearly all lamps (REACH in viewer/lamps.js)
+const COLUMNS = 64, SLOT = 48, RANGE = 31;   // RANGE: beyond the reach of nearly all lamps (REACH in viewer/lamps.js)
 const FLOOR = 450, SPAN = 300;   // m above the sea: Bern's buildings are between 478 and 687
 const SQUARE = 1000, CELL = 8;   // m
 const LEAST = 12;   // m² of building in a coarse cell, or its corners fill the streets
@@ -48,7 +48,7 @@ export function writeShadows(out, buildings, lamps, origin) {
 const highFirst = (heights) => Buffer.from(heights.buffer, heights.byteOffset, heights.byteLength).swap16();
 
 function lampDistances(buildings, lamps) {
-  if (lamps.subarray(0, 4).toString() !== 'CLMP' || lamps.readUInt32LE(4) !== 1) throw new Error('lamps.bin: not a lamps file of version 1');
+  if (lamps.subarray(0, 4).toString() !== 'CLMP' || lamps.readUInt32LE(4) !== 2) throw new Error('lamps.bin: not a lamps file of version 2');
   const count = lamps.readUInt32LE(8), rows = Math.ceil(count / COLUMNS), inner = SLOT - 2;
   const texels = Buffer.alloc(COLUMNS * SLOT * rows * SLOT, 255);
   // the direction of each texel of a slot
@@ -61,7 +61,7 @@ function lampDistances(buildings, lamps) {
   let near = 0;
   const reach = new Float64Array(rays.length);
   for (let lamp = 0; lamp < count; lamp++) {
-    const at = 12 + 16 * lamp, cm = (k) => lamps.readInt32LE(at + 4 * k) / 100;
+    const at = 12 + 24 * lamp, cm = (k) => lamps.readInt32LE(at + 4 * k) / 100;
     const o = [cm(0), cm(2) + cm(3), -cm(1)];
     const triangles = trianglesNear(buildings, o);
     if (!triangles.length) continue;

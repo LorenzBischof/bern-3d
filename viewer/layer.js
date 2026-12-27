@@ -55,10 +55,10 @@ export async function loadGzip(url) {
 }
 
 // Version 1 starts with four magic bytes, the version and a count or JSON length.
-export function fileCount(buffer, magic, name) {
+export function fileCount(buffer, magic, name, version = 1) {
   const view = new DataView(buffer);
-  if (buffer.byteLength < 12 || String.fromCharCode(...new Uint8Array(buffer, 0, 4)) !== magic || view.getUint32(4, true) !== 1)
-    throw new Error(`${name}.bin: not a ${name} file of version 1`);
+  if (buffer.byteLength < 12 || String.fromCharCode(...new Uint8Array(buffer, 0, 4)) !== magic || view.getUint32(4, true) !== version)
+    throw new Error(`${name}.bin: not a ${name} file of version ${version}`);
   return view.getUint32(8, true);
 }
 

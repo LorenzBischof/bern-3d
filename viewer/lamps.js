@@ -11,27 +11,31 @@ const CHUNK = 1000;   // m
 const FAR = 2500;     // m from the camera to a chunk's middle
 
 // The light the lamps throw at night, added in the shaders of what they light (`streetLight`), as
-// the vehicles' headlights are (transit.js): no three.js lights, nothing to draw. Each
-// lamp is a street luminaire with full cut-off: its intensity rises from straight down to a band at
-// some 60° (as the usual wide road optics, which even out the ground between poles), then fades out
-// to nothing at the horizontal. Under a pole of height h, the ground is as bright at the foot as
-// `LAMP_POWER`, a quarter of that at 2h and next to nothing at 4h, beyond which the light is left
-// out (`REACH`). A wall takes the share that faces the lamp (less: `WALL`), and the light the street
-// below gives back (`BOUNCE`), which fades up the facade, above the lamp's head too. The lamps never
-// move, so a grid over the city (CELL m squares) lists once, at load, the lamps that reach each
-// square; a fragment looks up its square and adds those. The buildings stop the light: how far each
-// lamp's gets is worked out by the build (build/shadows.mjs, which has the format), in a slot of
-// one texture for each lamp, and loaded once it gets dark.
+// the vehicles' headlights are (transit.js): no three.js lights, nothing to draw. Each lamp is a
+// street luminaire with full cut-off and road optics: lamps stand 4 to 5 pole heights apart, so it
+// sends most of its light along the street, some six times as much at 65 to 70° as straight down
+// (the 'batwing'), and less behind it and past the far side, fading out softly. `lampGround` says
+// what that gives on flat ground, in pole heights along and across the street: some 40% of the
+// foot's 2 heights along, where the next lamp's light adds as much. The intensity in each direction
+// follows from it, for walls and slopes. A lamp without a street lights a round place. The light the
+// lit street gives back (`BOUNCE`) reaches farther than the light on it and fades up the facades,
+// above the lamps' heads too. The lamps never move, so a grid over the city (CELL m squares) lists
+// once, at load, the lamps that reach each square; a fragment looks up its square and adds those.
+// The buildings stop the light: how far each lamp's gets is worked out by the build
+// (build/shadows.mjs, which has the format), in a slot of one texture for each lamp, and loaded once
+// it gets dark.
 const CELL = 16;          // m
-const REACH = 4;          // pole heights: how far a lamp's light is drawn
-const LAMP_POWER = 1.2;   // irradiance at a pole's foot (directDiffuse; the sun's is some 0.7 by day)
-const WALL = 0.35;        // the share a wall takes of what the lamp's optics would give it
-const BOUNCE = 0.12;      // the share of the light the street gives back (asphalt and pavement)
+const LONG = 5;           // pole heights a lamp's light gets along its street
+const WIDE = 4.6;         // and across it, from the middle of what it lights
+const ROUND = 4.6;        // and all round, without a street
+const LAMP_POWER = 0.8;   // irradiance at a pole's foot (directDiffuse; the sun's is some 0.7 by day)
+const WALL = 0.6;         // the share a wall takes of what the lamp's optics would give it
+const BOUNCE = 0.3;       // the light the lit street gives back, and the houses to each other: more than asphalt's own share (some 0.1)
 const NEAR = 6;           // m², the square of the distance within which 1 / d² is eased
 const LAMP_LIGHT = new THREE.Color('#ffd49a');   // as the heads: warm white LED, some 3000 K
 const LIST_WIDTH = 4096;
 const RETRY_MS = 60000;   // before shadows that failed are asked for again
-const SLOTS = 64, SLOT = 48, SHADOW_RANGE = 26;   // as in build/shadows.mjs: slots a row, texels a slot's side, m
+const SLOTS = 64, SLOT = 48, SHADOW_RANGE = 31;   // as in build/shadows.mjs: slots a row, texels a slot's side, m
 const SLOT_STEP = 32;     // m, above any pole: a lamp's slot goes with its pole's height, as slot * SLOT_STEP + height
 const f = (v) => v.toFixed(3);   // a float in GLSL
 
@@ -44,7 +48,9 @@ const empty = () => {
 // are in) skips it all
 const lampLook = {
   lampGrid: { value: empty() },     // per square: first entry in lampList * 64 + how many
-  lampList: { value: empty() },     // the lamps of each square in turn: head (east, north, up from ORIGIN), pole height and slot
+  // the lamps of each square in turn, two texels each: head (east, north, up from ORIGIN), pole height
+  // and slot; the direction to the street (east, north), how far its middle is, in pole heights, and 1 without a street
+  lampList: { value: empty() },
   lampShadows: { value: null },     // how far each lamp's light gets, in slots
   lampFrom: { value: new THREE.Matrix4() },   // the scene to the lamps' frame (LV95 from ORIGIN)
   lampBounds: { value: new THREE.Vector3() },   // the grid's corner (east, north) and 1 / CELL
@@ -57,11 +63,15 @@ const LIGHT_GLSL = /* glsl */`
   uniform mat4 lampFrom;
   uniform vec3 lampBounds, lampColour;
   uniform float lampStrength;
-  // the intensity towards c, the cosine from straight down, for the same at the foot: rising to
-  // 60°, then fading out to the horizontal
-  float lampBeam(float c) {
-    float cut = smoothstep(0.05, 0.5, c);
-    return (1.0 + 1.4 * (1.0 - smoothstep(0.5, 1.0, c))) * cut * cut;
+  // the light on flat ground at q, in pole heights from the foot, for some 1 at the foot; the
+  // street as in lampList
+  float lampGround(vec2 q, vec4 street) {
+    vec2 at = vec2(dot(q, vec2(-street.y, street.x)), dot(q, street.xy) - street.z);
+    bool everywhere = street.w > 0.5;
+    // the shape, and its faint end taken to 0 at the edge of what is listed (LONG, WIDE, ROUND)
+    vec2 core = at / (everywhere ? vec2(2.2) : vec2(3.4, 1.8)), end = at / (everywhere ? vec2(${f(ROUND)}) : vec2(${f(LONG)}, ${f(WIDE)}));
+    float fade = max(0.0, 1.0 - dot(end, end)) / (1.0 + dot(core, core));
+    return fade * fade;
   }
   // how much of a lamp's light gets to a point, from the point to the lamp: between the four
   // texels round its direction, within 20 cm of what they say
@@ -88,28 +98,30 @@ const LIGHT_GLSL = /* glsl */`
     float facing = max(0.0, 1.0 - n.z - 0.25 * max(n.z, 0.0));
     for (int k = 0; k < 64; k++) {
       if (k >= count) break;
-      int j = first + k;
+      int j = 2 * (first + k);
       vec4 lamp = texelFetch(lampList, ivec2(j % ${LIST_WIDTH}, j / ${LIST_WIDTH}), 0);
+      vec4 street = texelFetch(lampList, ivec2(j % ${LIST_WIDTH} + 1, j / ${LIST_WIDTH}), 0);
       int slot = int(lamp.w) / ${SLOT_STEP};
       float pole = lamp.w - float(slot * ${SLOT_STEP});
       vec3 d = lamp.xyz - p;
       float h2 = pole * pole, d2 = dot(d, d), inv = inversesqrt(d2 + 1e-4), c = d.z * inv, nd = dot(n, d) * inv;
       // 1 / d², eased within a few metres, where the head is no point (and a wall beside it would
       // burn out): the same at a pole's foot
-      if (nd > 0.0 && c > 0.05) {
+      float lit = c > 0.05 ? lampGround(-d.xy / d.z, street) : 0.0;
+      if (nd > 0.0 && lit > 0.0) {
         // a wall's own shadow is looked up out from the wall, farther the flatter the light falls on it
         float off = min(0.95, 0.12 + 0.055 * d2 * inv * sqrt(max(0.0, 1.0 - nd * nd)));
-        sum += lampReaching(d - vec3(off * n.xy, 0.0), slot) * lampBeam(c) * nd * (h2 + ${f(NEAR)}) / (d2 + ${f(NEAR)});
+        sum += lampReaching(d - vec3(off * n.xy, 0.0), slot) * lit / (c * c * c) * nd * (h2 + ${f(NEAR)}) / (d2 + ${f(NEAR)});
       }
       // the street round p's foot, lit by this lamp, lights what faces it, less with the height
-      if (facing > 0.0) {
-        float r2 = dot(d.xy, d.xy), cg = pole * inversesqrt(h2 + r2), up = max(p.z - lamp.z + pole, 0.0);
+      lit = facing > 0.0 ? lampGround(-d.xy / pole, street) : 0.0;
+      if (lit > 0.0) {
+        float up = max(p.z - lamp.z + pole, 0.0);
         bounce += lampReaching(vec3(d.xy - (1.0 + 0.18 * min(up, 6.0)) * n.xy, pole), slot)
-          * lampBeam(cg) * cg * (h2 + ${f(NEAR)}) / (h2 + r2 + ${f(NEAR)}) * h2 / (h2 + up * up);
+          * sqrt(lit) * h2 / (h2 + up * up);
       }
     }
-    // the optics send little light back towards the houses (a house-side shield): walls take less
-    // than the ground; and a share of what the street takes, back (BOUNCE)
+    // walls take less than the ground, and a share of what the street takes, back (BOUNCE)
     return lampColour * lampStrength * (sum * (${f(WALL)} + ${f(1 - WALL)} * max(n.z, 0.0))
       + bounce * ${f(BOUNCE / 2)} * facing);
   }`;
@@ -125,32 +137,41 @@ export function streetLight(shader) {
         reflectedLight.directDiffuse += streetLampIrradiance(vCityWorld, (vec4(geometryNormal, 0.0) * viewMatrix).xyz) * diffuseColor.rgb;`);
 }
 
-// The grid of what reaches where, from the lamps' rows (east, north, ground, height in cm).
+// The lamps' rows in lamps.bin: east, north, ground, height, the direction to the street and how far
+// it is, in m but for the direction, here in radians or NaN
+const COLUMNS = 6;
+const lampRow = (rows, i) => {
+  const [x, y, z, pole, facing, off] = rows.subarray(COLUMNS * i, COLUMNS * (i + 1));
+  return { x, y, z, pole, facing, off };
+};
+
+// The grid of what reaches where, from the lamps' rows.
 function lightGrid(rows, count) {
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, reachMax = 0;
-  for (let i = 0; i < count; i++) {
-    const j = 4 * i, x = rows[j], y = rows[j + 1], h = rows[j + 3];
-    x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
-    reachMax = Math.max(reachMax, REACH * h);
-  }
-  x0 -= reachMax; y0 -= reachMax;
-  const w = Math.ceil((x1 + reachMax - x0) / CELL), h = Math.ceil((y1 + reachMax - y0) / CELL);
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  // each lamp's street, and the box its light stays in: the middle, half the length and half the width
+  const lamps = Array.from({ length: count }, (_, i) => {
+    const { x, y, z, pole, facing, off } = lampRow(rows, i), street = !Number.isNaN(facing);
+    const cos = street ? Math.cos(facing) : 1, sin = street ? Math.sin(facing) : 0;
+    const middle = street ? Math.min(off / pole, 1) : 0;
+    const box = { x: x + cos * middle * pole, y: y + sin * middle * pole, long: (street ? LONG : ROUND) * pole, wide: (street ? WIDE : ROUND) * pole };
+    const r = Math.hypot(box.long, box.wide);
+    x0 = Math.min(x0, box.x - r); y0 = Math.min(y0, box.y - r); x1 = Math.max(x1, box.x + r); y1 = Math.max(y1, box.y + r);
+    return { x, y, z, pole, cos, sin, middle, round: street ? 0 : 1, box, r };
+  });
+  const w = Math.ceil((x1 - x0) / CELL) + 1, h = Math.ceil((y1 - y0) / CELL) + 1;
   const cells = new Array(w * h);
-  for (let i = 0; i < count; i++) {
-    const j = 4 * i, x = rows[j], y = rows[j + 1], pole = rows[j + 3];
-    const r = REACH * pole;
-    for (let gy = Math.floor((y - r - y0) / CELL); gy <= Math.floor((y + r - y0) / CELL); gy++) {
-      for (let gx = Math.floor((x - r - x0) / CELL); gx <= Math.floor((x + r - x0) / CELL); gx++) {
-        // the nearest point of the square to the lamp
-        const nx = Math.max(x0 + gx * CELL, Math.min(x, x0 + (gx + 1) * CELL));
-        const ny = Math.max(y0 + gy * CELL, Math.min(y, y0 + (gy + 1) * CELL));
-        if (Math.hypot(nx - x, ny - y) > r) continue;
-        (cells[gy * w + gx] ??= []).push(i);
+  lamps.forEach(({ cos, sin, box, r }, i) => {
+    const spread = CELL / 2 * (Math.abs(cos) + Math.abs(sin));   // half a square, seen along the box's sides
+    for (let gy = Math.floor((box.y - r - y0) / CELL); gy <= Math.floor((box.y + r - y0) / CELL); gy++) {
+      for (let gx = Math.floor((box.x - r - x0) / CELL); gx <= Math.floor((box.x + r - x0) / CELL); gx++) {
+        const dx = x0 + (gx + 0.5) * CELL - box.x, dy = y0 + (gy + 0.5) * CELL - box.y;
+        const outside = Math.abs(dy * cos - dx * sin) > box.long + spread || Math.abs(dx * cos + dy * sin) > box.wide + spread;
+        if (!outside) (cells[gy * w + gx] ??= []).push(i);
       }
     }
-  }
+  });
   const entries = cells.reduce((s, c) => s + c.length, 0);
-  const grid = new Float32Array(w * h), list = new Float32Array(LIST_WIDTH * Math.ceil(entries / LIST_WIDTH) * 4);
+  const grid = new Float32Array(w * h), list = new Float32Array(LIST_WIDTH * Math.ceil(2 * entries / LIST_WIDTH) * 4);
   let at = 0, most = 0;
   cells.forEach((c, k) => {
     // more than 63 can't be told; the nearest would be the ones to keep, but no square comes near
@@ -159,9 +180,8 @@ function lightGrid(rows, count) {
     grid[k] = at * 64 + n;
     for (let a = 0; a < n; a++) {
       const i = c[a];
-      const j = 4 * i, x = rows[j], y = rows[j + 1], z = rows[j + 2], pole = rows[j + 3];
-      const dst = 4 * at++;
-      list[dst] = x; list[dst + 1] = y; list[dst + 2] = z + pole; list[dst + 3] = i * SLOT_STEP + pole;
+      const { x, y, z, pole, cos, sin, middle, round } = lamps[i];
+      list.set([x, y, z + pole, i * SLOT_STEP + pole, cos, sin, middle, round], 8 * at++);
     }
   });
   if (most > 63) console.warn(`lamps: ${most} lamps reach one square, only 63 are lit`);
@@ -203,7 +223,7 @@ export function createLamps({ url, shadowsUrl, frame, query = '', shade, extend,
   const headMaterial = material('lamps-head', { color: HEAD, emissive: GLOW, emissiveIntensity: 0 }, context);
   // z is up here (LV95 and the height above the sea, from ORIGIN)
   const pole = new THREE.CylinderGeometry(0.05, 0.07, 1, 6).rotateX(Math.PI / 2).translate(0, 0, 0.5);
-  const head = new THREE.BoxGeometry(0.5, 0.25, 0.12);
+  const head = new THREE.BoxGeometry(0.6, 0.25, 0.1).translate(0.22, 0, 0);
   const retire = warmMaterials(group, [poleMaterial, headMaterial], { instanced: true });
 
   const chunks = [];
@@ -242,23 +262,25 @@ export function createLamps({ url, shadowsUrl, frame, query = '', shade, extend,
   }
 
   const loaded = Promise.resolve(after).then(() => loadBinary(url + query)).then((buffer) => {
-    const count = fileCount(buffer, 'CLMP', 'lamps');
-    const rows = Float64Array.from(new Int32Array(buffer, 12, 4 * count), (cm) => cm / 100);
+    const count = fileCount(buffer, 'CLMP', 'lamps', 2);
+    const rows = Float64Array.from(new Int32Array(buffer, 12, COLUMNS * count), (v, k) =>
+      k % COLUMNS !== 4 ? v / 100 : v < 0 ? NaN : THREE.MathUtils.degToRad(v / 100));
     const origin = [2600000, 1200000];   // ORIGIN in source/transit.py
     group.matrix.copy(frame).multiply(new THREE.Matrix4().makeTranslation(origin[0], origin[1], 0));
     lampLook.lampFrom.value.copy(group.matrix).invert();
     const byChunk = new Map();
     for (let i = 0; i < count; i++) {
-      const key = `${Math.floor(rows[4 * i] / CHUNK)},${Math.floor(rows[4 * i + 1] / CHUNK)}`;
+      const key = `${Math.floor(rows[COLUMNS * i] / CHUNK)},${Math.floor(rows[COLUMNS * i + 1] / CHUNK)}`;
       if (!byChunk.has(key)) byChunk.set(key, []);
       byChunk.get(key).push(i);
     }
-    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3();
+    const m4 = new THREE.Matrix4(), up = new THREE.Vector3(0, 0, 1), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3();
     for (const [key, list] of byChunk) {
       const poles = new THREE.InstancedMesh(pole, poleMaterial, list.length);
       const heads = new THREE.InstancedMesh(head, headMaterial, list.length);
       list.forEach((i, k) => {
-        const j = 4 * i, x = rows[j], y = rows[j + 1], z = rows[j + 2], h = rows[j + 3];
+        const { x, y, z, pole: h, facing } = lampRow(rows, i);
+        q.setFromAxisAngle(up, facing || 0);   // the head reaches out over the street
         poles.setMatrixAt(k, m4.compose(p.set(x, y, z), q, s.set(1, 1, h)));
         heads.setMatrixAt(k, m4.compose(p.set(x, y, z + h), q, s.set(1, 1, 1)));
       });

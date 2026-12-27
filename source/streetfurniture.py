@@ -11,11 +11,13 @@ recycling points, bike stands and picnic tables (nodes), as plain shapes of usua
 road, and moved out of a photo scan's foot (tiles/sculptures, a statue's stair wall, say) to CLEAR in front of it,
 as the scan measured the wall and the map's point is rough; traffic signals, moved from the road, where OpenStreetMap has them, to the nearest edge of a
 sidewalk or island (the cadastral survey's) within SIGNAL_REACH, one at each corner; and the street
-lamps, their height where it is mapped, else LAMP_HEIGHT. The sizes are a likeness, not measured,
+lamps, their height where it is mapped, else LAMP_HEIGHT, facing the street or path they stand at. The sizes are a likeness, not measured,
 and the same everywhere in the city. Toboggan runs and towers come from attractions.py. Fences, walls and hedges are not drawn (yet).
 
 tiles/made/lamps.bin: b'CLMP', uint32 version, uint32 count; then for each lamp east and north from
-ORIGIN, the ground's height and the lamp's height, in cm (int32)."""
+ORIGIN, the ground's height and the lamp's height, in cm, the direction square to its street, towards
+it, in hundredths of a degree from east to north (-1 without a street within LAMP_STREET), and how far
+the street's middle is that way, in cm (all int32)."""
 import hashlib, math, struct, sys
 import xml.etree.ElementTree as ET
 from collections import defaultdict
@@ -33,8 +35,9 @@ from survey import SOURCE as SURVEY, objects as survey_objects
 from swissdata import MADE, to_lv95, write_index
 from sculpture_file import read_ground as scanned_ground
 
-MAGIC, VERSION = b'CLMP', 1
+MAGIC, VERSION = b'CLMP', 2
 LAMP_HEIGHT = 6.0    # m, where OpenStreetMap has none (a guess)
+LAMP_STREET = 15     # m from a lamp to the middle of the street it lights, at most; else of a path
 SIGNAL_REACH = 15    # m from where OpenStreetMap has a signal to the sidewalk's edge it stands on
 SIGNAL_APART = 4     # m: one signal at a corner
 STEP = 0.5           # m: a corner this far off the ground at the middle is over a wall or an edge
@@ -42,12 +45,14 @@ SINK = 0.2           # m a thing reaches into the ground, so that none stands in
 CLEAR = 0.5          # m from a scan's foot to a thing's middle: half a bench's depth, with its back
 ROADS = {'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential',
          'living_street', 'service', 'primary_link', 'secondary_link', 'tertiary_link'}
+# what a lamp lights where no road is near
+PATHS = {'footway', 'path', 'cycleway', 'steps', 'track'}
 # colours, sRGB
 METAL, DARK, WOOD = (138, 141, 143), (62, 66, 70), (156, 123, 91)
 YELLOW, RED, BIN = (242, 194, 0), (184, 72, 58), (93, 106, 95)
 FILTER = ['n/highway=street_lamp,traffic_signals', 'n/crossing=traffic_signals',
           'n/amenity=bench,waste_basket,post_box,recycling,bicycle_parking', 'n/emergency=fire_hydrant',
-          'n/leisure=picnic_table', 'w/highway=' + ','.join(sorted(ROADS)), *attractions.FILTER]
+          'n/leisure=picnic_table', 'w/highway=' + ','.join(sorted(ROADS | PATHS | {'pedestrian'})), *attractions.FILTER]
 SOURCES = {
     'OpenStreetMap (street furniture and lamps)': {'url': osm.URL, 'licence': '© OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright'},
     'Cadastral survey, land cover (the sidewalks, for the signals)': SURVEY,
@@ -193,11 +198,14 @@ def main():
     nodes, ways = read_osm(osm.only('furniture', *FILTER))
 
     # the roads' segments, for the direction a thing is turned to
-    segments = []
-    for tags, ids in ways:
-        if tags.get('highway') in ROADS:
-            pts = [nodes[i][:2] for i in ids if i in nodes]
-            segments += [shapely.LineString((a, b)) for a, b in zip(pts, pts[1:]) if a != b]
+    def segments_of(kinds):
+        lines = []
+        for tags, ids in ways:
+            if tags.get('highway') in kinds:
+                pts = [nodes[i][:2] for i in ids if i in nodes]
+                lines += [shapely.LineString((a, b)) for a, b in zip(pts, pts[1:]) if a != b]
+        return lines
+    segments = segments_of(ROADS)
     roads = shapely.STRtree(segments)
 
     def angle(e, n):
@@ -205,6 +213,23 @@ def main():
             return 0.0
         (a, b) = shapely.get_coordinates(segments[roads.nearest(shapely.Point(e, n))])
         return math.atan2(b[1] - a[1], b[0] - a[0])
+
+    lit = [(shapely.STRtree(lines), lines) for lines in (segments_of(ROADS | {'pedestrian'}), segments_of(PATHS))]
+
+    def facing(e, n):
+        """A lamp's last two values in lamps.bin."""
+        for tree, lines in lit:
+            near = tree.query_nearest(shapely.Point(e, n), max_distance=LAMP_STREET, all_matches=False)
+            if len(near):
+                (ae, an), (be, bn) = shapely.get_coordinates(lines[near[0]])
+                length = math.dist((ae, an), (be, bn))
+                # square to the street, on the side its line is on
+                de, dn = (an - bn) / length, (be - ae) / length
+                off = (ae - e) * de + (an - n) * dn
+                if off < 0:
+                    de, dn, off = -de, -dn, -off
+                return round(math.degrees(math.atan2(dn, de)) * 100) % 36000, round(off * 100)
+        return -1, 0
 
     _, feet = scanned_ground((-math.inf, -math.inf, math.inf, math.inf))
     things, signals, lamps, guessed, cleared = defaultdict(list), defaultdict(list), [], 0, 0
@@ -272,7 +297,9 @@ def main():
     known = np.isfinite(floor)
     if not known.all():
         print(f'{(~known).sum()} lamps left out where the ground has no height', file=sys.stderr)
-    rows = np.round(np.column_stack([at - ORIGIN, floor, [h for _, _, h in lamps]])[known] * 100).astype('<i4')
+    rows = np.round(np.column_stack([at - ORIGIN, floor, [h for _, _, h in lamps]]) * 100)
+    rows = np.column_stack([rows, [facing(e, n) for e, n, _ in lamps]])[known].astype('<i4')
+    print(f'{(rows[:, 4] < 0).sum()} lamps without a street or path within {LAMP_STREET} m', file=sys.stderr)
     data = MAGIC + struct.pack('<II', VERSION, len(rows)) + rows.tobytes()
     (MADE / 'lamps.bin').write_bytes(data)
     write_index('lamps', {'all': {'lamps': len(rows), 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}},
