@@ -8,10 +8,9 @@ import shapely
 
 import funicular_frame
 import funicular_stop
-import park_railway
 
 STEEL, TIMBER, RAILING = (176, 180, 183), (134, 116, 98), (120, 124, 127)
-CONCRETE, DARK = (164, 161, 154), (16, 16, 17)
+CONCRETE = (164, 161, 154)
 
 # A toboggan run's steel trough, across (m right of its line, m over the ground): shape and width by photos
 TROUGH = [(-0.55, 0.42), (-0.42, 0.2), (-0.2, 0.09), (0.2, 0.09), (0.42, 0.2), (0.55, 0.42)]
@@ -102,32 +101,6 @@ def walkway(line, tracks, ground):
     return [(grating, STEEL), (rail, RAILING)] if grating else []
 
 
-def portals(line, sheds, ground):
-    """The two mouths of a park railway's tunnel, with that of the tracks (`sheds`) that go into the mound beside it: a block of
-    concrete standing out of the mound with a dark opening
-    (sizes a guess, to let its train through)."""
-    pts, wall, dark = np.array(line, float), [], []
-    for end, inside in ((pts[0], pts[1]), (pts[-1], pts[-2])):
-        out = (end - inside) / np.linalg.norm(end - inside)
-        side = np.array([out[1], -out[0]])
-        z = ground.heights((end + out * 3.5)[None])[0]
-        if not math.isfinite(z):
-            continue
-        def block(into, to, left, right, low, high):
-            ring = [end + out * a + side * s for a, s in ((into, right), (to, right), (to, left), (into, left))]
-            return solid([(*p, z + low) for p in ring], [(*p, z + high) for p in ring])
-        # how far beside the mouth the other tracks go in, on the block's front
-        beside = [float((np.array(p) + out * ((end + out * 2 - p) @ out) - end) @ side) for shed in sheds for p in shed[:1]
-                  if math.dist(p, end) < 6]
-        low, high = min([-1.1, *(b - 0.75 for b in beside)]), max([1.1, *(b + 0.75 for b in beside)])
-        wall += block(-0.6, 2.0, low, high, -0.5, 2.0)
-        wall += block(-0.6, 2.1, low - 0.1, high + 0.1, 2.0, 2.15)
-        dark += block(1.9, 2.02, -0.5, 0.5, 0.0, 1.6)
-        if beside:
-            dark += block(1.9, 2.02, min(beside) - 0.4, max(beside) + 0.4, 0.0, 1.6)
-    return [(wall, CONCRETE), (dark, DARK)] if wall else []
-
-
 def polar(centre, r, turn, z):
     return (centre[0] + r * math.cos(turn), centre[1] + r * math.sin(turn), z)
 
@@ -182,16 +155,6 @@ def attractions(nodes, ways, ground, decks):
         for k in range(0, len(line) - 1, 12):
             part = line[k:k + 13]
             yield 'toboggan_run', part[len(part) // 2], trough(part, ground)
-    # a park railway's tracks into the mound beside its tunnel (its depot)
-    # with its tracks on their curves, as the rails are; numbered in the map's order, as there
-    at = {i: node[:2] for i, node in nodes.items()}
-    small = {k: (tags, [i for i in ids if i in at]) for k, (tags, ids) in enumerate(ways) if tags.get('railway') == 'miniature'}
-    park_railway.smooth(at, small)
-    into = [(tags, [at[i] for i in ids]) for tags, ids in small.values() if tags.get('tunnel') == 'yes' and len(ids) > 1]
-    sheds = [line for tags, line in into if 'service' in tags]
-    for tags, line in into:
-        if 'service' not in tags:
-            yield 'tunnel_portals', line[0], portals(line, sheds, ground)
     hill = shapely.union_all([shapely.LineString([nodes[i][:2] for i in ids]) for tags, ids in ways
                               if tags.get('railway') == 'funicular' and tags.get('gauge') == '1000' and all(i in nodes for i in ids)])
     for tags, ids in ways:

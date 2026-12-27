@@ -2,7 +2,7 @@
 // the road in front of each other as it is.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { prepareTunnels } from '../build/tunnels.mjs';
+import { parkTunnels, prepareTunnels } from '../build/tunnels.mjs';
 
 const ROAD = 500, BANK = 503.2, ACROSS = 60;   // m: the road's and the embankment's heights, and how far the ground goes across
 
@@ -93,4 +93,22 @@ test('a long tunnel is closed in black behind each mouth', () => {
   const triangles = [...groundTriangles(ground), ...buildings.flatMap(builtTriangles)];
   assert.equal(blocks(triangles, 30.1, ROAD + 1.2, 10, 50).length, 1);
   assert.equal(blocks(triangles, 30.1, ROAD + 1.2, 90, 50).length, 1);
+});
+
+for (const far of [64, 80]) test(`a park railway's tunnel of ${far - 40} m is open through a low mound, its shed beside it closed`, () => {
+  const TOP = 502.4, rows = [[0, ROAD], [40, ROAD], [41, TOP], [far - 1, TOP], [far, ROAD], [100, ROAD]], raw = [], tris = [];
+  for (const [x, h] of rows) raw.push(x * 1000, 0, h * 1000, x * 1000, ACROSS * 1000, h * 1000);
+  for (let i = 0; i + 1 < rows.length; i++) tris.push(2 * i, 2 * i + 2, 2 * i + 3, 2 * i, 2 * i + 3, 2 * i + 1);
+  const ground = { raw: Int32Array.from(raw), tris: Uint32Array.from(tris), cover: new Uint8Array(tris.length / 3), e0: 0, n0: 0 };
+  const track = (seen, n, ...xs) => xs.map((x) => [x, n, ROAD, seen]);
+  const tracks = [track(1, 30, 0, 40), track(0, 30, 40, far), track(1, 30, far, 100), track(1, 32, 0, 40), track(0, 32, 40, 52)];
+  const { mouths, buildings } = prepareTunnels([ground], parkTunnels({ meta: tracks.flatMap(() => [3, 3]), tracks }), [0, 0], [], tracks);
+  assert.equal(mouths.length, 3);
+  const triangles = [...groundTriangles(ground), ...buildings.flatMap(builtTriangles)];
+  for (const n of [29.6, 30.1, 30.5]) {
+    assert.deepEqual(blocks(triangles, n, ROAD + 1.5, 10, 90), []);
+    assert.deepEqual(blocks(triangles, n, ROAD + 1.5, 90, 10), []);
+  }
+  const [end] = blocks(triangles, 32.1, ROAD + 0.4, 10, 90);
+  assert.ok(end > 50 && end < 54, `${end}`);
 });

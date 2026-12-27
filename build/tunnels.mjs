@@ -6,6 +6,7 @@
 
 import { copy, readHead, writeHead } from './binary.mjs';
 import { Cells } from './bridges.mjs';
+import { PARK } from './rails.mjs';
 
 // The opening's clear width and height in m, and its shape, by what runs in it (swissTLM3D's
 // OBJEKTART), guessed: the roads' widths are their class's (a '6m Strasse' is 6 m wide) and a metre
@@ -18,6 +19,8 @@ const SIZES = {
   Einfahrt: [6, 5.0, 'arch'], Ausfahrt: [6, 5.0, 'arch'], Zufahrt: [9, 5.0, 'arch'],
   '10m Strasse': [12, 5.0, 'box'], '8m Strasse': [10, 5.0, 'box'], '6m Strasse': [8, 4.8, 'box'],
   '4m Strasse': [6, 4.8, 'box'], '3m Strasse': [5, 4.5, 'box'], '2m Weg': [3, 3.0, 'box'], '1m Weg': [2.5, 2.8, 'box'],
+  // a park's small railway (parkTunnels): room for its trains and who rides on them, in a mound that covers it by some 2 m
+  Parkbahn: [1.2, 1.65, 'box', { slab: 0.3, wall: 0.3, wing: 0.15, parapet: 0.15, open: 1, small: true }],
   Normalspur: [5, 6.0, 'arch'], Schmalspur: [4.4, 5.0, 'arch'], 'Schmalspur mit Normalspur': [5, 6.0, 'arch'],
 };
 const OPEN = 2.5;          // m: an end of a line with the ground at most this over it is an open end
@@ -54,6 +57,24 @@ const FLOOR = { road: [149, 149, 147], rail: [129, 127, 123] };   // the ground'
 const FADE = 4;            // m: the light inside falls to 1/e over this
 const DARK = 0.06;         // and never below this
 const CELL = 4;            // m: the ground index's cells
+
+// The tunnels of a park's small railway, which swissTLM3D doesn't have, from its tracks (`rails` as
+// readRails returns it), as prepareTunnels takes them: each line that is unseen from end to end, carried on
+// AWAY m straight into the open where a seen one goes on from it. One that ends in the hill is its shed.
+const AWAY = 8;
+export function parkTunnels({ meta, tracks }) {
+  const lines = tracks.filter((line, l) => meta[2 * l + 1] === PARK && line.length > 1);
+  const open = lines.filter((line) => line.some((p) => p[3])).flatMap((line) => [line[0], line[line.length - 1]]);
+  const onward = ([p, q]) => {
+    if (!open.some((o) => Math.hypot(o[0] - p[0], o[1] - p[1]) < 0.1)) return [];
+    const far = AWAY / Math.hypot(p[0] - q[0], p[1] - q[1]);
+    return [[p[0] + (p[0] - q[0]) * far, p[1] + (p[1] - q[1]) * far, p[2]]];
+  };
+  return lines.filter((line) => !line.some((p) => p[3])).map((line) => ({
+    kind: 'rail', class: 'Parkbahn', name: '',
+    line: [...onward(line), ...line, ...onward(line.slice(-2).reverse())].map(([e, n, z]) => [e * 10, n * 10, z * 100]),
+  }));
+}
 
 // ---- the ground ---------------------------------------------------------------------------------
 
@@ -150,7 +171,7 @@ function along(samples, s) {
 
 // Is the line in the open, where the ground is `cover` over it? Within OPEN of the ground, over it
 // or under it: a line in the air, with nothing under it, isn't.
-const inOpen = (cover) => Math.abs(cover) <= OPEN;
+const inOpen = (cover, tunnel) => Math.abs(cover) <= tunnel.open;
 
 // The mouth where a tunnel's line goes from the open at sample `i` into the hill, going `dir` (1 or
 // -1) along its samples (with the ground `cover` over each), or why there is none: its face (where
@@ -164,7 +185,7 @@ function findMouth(tunnel, samples, cover, i, dir) {
   // swissTLM3D's heights as a profile, set at the scan's where the line is in the open, clear of the
   // hill (they can be a metre off it, and the tracks would drop that to the floor before the mouth)
   const clear = [];
-  for (let k = i; k >= 0 && k < samples.length && inOpen(cover[k]); k -= dir) {
+  for (let k = i; k >= 0 && k < samples.length && inOpen(cover[k], tunnel); k -= dir) {
     if (Math.abs(samples[k].s - samples[i].s) >= CLEAR) clear.push(cover[k]);
   }
   clear.sort((x, y) => x - y);
@@ -177,7 +198,7 @@ function findMouth(tunnel, samples, cover, i, dir) {
   foot = Math.max(0, foot - 1);
   const slope = way[high].s - way[foot].s;
   if (slope > STEEP) return { why: `the ground rises over ${slope.toFixed(0)} m, a cutting` };
-  const out = order.findIndex((k, j) => j > high && inOpen(cover[k]));
+  const out = order.findIndex((k, j) => j > high && inOpen(cover[k], tunnel));
   const s0 = way[high].s;
   const inside = way.slice(high, out < 0 ? undefined : out + 1).map((p) => ({ ...p, s: p.s - s0 }));
   if (inside.length < 2) return { why: 'out of the ground again at once' };
@@ -216,7 +237,7 @@ function joinMouths(mouths, tracks) {
   const groups = [];
   for (const m of mouths) {
     const near = groups.find((g) => g.some((o) => o.d[0] * m.d[0] + o.d[1] * m.d[1] > PARALLEL
-      && Math.abs((m.e - o.e) * -o.d[1] + (m.n - o.n) * o.d[0]) < (m.tunnel.width + o.tunnel.width) / 2 + NEIGHBOUR
+      && Math.abs((m.e - o.e) * -o.d[1] + (m.n - o.n) * o.d[0]) < (m.tunnel.width + o.tunnel.width) / 2 + (m.tunnel.small ? 0 : NEIGHBOUR)
       && Math.abs((m.e - o.e) * o.d[0] + (m.n - o.n) * o.d[1]) < 10));
     if (near) near.push(m);
     else groups.push([m]);
@@ -229,13 +250,15 @@ function joinMouths(mouths, tracks) {
     let hi = Math.max(...group.map((m, i) => offsets[i] + m.tunnel.width / 2));
     // the face: the one furthest out
     const out = Math.min(...group.map((m) => (m.e - first.e) * first.d[0] + (m.n - first.n) * first.d[1]));
-    if (first.tunnel.kind === 'rail') [lo, hi] = roundTracks(first, out, lo, hi, tracks);
+    if (first.tunnel.kind === 'rail' && !first.tunnel.small) [lo, hi] = roundTracks(first, out, lo, hi, tracks);
     const mid = (lo + hi) / 2;
     const shift = [nrm[0] * mid + first.d[0] * out, nrm[1] * mid + first.d[1] * out];
     const moved = (list) => list.map((p) => ({ ...p, e: p.e + shift[0], n: p.n + shift[1] }));
     const samples = moved(first.samples);
     const height = Math.max(...group.map((m) => m.tunnel.height));
+    const { slab, wall, wing, parapet, small } = first.tunnel;
     return {
+      slab, wall, wing, parapet, small,
       e: first.e + shift[0], n: first.n + shift[1], z: first.z, d: first.d, samples, approach: moved(first.approach),
       width: hi - lo, height, shape: group.some((m) => m.tunnel.shape === 'arch') ? 'arch' : 'box', kind: first.tunnel.kind,
       name: group.map((m) => m.tunnel.name).find(Boolean) ?? '', length: Math.min(...group.map((m) => m.length)), members: group,
@@ -267,7 +290,7 @@ function wayOf(m, ground) {
 // stretch in the open between the two; Infinity where there is none.
 function gapOf(m, mouths) {
   const across = mouths.map((o) => {
-    const e = o.e - m.e, n = o.n - m.n, gap = -(e * m.d[0] + n * m.d[1]) - WALL, beside = Math.abs(n * m.d[0] - e * m.d[1]);
+    const e = o.e - m.e, n = o.n - m.n, gap = -(e * m.d[0] + n * m.d[1]) - m.wall, beside = Math.abs(n * m.d[0] - e * m.d[1]);
     const facing = gap > 0 && m.d[0] * o.d[0] + m.d[1] * o.d[1] < 0 && beside < (m.width + o.width) / 2;
     return facing && Math.abs(o.z - m.z) < m.height ? gap : Infinity;
   });
@@ -317,14 +340,14 @@ function faceAlong(m, o) {
 // replaced in place.
 function cutGround(m, ground, grounds) {
   const hw = m.width / 2, nrm = [-m.d[1], m.d[0]], front = m.front;
-  const roof = (s) => along(m.samples, Math.max(0, s)).z + m.height + SLAB;
+  const roof = (s) => along(m.samples, Math.max(0, s)).z + m.height + m.slab;
   // in as far as the ground is a roof's thickness over the opening, across it; not past the face at
   // the tunnel's other side (a short underpass), where the ground comes down to the road again
   let reach = Math.min(REACH, m.length, ...m.others.map((o) => faceAlong(m, o)));
   for (let s = 1; s < reach; s += STEP) {
     const p = along(m.samples, s);
     const lowest = Math.min(...[-hw, 0, hw].map((l) => ground.height(p.e + nrm[0] * l, p.n + nrm[1] * l)));
-    if (lowest >= p.z + m.height + SLAB) { reach = s; break; }
+    if (lowest >= p.z + m.height + m.slab) { reach = s; break; }
   }
   const local = (e, n) => ({ s: (e - m.e) * m.d[0] + (n - m.n) * m.d[1], l: (e - m.e) * nrm[0] + (n - m.n) * nrm[1] });
   // the half planes of the strip: `front` in front of the mouth, past its far end, beside it
@@ -462,7 +485,7 @@ class Mesh {
 
 const shade = (rgb, f) => rgb.map((c) => Math.round(c * f));
 
-// The portal: a wall across the mouth with the opening in it, its face WALL in front of the mouth,
+// The portal: a wall across the mouth with the opening in it, its face m.wall in front of the mouth,
 // down to the ground in front of it where that is lower than the road (a track coming off a
 // bridge); and walls along the ground cut down in front of it (`ground` as it was), in a gap between
 // two tunnels up to the middle, where the other's take over.
@@ -470,8 +493,8 @@ function portal(mesh, m, top, ground) {
   const nrm = [-m.d[1], m.d[0]], hw = m.width / 2, outline = profile(m.width, m.height, m.shape);
   const at = (s, l, h) => [m.e + m.d[0] * s + nrm[0] * l, m.n + m.d[1] * s + nrm[1] * l, h];
   const groundAt = (s, l) => ground.height(...at(s, l, 0).slice(0, 2));
-  const below = Math.min(m.z, ...[-hw, 0, hw].map((l) => groundAt(-WALL - 1, l)).filter((h) => !Number.isNaN(h)));
-  const bottom = below - BURIED, edge = hw + WING, c = CONCRETE;
+  const below = Math.min(m.z, ...[-hw, 0, hw].map((l) => groundAt(-m.wall - 1, l)).filter((h) => !Number.isNaN(h)));
+  const bottom = below - BURIED, edge = hw + m.wing, c = CONCRETE;
   for (const side of [-1, 1]) {
     for (let s = -Math.min(m.front, m.gap / 2); s < 0; s += STEP) {
       const t = Math.min(0, s + STEP);
@@ -483,7 +506,7 @@ function portal(mesh, m, top, ground) {
       mesh.quad(...quad, c, [nrm[0] * side, nrm[1] * side, 0]);
     }
   }
-  for (const [s, toward] of [[-WALL, [-m.d[0], -m.d[1], 0]], [0, [m.d[0], m.d[1], 0]]]) {
+  for (const [s, toward] of [[-m.wall, [-m.d[0], -m.d[1], 0]], [0, [m.d[0], m.d[1], 0]]]) {
     // beside the opening, and over it: each piece of the outline up to the top
     mesh.quad(at(s, -edge, bottom), at(s, -hw, bottom), at(s, -hw, top), at(s, -edge, top), c, toward);
     mesh.quad(at(s, hw, bottom), at(s, edge, bottom), at(s, edge, top), at(s, hw, top), c, toward);
@@ -493,9 +516,9 @@ function portal(mesh, m, top, ground) {
     }
   }
   // its top and ends, and the opening's reveal
-  mesh.quad(at(-WALL, -edge, top), at(-WALL, edge, top), at(0, edge, top), at(0, -edge, top), c, [0, 0, 1]);
+  mesh.quad(at(-m.wall, -edge, top), at(-m.wall, edge, top), at(0, edge, top), at(0, -edge, top), c, [0, 0, 1]);
   for (const side of [-1, 1]) {
-    mesh.quad(at(-WALL, side * edge, bottom), at(0, side * edge, bottom), at(0, side * edge, top), at(-WALL, side * edge, top), c,
+    mesh.quad(at(-m.wall, side * edge, bottom), at(0, side * edge, bottom), at(0, side * edge, top), at(-m.wall, side * edge, top), c,
       [nrm[0] * side, nrm[1] * side, 0]);
   }
   for (let i = 0; i + 1 < outline.length; i++) {
@@ -503,7 +526,7 @@ function portal(mesh, m, top, ground) {
     // towards the opening's middle
     const mid = [-(l0 + l1) / 2, m.height / 2 - (h0 + h1) / 2];
     const toward = [nrm[0] * mid[0], nrm[1] * mid[0], mid[1]];
-    mesh.quad(at(-WALL, l0, m.z + h0), at(-WALL, l1, m.z + h1), at(0, l1, m.z + h1), at(0, l0, m.z + h0), shade(c, 0.85), toward);
+    mesh.quad(at(-m.wall, l0, m.z + h0), at(-m.wall, l1, m.z + h1), at(0, l1, m.z + h1), at(0, l0, m.z + h0), shade(c, 0.85), toward);
   }
 }
 
@@ -546,14 +569,14 @@ function tube(mesh, m, depth, reach, closed, ground) {
     const [a, b] = [rings[r], rings[r + 1]];
     for (const [i, side] of [[0, -1], [1, 1]]) {
       const toward = [a.nrm[0] * side, a.nrm[1] * side, 0];
-      mesh.quad(lift(a.floor[i], a.p.z - BURIED), lift(a.floor[i], a.p.z + m.height + SLAB),
-        lift(b.floor[i], b.p.z + m.height + SLAB), lift(b.floor[i], b.p.z - BURIED), CONCRETE, toward);
+      mesh.quad(lift(a.floor[i], a.p.z - BURIED), lift(a.floor[i], a.p.z + m.height + m.slab),
+        lift(b.floor[i], b.p.z + m.height + m.slab), lift(b.floor[i], b.p.z - BURIED), CONCRETE, toward);
     }
   }
   if (closed) {
     const end = along(m.samples, Math.min(reach, depth)), across = [-end.d[1] * m.width / 2, end.d[0] * m.width / 2];
     const corner = (side, h) => [end.e + across[0] * side, end.n + across[1] * side, h];
-    mesh.quad(corner(-1, end.z), corner(1, end.z), corner(1, end.z + m.height + SLAB), corner(-1, end.z + m.height + SLAB), CONCRETE,
+    mesh.quad(corner(-1, end.z), corner(1, end.z), corner(1, end.z + m.height + m.slab), corner(-1, end.z + m.height + m.slab), CONCRETE,
       [end.d[0], end.d[1], 0]);
     const last = rings[rings.length - 1], toward = [-last.p.d[0], -last.p.d[1], 0], black = [0, 0, 0];
     const centre = [last.p.e, last.p.n, last.p.z + m.height / 3];
@@ -571,8 +594,8 @@ export function prepareTunnels(grounds, tunnels, origin, structures, tracks) {
   const skipped = [], lines = [];
   for (const t of tunnels) {
     if (!SIZES[t.class]) { skipped.push(`${t.name || t.class}: no size for ${t.class}`); continue; }
-    const [width, height, shape] = SIZES[t.class];
-    lines.push({ ...t, width, height, shape, line: t.line.map(([e, n, z]) => [e / 10, n / 10, z / 100]) });
+    const [width, height, shape, own] = SIZES[t.class];
+    lines.push({ ...t, slab: SLAB, wall: WALL, wing: WING, parapet: PARAPET, open: OPEN, ...own, width, height, shape, line: t.line.map(([e, n, z]) => [e / 10, n / 10, z / 100]) });
   }
   const boxes = lines.map((t) => {
     const es = t.line.map((p) => p[0]), ns = t.line.map((p) => p[1]);
@@ -580,7 +603,7 @@ export function prepareTunnels(grounds, tunnels, origin, structures, tracks) {
   });
   const ground = groundIndex(grounds, boxes), decks = structureIndex(structures, boxes);
   const ends = lines.flatMap((t) => [t.line[0], t.line[t.line.length - 1]].map((p) => ({ t, p })));
-  const shared = (t, p) => ends.some((o) => o.t !== t && Math.hypot(o.p[0] - p[0], o.p[1] - p[1]) < SHARED);
+  const shared = (t, p) => !t.small && ends.some((o) => o.t !== t && Math.hypot(o.p[0] - p[0], o.p[1] - p[1]) < SHARED);
   // wherever a line goes from the open into the hill, at an end or along it (a tunnel that comes out
   // for a stretch, under a bridge or between two hills); not at an end that is another line's
   const found = [], deep = [];
@@ -596,15 +619,15 @@ export function prepareTunnels(grounds, tunnels, origin, structures, tracks) {
     };
     for (const [k, dir] of [[0, 1], [last, -1]]) {
       if (shared(t, t.line[k ? t.line.length - 1 : 0])) continue;
-      if (cover[k] > OPEN && cover[k] <= DEEP) deep.push({ t, p: { ...samples[k], cover: cover[k] }, k, dir, take, where });
-      else if (!inOpen(cover[k])) skipped.push(`${where(k)}: ${Number.isNaN(cover[k]) ? 'outside the ground' : `${Math.abs(cover[k]).toFixed(1)} m ${cover[k] > 0 ? 'under the ground' : 'over the ground, in the air'}`}`);
+      if (!t.small && cover[k] > OPEN && cover[k] <= DEEP) deep.push({ t, p: { ...samples[k], cover: cover[k] }, k, dir, take, where });
+      else if (!inOpen(cover[k], t)) skipped.push(`${where(k)}: ${Number.isNaN(cover[k]) ? 'outside the ground' : `${Math.abs(cover[k]).toFixed(1)} m ${cover[k] > 0 ? 'under the ground' : 'over the ground, in the air'}`}`);
     }
     for (let k = 0; k <= last; k++) {
-      if (!inOpen(cover[k])) continue;
+      if (!inOpen(cover[k], t)) continue;
       // the open stretch's own ends, into the hill, unless it reaches an end that is another line's
-      const runFrom = (dir) => { let j = k; while (j - dir >= 0 && j - dir <= last && inOpen(cover[j - dir])) j -= dir; return j; };
+      const runFrom = (dir) => { let j = k; while (j - dir >= 0 && j - dir <= last && inOpen(cover[j - dir], t)) j -= dir; return j; };
       for (const dir of [1, -1]) {
-        if (k + dir < 0 || k + dir > last || inOpen(cover[k + dir])) continue;
+        if (k + dir < 0 || k + dir > last || inOpen(cover[k + dir], t)) continue;
         const start = runFrom(dir), atEnd = start === 0 || start === last;
         if (atEnd ? shared(t, t.line[start ? t.line.length - 1 : 0]) : Math.abs(samples[k].s - samples[start].s) < OPEN_RUN) continue;
         take(k, dir);
@@ -634,9 +657,9 @@ export function prepareTunnels(grounds, tunnels, origin, structures, tracks) {
   for (const m of mouths) {
     // the mouth at the other end, if any, takes the other half
     const both = m.others.length > 0;
-    const depth = Math.min(DEPTH, both ? m.length / 2 : m.length);
+    const depth = both && m.small ? m.length / 2 : Math.min(DEPTH, both ? m.length / 2 : m.length);   // a small one is seen through
     const mesh = new Mesh();
-    portal(mesh, m, m.z + m.height + SLAB + PARAPET, ground);
+    portal(mesh, m, m.z + m.height + m.slab + m.parapet, ground);
     tube(mesh, m, depth, m.reach, depth < m.length / 2 || !both, after);
     buildings.push(mesh.building());
     m.depth = depth;
@@ -657,7 +680,7 @@ export function cutSolids(buildings, tunnels) {
       const len = Math.hypot(b.e - a.e, b.n - a.n);
       if (len < 1e-6) continue;
       const d = [(b.e - a.e) / len, (b.n - a.n) / len], hw = m.width / 2, reach = hw + len;
-      const roof = (t) => a.z + (b.z - a.z) * t + m.height + SLAB;
+      const roof = (t) => a.z + (b.z - a.z) * t + m.height + m.slab;
       const local = (p) => [(p[0] - a.e) * d[0] + (p[1] - a.n) * d[1], (p[0] - a.e) * -d[1] + (p[1] - a.n) * d[0]];
       out.push({ box: [a.e - reach, a.n - reach, a.e + reach, a.n + reach, Math.max(roof(0), roof(1))],
         sides: [(p) => local(p)[0], (p) => len - local(p)[0], (p) => hw - local(p)[1], (p) => hw + local(p)[1],
@@ -707,8 +730,8 @@ export function cutSolids(buildings, tunnels) {
 // Lines of points (`first`: each line's first point and one more, the end; `points`: each one's east,
 // north and height in cm from the city's origin; `seen`: whether the stretch from it is) shown where
 // they lie in a tube, from AHEAD in front of its mouth to `past` m past its black end (which hides
-// them): on its floor, the track's or the road's height in swissTLM3D (OpenStreetMap's is a straight
-// line from one end of the tunnel to the other), `lift(mouth)` over it; in front of the mouth on the
+// them), marked 2 inside a tube and 1 in front of it (the viewer's steam goes by that): on its floor, the
+// track's or the road's height in swissTLM3D (OpenStreetMap's is a straight line from one end of the tunnel to the other), `lift(mouth)` over it; in front of the mouth on the
 // line as the ground is cut down to it. `tunnels` is what prepareTunnels returned, `kinds` the tubes'
 // that are taken.
 function throughTubes({ first, points, seen }, tunnels, kinds, lift, past) {
@@ -734,7 +757,7 @@ function throughTubes({ first, points, seen }, tunnels, kinds, lift, past) {
       }
       // (OpenStreetMap's track and swissTLM3D's line are up to 1.5 m apart: one that pokes through the
       // wall is hidden behind it)
-      if (best.s < -AHEAD || best.s > m.depth + past + RING || best.l > m.width / 2 + 1) continue;
+      if (best.s < -AHEAD || best.s > m.depth + past + RING || best.l > m.width / 2 + (m.small ? 0.2 : 1)) continue;
       // going its way there
       const way = best.s > 0 ? along(m.samples, best.s).d : m.d;
       if (Math.abs(dir[0] * way[0] + dir[1] * way[1]) < ALIGNED) continue;
@@ -746,7 +769,7 @@ function throughTubes({ first, points, seen }, tunnels, kinds, lift, past) {
       // in front, down on its way as the ground is cut down to it
       if (best.s < 0) return { z: zOn + Math.min(0, lineAt(m, best.s).z + lift(m) - zOn) * ease(m, best.s), seen: 1 };
       // past where it is shown: hidden, but the last stretch drawn goes on along the floor to it
-      return { z: best.z + lift(m), seen: best.s > m.depth + past ? null : 1 };
+      return { z: best.z + lift(m), seen: best.s > m.depth + past ? null : 2 };
     }
     return null;
   };
@@ -810,7 +833,7 @@ export function transitInTubes(buffer, tunnels, railTop) {
   const seenAt = pointsAt + 12 * head.points, restAt = seenAt + head.points + (-head.points & 3);
   const lines = { first: copy(Uint32Array, buffer, firstAt, head.hops + 1), points: copy(Int32Array, buffer, pointsAt, 3 * head.points),
     seen: buffer.subarray(seenAt, seenAt + head.points) };
-  const r = throughTubes(lines, tunnels, ['rail', 'road'], (m) => (m.kind === 'rail' ? railTop : 0), VEHICLE);
+  const r = throughTubes(lines, tunnels, ['rail', 'road'], (m) => (m.kind === 'rail' && !m.small ? railTop : 0), VEHICLE);
   const data = Buffer.concat([writeHead('CTRN', 1, { ...head, points: r.seen.length }), buffer.subarray(at, firstAt), Buffer.from(r.first.buffer),
     Buffer.from(r.points.buffer), Buffer.from(r.seen), pad(r.seen.length), buffer.subarray(restAt)]);
   return { data, shown: r.shown };
