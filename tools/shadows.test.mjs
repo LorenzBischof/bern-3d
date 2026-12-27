@@ -14,7 +14,7 @@ const ORIGIN = [2600000, 1200000];
 function written(t, buildings) {
   const out = mkdtempSync(join(tmpdir(), 'bern-3d-shadows-'));
   t.after(() => rmSync(out, { recursive: true, force: true }));
-  writeShadows(out, buildings, null, ORIGIN);
+  writeShadows(out, buildings, ORIGIN);
   const data = Uint8Array.from(gunzipSync(readFileSync(join(out, 'shadows', 'heights.bin.gz'))));
   const { head, at } = jsonHeader(data.buffer, 'CSUN', 'heights');
   return { files: readdirSync(join(out, 'shadows')).sort(), head, heights: data.subarray(at) };

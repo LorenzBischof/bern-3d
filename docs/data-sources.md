@@ -25,7 +25,8 @@ Anyone who publishes the city or something made from it has to name these source
 | Timetable, where the bus stops are | [opentransportdata.swiss](https://opentransportdata.swiss/en/terms-of-use/) (GTFS) | Published under its terms |
 | The funiculars' sizes, slopes and platforms | Operators' data sheets: [Gurtenbahn](https://bahnonline.ch/wp-content/uploads/2024/05/Factsheet-neue_Gurtenbahn-Bern_5-24.pdf) and that of the short one in the city | Figures only |
 | Front doors (where the entrances are) | swisstopo, [official building address directory](https://www.swisstopo.admin.ch/en/official-directory-of-building-addresses) (amtliches Gebäudeadressverzeichnis) | © swisstopo, [open geodata terms](https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices) |
-| Transit routes, railway, tram and funicular tracks, the park railway, the toboggan run, the lookout tower, zebra crossings, lane lines, street lamps and furniture | OpenStreetMap | © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright) |
+| Transit routes, railway, tram and funicular tracks, the park railway, the toboggan run, the lookout tower, zebra crossings, lane lines, street furniture, the street lamps ewb has not | OpenStreetMap | © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright) |
+| Street lamps | Energie Wasser Bern (ewb), the lights on its [map for reporting a broken one](https://www.ewb.ch/angebot/aues-fuer-baern/oeffentliche-beleuchtung/defekte-beleuchtung-melden.php) | © Energie Wasser Bern, which names no terms of use for them |
 | Rain, snow and wind | [Open-Meteo](https://open-meteo.com/), fetched by the page | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), Weather data by Open-Meteo.com |
 | Three sculptures (Mosesbrunnen, Kindlifresserbrunnen, Zähringer-Denkmal) | Photo scans from Sketchfab, through the [Objaverse 1.0](https://huggingface.co/datasets/allenai/objaverse) mirror: two by Somniacs - Birdly, one by w.bonato (now on [Zenodo](https://zenodo.org/records/10328430)); author and source of each in `tiles/index.json` | The Birdly scans [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), the other [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); the files in `tiles/sculptures/` and what the tiles make of them are adapted (placed, cut, simplified, a smaller texture) under the same licence, so the two fountains may not be used commercially |
 | Water normal maps | three.js Water2 example | © three.js authors, [MIT](https://github.com/mrdoob/three.js/blob/dev/LICENSE) |
@@ -40,6 +41,7 @@ RGEAlti, Institut National de l’information géographique et forestière, donn
 téléchargées sur [geoservices.ign.fr/rgealti](https://geoservices.ign.fr/rgealti#telechargement5m),
 mise à jour du juillet 2023.
 
-`transit.bin`, `transit-network.npz`, `rails.bin`, `lamps.bin`, `tiles/made/furniture`, `tiles/crossings`, `tiles/markings`, `tiles/water/weirs.json` and the crossings' stripes and lane
+`transit.bin`, `transit-network.npz`, `rails.bin`, `tiles/made/furniture`, `tiles/crossings`, `tiles/markings`, `tiles/water/weirs.json` and the crossings' stripes and lane
 lines in `tiles/made/ground` contain data derived from OpenStreetMap and are available under the
-[ODbL](https://opendatacommons.org/licenses/odbl/).
+[ODbL](https://opendatacommons.org/licenses/odbl/). So are the lamps in `lamps.bin` that ewb has not
+and the streets the lamps face; most lamps are ewb's.

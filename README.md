@@ -28,8 +28,8 @@ Contributions are welcome, and so are reports of things that look wrong in the m
 
 ## Data sources
 
-The data comes mainly from swisstopo, the City and Canton of Bern, © OpenStreetMap contributors and
-opentransportdata.swiss. [All sources and their terms](docs/data-sources.md) are listed separately.
+The data comes mainly from swisstopo, the City and Canton of Bern, Energie Wasser Bern, © OpenStreetMap
+contributors and opentransportdata.swiss. [All sources and their terms](docs/data-sources.md) are listed separately.
 
 ## License
 
