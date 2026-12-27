@@ -159,11 +159,13 @@ share.onclick = async () => {
   const link = new URL(location.href);
   link.search = '';
   const position = [...camera.position.toArray(), ...controls.target.toArray()];
-  const params = new URLSearchParams();
-  for (const key of ['date', 'time', 'hold', 'weather', 'transit']) {
+  // the time shown, which has gone on since the link that opened the map
+  const { date, seconds } = bern(now());
+  const params = new URLSearchParams({ date, time: new Date(seconds * 1000).toISOString().slice(11, 19) });
+  for (const key of ['hold', 'weather', 'transit']) {
     if (options.has(key)) params.set(key, options.get(key));
   }
-  link.hash = [`cam=${position.map(n => n.toFixed(2)).join(',')}`, params.toString()].filter(Boolean).join('&');
+  link.hash = `cam=${position.map(n => n.toFixed(2)).join(',')}&${params}`;
   try {
     await navigator.clipboard.writeText(link.href);
     showCopied(true);

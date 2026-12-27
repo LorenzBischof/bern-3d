@@ -1,7 +1,8 @@
 # Links
 
-**Copy view link** saves the current camera position and keeps the options you opened the map with.
-Without a fixed time the link shows the city live.
+**Copy view link** saves the current camera position, date and time, and keeps the other options you
+opened the map with. The clock runs on from the saved time unless the link has `hold`. Take `date` and
+`time` out of the link to show the city live.
 
 Options go after a `#` in the address, joined with `&`, for example `#time=21:30&weather=rain`.
 
