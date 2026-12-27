@@ -14,7 +14,8 @@ const OVER = 0.3;              // m
 const CELL = 4;
 const HILL = 4;                 // a funicular's track on ballast
 const FRAME = 5;                // rails on a steel frame over the ground
-const PARK = 3, PARK_HALF = 0.32;   // a park's small railway (PARK_BED in viewer/rails.js)
+export const PARK = 3;
+const PARK_HALF = 0.32;   // a park's small railway (PARK_BED in viewer/rails.js)
 const PARK_OVER = 1.5;          // m: as OVER, for it: it runs through a cutting in front of its tunnel's mound
 const STREET = 2;               // the rank of a track in the street (source/swissrails.py)
 

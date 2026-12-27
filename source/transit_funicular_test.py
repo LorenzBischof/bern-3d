@@ -1,11 +1,12 @@
 import datetime
 import math
 import unittest
+from collections import defaultdict
 
 import numpy as np
 
 from transit import funicular_car
-from park_railway import STOP, add, smooth
+from park_railway import BACK, STOP, WAYS, add, ride, smooth
 from transit_gtfs import repeat
 from transit_paths import Network
 
@@ -60,6 +61,23 @@ class FunicularTest(unittest.TestCase):
             self.assertGreater((d[1:] * d[:-1]).sum(1).min(), math.cos(math.radians(8)))
         for p in (nodes[n] for n in ways[1][1]):
             self.assertAlmostEqual(10, math.hypot(*p), delta=0.4)
+
+    def test_a_small_train_stands_before_its_stations_end(self):
+        corners = {n: k for k, n in enumerate(dict.fromkeys(a for _, a, _ in WAYS))}
+        nodes = {n: (100 * math.cos(k), 100 * math.sin(k)) for n, k in corners.items()}
+        ways, new = defaultdict(lambda: ({}, [])), 0
+        for wid, a, b in WAYS:
+            ids = [a]
+            for i in range(1, 100):
+                new -= 1
+                nodes[new] = tuple(p + (q - p) * i / 100 for p, q in zip(nodes[a], nodes[b]))
+                ids.append(new)
+            ways[wid][1].extend([*ids, b])
+        end = nodes[WAYS[0][1]]
+        way = ride(nodes, ways)
+        self.assertEqual(way[0][:2], way[-1][:2])
+        self.assertAlmostEqual(BACK, math.dist(way[0][:2], end), delta=2)
+        self.assertIn(end, [p[:2] for p in way[:15]])
 
     def test_three_small_trains_run_at_once(self):
         feed = {'first': datetime.date(2026, 12, 13), 'days': 7, 'stops': {}, 'routes': {}, 'services': {}, 'trips': {}}

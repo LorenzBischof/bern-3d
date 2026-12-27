@@ -49,7 +49,7 @@ export const GEAR = { wheel: 0.145, crank: 0.055 };
 export const LEAF = 0.65;   // m, a door leaf's width
 
 // Each model: `geared`, a steam locomotive's wheels turn; `steam`, if it has a chimney, is that one's place, m behind the train's front and over the rails'
-// line. mode (tram, bus or rail), width, height (to the roof, without pantograph), floor (the
+// line, with its cylinders' cocks (`side` m from the middle). mode (tram, bus or rail), width, height (to the roof, without pantograph), floor (the
 // body's underside above the rail or road), gap (between bodies), roof (the radius of its edges),
 // nose (the cab end, see below), axles and doorsAt (a bus's, m from its front) and the bodies. A tram
 // or bus has `led` (its displays' text colour) and may have `lampBand` (a dark band round the
@@ -124,7 +124,7 @@ export const MODELS = {
   // locomotive Molly with her tender and wooden cars
   'park-grey': { ...PARK, bodies: [{ length: 4.2, open: 'grey' }, ...cars('green', 'blue', 'yellow', 'blue', 'red')] },
   'park-blue': { ...PARK, bodies: [{ length: 3.9, open: 'blue' }, { length: 1.5, open: 'driver', colour: '#3d5a50' }, ...cars('green', 'pink', 'yellow', 'red', 'blue')] },
-  'park-molly': { ...PARK, steam: { back: 0.45, up: 1.4 }, geared: true, bodies: [{ length: 2.31, open: 'molly' }, { length: 1.81, open: 'tender' }, ...Array.from({ length: 4 }, () => ({ length: 2.75, open: 'wood' }))] },
+  'park-molly': { ...PARK, steam: { back: 0.45, up: 1.4, cocks: { back: 0.27, up: 0.24, side: 0.3 } }, geared: true, bodies: [{ length: 2.31, open: 'molly' }, { length: 1.81, open: 'tender' }, ...Array.from({ length: 4 }, () => ({ length: 2.75, open: 'wood' }))] },
   // SBB IC2000: an Re 460 (18.5 m, 3.0 m, 4.3 m) and ten double-deck coaches of 26.8 m (a guess),
   // the last a driving trailer
   ic2000: { mode: 'rail', width: 2.8, height: 4.75, floor: 0.4, gap: 0.6, doors: 2, roof: 0.5, nose: nose(1.0, 0.2, 0.4), bodies: [

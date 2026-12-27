@@ -191,11 +191,11 @@ export function distanceAt(hops, s) {
 }
 
 // the point at distance d along a path, beyond its ends straight on; and whether it is seen, there as
-// the end is
+// the end is: 0, 1, or 2 in a tunnel's tube (build/tunnels.mjs)
 export function pointAt(path, d, out) {
   const { xyz, dist } = path, n = dist.length;
   let i;
-  if (n < 2) { out.set(xyz[0], xyz[1], xyz[2]); return !!path.seen[0]; }
+  if (n < 2) { out.set(xyz[0], xyz[1], xyz[2]); return path.seen[0]; }
   if (d <= 0) i = 0;
   else if (d >= dist[n - 1]) i = n - 2;
   else {
@@ -205,5 +205,5 @@ export function pointAt(path, d, out) {
   const len = dist[i + 1] - dist[i] || 1, f = (d - dist[i]) / len;
   out.set(xyz[3 * i] + (xyz[3 * i + 3] - xyz[3 * i]) * f, xyz[3 * i + 1] + (xyz[3 * i + 4] - xyz[3 * i + 1]) * f,
     xyz[3 * i + 2] + (xyz[3 * i + 5] - xyz[3 * i + 2]) * f);
-  return !!(path.seen[i] && path.seen[i + 1]);
+  return path.seen[i + 1] && path.seen[i];
 }

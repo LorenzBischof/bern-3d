@@ -34,7 +34,7 @@ import { LAND_LEAF, PREVIEW, PREVIEW_ERROR, PREVIEW_SHOWN, landPart, partBox, pr
 import { WATER_KINDS, prepareWater, waterParts } from './water.mjs';
 import { prepareBridges } from './bridges.mjs';
 import { GRID, ORIGIN } from './grid.mjs';
-import { cutSolids, prepareTunnels, railsInTubes, transitInTubes } from './tunnels.mjs';
+import { cutSolids, parkTunnels, prepareTunnels, railsInTubes, transitInTubes } from './tunnels.mjs';
 import { drawnTwice } from './duplicates.mjs';
 import { bedsOverDecks, bedsOverGround, readRails } from './rails.mjs';
 import { emptyOutput, whyNotReplace } from './output.mjs';
@@ -139,7 +139,7 @@ async function build(tilesDir, out, cache, layers) {
   const tunnelsFile = join(tilesDir, 'tunnels.json');
   let tunnels = null;
   if (existsSync(tunnelsFile)) {
-    tunnels = prepareTunnels(grounds, JSON.parse(readFileSync(tunnelsFile, 'utf8')), ORIGIN, structures, rails.tracks);
+    tunnels = prepareTunnels(grounds, [...JSON.parse(readFileSync(tunnelsFile, 'utf8')), ...parkTunnels(rails)], ORIGIN, structures, rails.tracks);
     const solids = cutSolids([...leaves.values()].flatMap((leaf) => leaf.buildings), tunnels);
     for (const b of tunnels.buildings) leafOf(...b.middle).buildings.push(b);
     console.log(`tunnels: ${tunnels.mouths.length} mouths (${tunnels.mouths.map((m) => m.name).filter(Boolean).join(', ')}), `
