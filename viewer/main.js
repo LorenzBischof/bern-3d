@@ -89,7 +89,7 @@ const fixedWeather = Object.hasOwn(PRESETS, fixed ?? '') ? PRESETS[fixed] : null
 // is wet already), and fading into the haze
 const extend = (shader, layer) => {
   if (layer !== 'water') vehicleHeadlights(shader);
-  wetCity(shader, layer !== 'water');
+  wetCity(shader, { wets: layer !== 'water', shines: layer !== 'trees' });
   atmosphere.haze(shader);
 };
 const city = createCity({ url: new URL('tileset.json', location.href).href, tileset: window.tilesetIn,
