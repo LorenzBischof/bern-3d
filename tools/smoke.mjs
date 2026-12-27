@@ -72,7 +72,7 @@ for (const what of ['trees', 'rails', 'lamps']) {
     new Promise((done) => setTimeout(done, ${TIMEOUT}, 'still loading'))])`).catch((e) => e.message);
   check(`the ${what} load`, !problem, problem);
 }
-check('the buildings throw shadows in the sun', await until('bern3d.city.sunShadows.shown'));
+check('but no shadows in the rain', await page('!bern3d.city.sunShadows.shown'));
 const frame = await page('bern3d.renderer.info.render.frame');
 check('the rain keeps drawing', await until(`bern3d.renderer.info.render.frame > ${frame + 2}`, gpu ? 5000 : 60000));
 
@@ -111,6 +111,7 @@ const view = 'cam=1700.00,110.00,600.00,1370.00,-20.00,330.00';
 await send('Page.navigate', { url: 'about:blank' });
 await send('Page.navigate', { url: `${url}#${view}&time=12:00&hold=&weather=none&transit=off` });
 check('a link opens its view', await until(`${state}.preview`) && `cam=${await camera()}` === view, await stats());
+check('the buildings throw shadows in the sun', await until('bern3d.city.sunShadows.shown'));
 check('without the vehicles', await page('bern3d.transit === null'));
 const again = await copyLink();
 check('and is copied as it was', again === `${url}#${view}&time=12:00&hold=&weather=none&transit=off`, again);

@@ -131,7 +131,8 @@ function light() {
   if (atmosphere.draw(renderer.toneMappingExposure)) scene.background = atmosphere.sky;
   transit?.setNight(1 - day);
   city.lamps.setNight(streetLighting(deg));
-  city.setSun(dir, deg);
+  // while anything falls the sun is too weak for its shadows to be seen: they are left out, as at night
+  city.setSun(dir, what ? 0 : deg);
   city.water.setDate(ms);
   invalidate();
 }
