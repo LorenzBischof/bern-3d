@@ -8,6 +8,7 @@ import shapely
 
 import funicular_frame
 import funicular_stop
+import park_station
 
 STEEL, TIMBER, RAILING = (176, 180, 183), (134, 116, 98), (120, 124, 127)
 CONCRETE = (164, 161, 154)
@@ -145,7 +146,7 @@ def blade_tower(ring, ground):
 
 # by their number in Wikidata, which OpenStreetMap has
 TOWERS = {'Q17561171': blade_tower}
-FILTER = ['n/attraction=summer_toboggan', 'w/leisure=track', 'w/aerialway=rope_tow', 'w/man_made=tower', 'w/railway=funicular,miniature', *funicular_stop.FILTER]
+FILTER = ['n/attraction=summer_toboggan', 'w/leisure=track', 'w/aerialway=rope_tow', 'w/man_made=tower', 'w/railway=funicular,miniature', *funicular_stop.FILTER, *park_station.FILTER]
 
 
 def attractions(nodes, ways, ground, decks):
@@ -155,6 +156,11 @@ def attractions(nodes, ways, ground, decks):
         for k in range(0, len(line) - 1, 12):
             part = line[k:k + 13]
             yield 'toboggan_run', part[len(part) // 2], trough(part, ground)
+    lines = [(tags, [nodes[i][:2] for i in ids if i in nodes]) for tags, ids in ways]
+    tracks = [line for tags, line in lines if tags.get('railway') == 'miniature' and len(line) > 1]
+    for tags, ring in lines:
+        if park_station.is_station(tags, ring, tracks):
+            yield 'park_station', ring[0], park_station.station(ring, tracks, ground, solid)
     hill = shapely.union_all([shapely.LineString([nodes[i][:2] for i in ids]) for tags, ids in ways
                               if tags.get('railway') == 'funicular' and tags.get('gauge') == '1000' and all(i in nodes for i in ids)])
     for tags, ids in ways:
