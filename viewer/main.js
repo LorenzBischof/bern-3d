@@ -115,6 +115,8 @@ function light() {
   // rain or snow: the wind blows from windDir, degrees clockwise from north (-z)
   const w = fixedWeather ?? weather.at(ms), [what, amount] = w ? falling(w) : [null, 0];
   setRainLook(what, amount);
+  // Open-Meteo is named while its rain or snow falls, not a link's fixed weather
+  document.getElementById('weather-credit').hidden = !what || Boolean(fixedWeather);
   if (what) {
     const bearing = (w.windDir + 180) * Math.PI / 180;
     windTo.set(Math.sin(bearing), 0, -Math.cos(bearing)).multiplyScalar(w.wind / 3.6);
