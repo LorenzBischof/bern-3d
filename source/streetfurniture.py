@@ -1,5 +1,5 @@
-"""What stands in the city's streets, from OpenStreetMap, on the city's ground (tiles/made/ground, so
-build that first): tiles/made/furniture/, one file a square of 1 km in the buildings' format
+"""What stands in the city's streets, from OpenStreetMap, and its lamps, from ewb (bernlamps.py), on the
+city's ground (tiles/made/ground, so build that first): tiles/made/furniture/, one file a square of 1 km in the buildings' format
 (pack.py), each part of a thing with EGID 0 and its colour on all its faces; and
 tiles/made/lamps.bin, the street lamps, which the viewer draws itself (viewer/lamps.js), so that they
 glow at night.
@@ -11,13 +11,16 @@ recycling points, bike stands and picnic tables (nodes), as plain shapes of usua
 road, and moved out of a photo scan's foot (tiles/sculptures, a statue's stair wall, say) to CLEAR in front of it,
 as the scan measured the wall and the map's point is rough; traffic signals, moved from the road, where OpenStreetMap has them, to the nearest edge of a
 sidewalk or island (the cadastral survey's) within SIGNAL_REACH, one at each corner; and the street
-lamps, their height where it is mapped, else LAMP_HEIGHT, facing the street or path they stand at. The sizes are a likeness, not measured,
+lamps, on a bridge's deck where there is one, facing the street or path they stand at. ewb doesn't say how high they
+are: LAMP_HEIGHT, or HUNG_HEIGHT on a wire. The sizes are a likeness, not measured,
 and the same everywhere in the city. Toboggan runs and towers come from attractions.py. Fences, walls and hedges are not drawn (yet).
 
 tiles/made/lamps.bin: b'CLMP', uint32 version, uint32 count; then for each lamp east and north from
-ORIGIN, the ground's height and the lamp's height, in cm, the direction square to its street, towards
-it, in hundredths of a degree from east to north (-1 without a street within LAMP_STREET), and how far
-the street's middle is that way, in cm (all int32)."""
+ORIGIN, the height of its foot and the lamp's height, in cm, the direction square to its street, towards
+it, in hundredths of a degree from east to north (-1 without a street within LAMP_STREET), how far
+the street's middle is that way, in cm, and for a lamp on a wire how far the wire goes that way and the
+other, in cm, negative to a mast and positive to a wall; 0 and 0 for a lamp on its own pole; and its share of a
+lamp's usual light, in hundredths (all int32)."""
 import hashlib, math, struct, sys
 import xml.etree.ElementTree as ET
 from collections import defaultdict
@@ -27,6 +30,7 @@ import shapely
 import shapely.ops
 
 import attractions
+import bernlamps
 from city_ground import ORIGIN, Ground
 from pack import pack
 import osm
@@ -35,8 +39,10 @@ from survey import SOURCE as SURVEY, objects as survey_objects
 from swissdata import MADE, to_lv95, write_index
 from sculpture_file import read_ground as scanned_ground
 
-MAGIC, VERSION = b'CLMP', 2
-LAMP_HEIGHT = 6.0    # m, where OpenStreetMap has none (a guess)
+MAGIC, VERSION = b'CLMP', 3
+LAMP_HEIGHT = 6.0    # m: what ewb names for its lamps in side streets
+HUNG_HEIGHT = 7.0    # m, a guess: over the trams' wires
+DECK = 60.0          # m from the ground up to a bridge's deck, at most
 LAMP_STREET = 15     # m from a lamp to the middle of the street it lights, at most; else of a path
 SIGNAL_REACH = 15    # m from where OpenStreetMap has a signal to the sidewalk's edge it stands on
 SIGNAL_APART = 4     # m: one signal at a corner
@@ -54,8 +60,14 @@ FILTER = ['n/highway=street_lamp,traffic_signals', 'n/crossing=traffic_signals',
           'n/amenity=bench,waste_basket,post_box,recycling,bicycle_parking', 'n/emergency=fire_hydrant',
           'n/leisure=picnic_table', 'w/highway=' + ','.join(sorted(ROADS | PATHS | {'pedestrian'})), *attractions.FILTER]
 SOURCES = {
-    'OpenStreetMap (street furniture and lamps)': {'url': osm.URL, 'licence': '© OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright'},
+    'OpenStreetMap (street furniture)': {'url': osm.URL, 'licence': '© OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright'},
     'Cadastral survey, land cover (the sidewalks, for the signals)': SURVEY,
+}
+LAMP_SOURCES = {
+    'Energie Wasser Bern (street lamps)': bernlamps.SOURCE,
+    'OpenStreetMap (street lamps ewb has not, and the streets)': SOURCES['OpenStreetMap (street furniture)'],
+    'Cadastral survey, land cover (what holds a lamp)': SURVEY,
+    'heights': 'the city\'s ground and bridges (tiles/made/ground, tiles/made/structures)',
 }
 
 
@@ -198,10 +210,10 @@ def main():
     nodes, ways = read_osm(osm.only('furniture', *FILTER))
 
     # the roads' segments, for the direction a thing is turned to
-    def segments_of(kinds):
+    def segments_of(kinds, bridge=False):
         lines = []
         for tags, ids in ways:
-            if tags.get('highway') in kinds:
+            if tags.get('highway') in kinds and (not bridge or tags.get('bridge', 'no') != 'no'):
                 pts = [nodes[i][:2] for i in ids if i in nodes]
                 lines += [shapely.LineString((a, b)) for a, b in zip(pts, pts[1:]) if a != b]
         return lines
@@ -215,24 +227,27 @@ def main():
         return math.atan2(b[1] - a[1], b[0] - a[0])
 
     lit = [(shapely.STRtree(lines), lines) for lines in (segments_of(ROADS | {'pedestrian'}), segments_of(PATHS))]
+    bridges = {line.wkb for line in segments_of(ROADS | PATHS | {'pedestrian'}, bridge=True)}
 
     def facing(e, n):
-        """A lamp's last two values in lamps.bin."""
+        """The direction square to the street a lamp lights, towards it, a unit vector or None without one, how far
+        the street's middle is, and whether it is on a bridge."""
         for tree, lines in lit:
             near = tree.query_nearest(shapely.Point(e, n), max_distance=LAMP_STREET, all_matches=False)
             if len(near):
-                (ae, an), (be, bn) = shapely.get_coordinates(lines[near[0]])
+                line = lines[near[0]]
+                (ae, an), (be, bn) = shapely.get_coordinates(line)
                 length = math.dist((ae, an), (be, bn))
                 # square to the street, on the side its line is on
                 de, dn = (an - bn) / length, (be - ae) / length
                 off = (ae - e) * de + (an - n) * dn
                 if off < 0:
                     de, dn, off = -de, -dn, -off
-                return round(math.degrees(math.atan2(dn, de)) * 100) % 36000, round(off * 100)
-        return -1, 0
+                return (de, dn), off, line.wkb in bridges
+        return None, 0, False
 
     _, feet = scanned_ground((-math.inf, -math.inf, math.inf, math.inf))
-    things, signals, lamps, guessed, cleared = defaultdict(list), defaultdict(list), [], 0, 0
+    things, signals, lamps, cleared = defaultdict(list), defaultdict(list), [], 0
     for e, n, tags in nodes.values():
         square = (math.floor(e / 1000), math.floor(n / 1000))
         if square not in ground.squares:
@@ -241,7 +256,7 @@ def main():
             try:
                 height = float(tags['height'])
             except (KeyError, ValueError):
-                height, guessed = LAMP_HEIGHT, guessed + 1
+                height = LAMP_HEIGHT
             lamps.append((e, n, height))
         kind = kind_of(tags)
         if kind == 'traffic_signals':
@@ -250,11 +265,12 @@ def main():
             if (e, n) != (moved := clear_of(feet, e, n)):
                 cleared += 1
             things[square].append((kind, *moved))
-    print(f'{len(lamps)} lamps ({guessed} {LAMP_HEIGHT:g} m by guess), {sum(map(len, things.values()))} things, '
+    print(f'{sum(map(len, things.values()))} things, '
           f'{sum(map(len, signals.values()))} signals, {cleared} moved out of a scan\'s foot', file=sys.stderr)
 
+    decks = Decks(MADE / 'structures')
     sights = defaultdict(list)
-    for kind, (e, n), parts in attractions.attractions(nodes, ways, ground, Decks(MADE / 'structures')):
+    for kind, (e, n), parts in attractions.attractions(nodes, ways, ground, decks):
         if parts:
             sights[math.floor(e / 1000), math.floor(n / 1000)].append((kind, parts))
 
@@ -291,20 +307,40 @@ def main():
         print(f'{off} things and signals left out where the ground has no height', file=sys.stderr)
     write_index('furniture', done, {'sources': SOURCES}, replace=True)
 
-    lamps.sort()
-    at = np.array([(e, n) for e, n, _ in lamps])
-    floor = ground.heights(at)
-    known = np.isfinite(floor)
-    if not known.all():
-        print(f'{(~known).sum()} lamps left out where the ground has no height', file=sys.stderr)
-    rows = np.round(np.column_stack([at - ORIGIN, floor, [h for _, _, h in lamps]]) * 100)
-    rows = np.column_stack([rows, [facing(e, n) for e, n, _ in lamps]])[known].astype('<i4')
-    print(f'{(rows[:, 4] < 0).sum()} lamps without a street or path within {LAMP_STREET} m', file=sys.stderr)
+    lights = bernlamps.lights()
+    lights = lights[[ground.inside(e, n) for e, n in lights]]
+    lamps = [(e, n, h, None) for e, n, h in bernlamps.missing(lamps, lights)]
+    print(f'{len(lamps)} lamps that only OpenStreetMap has', file=sys.stderr)
+    streets = bernlamps.Streets(list(survey_objects((*(lights.min(0) - 100), *(lights.max(0) + 100)), 'LCSF')))
+    lamps += [(e, n, HUNG_HEIGHT if wire else LAMP_HEIGHT, wire)
+              for e, n, wire in bernlamps.places(lights, streets, lambda e, n: facing(e, n)[0])]
+    at = np.array([lamp[:2] for lamp in lamps])
+    rows, over = [], 0
+    for (e, n, height, wire), z, share in zip(lamps, ground.heights(at), bernlamps.shares(at)):
+        if not math.isfinite(z):
+            continue
+        way, off, bridge = facing(e, n)
+        # up to the deck only from a street on it: other lamps stand under the bridge
+        deck = decks.height(e, n, z, DECK if bridge else STEP)
+        if math.isfinite(deck):
+            over += bridge
+            z = max(z, deck)
+        ahead = behind = 0
+        if wire:
+            if wire[0] != way:   # it doesn't go square to the street
+                way, off = wire[0], 0
+            ahead, behind = (-m if mast else m for m, mast in wire[1:])
+        angle = round(math.degrees(math.atan2(way[1], way[0])) * 100) % 36000 if way else -1
+        cm = [round(v * 100) for v in (e - ORIGIN[0], n - ORIGIN[1], z, height, off, ahead, behind, share)]
+        rows.append([*cm[:4], angle, *cm[4:]])
+    if len(rows) < len(lamps):
+        print(f'{len(lamps) - len(rows)} lamps left out where the ground has no height', file=sys.stderr)
+    rows = np.array(rows, '<i4')
+    print(f'{(rows[:, 4] < 0).sum()} lamps without a street or path within {LAMP_STREET} m, {over} on a bridge', file=sys.stderr)
     data = MAGIC + struct.pack('<II', VERSION, len(rows)) + rows.tobytes()
     (MADE / 'lamps.bin').write_bytes(data)
     write_index('lamps', {'all': {'lamps': len(rows), 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}},
-                {'sources': {'OpenStreetMap (street lamps)': SOURCES['OpenStreetMap (street furniture and lamps)'],
-                             'heights': 'the city\'s ground (tiles/made/ground)'}}, replace=True)
+                {'sources': LAMP_SOURCES}, replace=True)
     print(f'tiles/made/lamps.bin: {len(rows)} lamps, {len(data) // 1024} KB', file=sys.stderr)
 
 

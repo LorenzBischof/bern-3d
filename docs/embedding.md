@@ -126,19 +126,20 @@ inform the downward emission and warm light. The same model applies to all mappe
 luminaire's, whose light reaches 5 pole heights along the street or path nearest to the lamp and
 less far behind it (`lampGround` in `viewer/lamps.js`). The street each lamp faces is worked out from the map by
 `source/streetfurniture.py`. A lamp with neither within 15 m lights a round place.
+Lamps close together share the light. Where the lamps are is ewb's,
+and what holds each, a mast or a wire over the street, is told from where it is (`source/bernlamps.py`).
 [Bern's 2022 trial](https://www.bern.ch/mediencenter/medienmitteilungen/aktuell_ptk/strassenbeleuchtung-wird-testweise-schon-ab-21-uhr-gedimmt)
 had exceptions and does not establish a current dimming schedule for each street.
 
 ## Shadows
 
-The buildings keep out the sun by day (`city.setSun`) and the street lamps' light at night. Both
-come from files the build makes (`build/shadows.mjs`, `shadows/` in the site). `viewer/sun.js` and
-`viewer/lamps.js` load the ones they need once it is day or night. Trees, bridges, vehicles and the
+The buildings keep out the sun by day (`city.setSun`), from files the build makes (`build/shadows.mjs`,
+`shadows/` in the site), which `viewer/sun.js` loads once it is day. Trees, bridges, vehicles and the
 terrain throw no shadows, nor does a model placed in the city, while a building in `hide` still does.
 Each building is solid up to its roof, so the sun doesn't reach into an arcade or under a canopy.
-Light can leak at narrow corners, as the lamps' shadows have some 4° a texel.
+Nothing stops the street lamps' light, which shows little: some houses are lit from the street at the back.
 
 ## Naming the sources
 
 A page with the city in it has to name where the data comes from: see
-[data sources and terms](data-sources.md), and the footer of `viewer/index.html` for a short form.
+[data sources and terms](data-sources.md). The footer of `viewer/index.html` names some and links to that list.

@@ -1,6 +1,6 @@
 // Checks that the built site (docs/development.md, "Building") comes up in headless Chrome: it starts, tiles
 // arrive and are shown at the start and at a few spots around the city, the trams and buses run,
-// the trees, tracks and lamps load, the buildings throw shadows by day and at night, rain and snow
+// the trees, tracks and lamps load, the buildings throw shadows by day, the lamps are lit at night, rain and snow
 // fall, a copied link opens the same view, and nothing logs an error. It doesn't wait for every tile
 // of a view, only for new ones to come: that is what a broken build or viewer stops.
 // The weather is answered here (rain), so an outage at Open-Meteo fails nothing.
@@ -105,7 +105,7 @@ await send('Page.navigate', { url: `${url}#time=12:00&weather=snow` });
 check('it snows when the link says so', await until("window.bern3d?.rain.visible() && bern3d.rain.falling === 'snow'"));
 await send('Page.navigate', { url: 'about:blank' });
 await send('Page.navigate', { url: `${url}#time=23:00&weather=none` });
-check('the buildings throw shadows in the street light', await until('window.bern3d?.city.lamps.shadowed'));
+check('the street lamps are lit at night', await until('window.bern3d?.city.lamps.lit'));
 // a link with every option, as the button copies it (`hold=`)
 const view = 'cam=1700.00,110.00,600.00,1370.00,-20.00,330.00';
 await send('Page.navigate', { url: 'about:blank' });

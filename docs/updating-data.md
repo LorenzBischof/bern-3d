@@ -79,7 +79,8 @@ Bern and kept in `~/.cache/bern-3d/osm`; delete it there for a newer one. `trans
 rails and the timetable need of it, and the survey's kerbs, in `tiles/made/transit-network.npz`.
 `transit.py` then needs nothing but the newest GTFS timetable, which it downloads from
 opentransportdata.swiss (about 130 MB).
-`streetfurniture.py` reads the same extract, and the survey's sidewalks for the traffic signals;
+`streetfurniture.py` reads the same extract, and the survey's sidewalks for the traffic signals, and downloads
+ewb's street lamps (`bernlamps.py`, 3 MB);
 `swissdoors.py` downloads the official building address directory (about 140 MB) and puts the
 doors on the walls of `tiles/made/buildings`, so it runs after `swissbuildings.py`.
 

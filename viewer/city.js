@@ -281,8 +281,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
     shade: outdoorsLit, after: firstView });
   rails.loaded.catch((e) => console.warn(`no rails: ${e.message}`));
   // the street lamps, lit and curved as the rest (lamps.js)
-  const lamps = createLamps({ url: new URL('lamps.bin', base).href, shadowsUrl: new URL('shadows/lamps.bin.gz', base).href,
-    query: VERSION || base.search, frame, extend, invalidate,
+  const lamps = createLamps({ url: new URL('lamps.bin', base).href, query: VERSION || base.search, frame, extend, invalidate,
     shade: outdoors, after: firstView });
   lamps.loaded.catch((e) => console.warn(`no lamps: ${e.message}`));
   // the buildings' shadows by day (sun.js)
@@ -418,9 +417,9 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
       if (reveal.value >= 1) startTrees();
       return true;
     },
-    // the tileset, tiles for the view as it is, the trees, the tracks, the lamps or the shadows still
+    // the tileset, tiles for the view as it is, the trees, the tracks or the shadows still
     // to load or dissolve in; not what has failed for good
-    get loading() { return tilesLoading() || failed.pending || !sharpened || !extrasIn || trees.loading || lamps.loading || sunShadows.loading; },
+    get loading() { return tilesLoading() || failed.pending || !sharpened || !extrasIn || trees.loading || sunShadows.loading; },
     // when the first view's tiles are in (or FIRST_VIEW_WAIT has passed)
     firstView,
     tiles,

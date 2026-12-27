@@ -1,15 +1,10 @@
-// What the buildings keep the light from, worked out ahead for the viewer, which draws no shadow
-// maps of the city: how far each street lamp's light gets (viewer/lamps.js) and the buildings'
-// heights, from which viewer/sun.js finds the sun's shadows. Into OUT/shadows/, gzipped here, as
-// not every host compresses what it serves.
+// What the buildings keep the sun from, worked out ahead for the viewer, which draws no shadow
+// maps of the city: the buildings' heights, from which viewer/sun.js finds the sun's shadows. Into
+// OUT/shadows/, gzipped here, as not every host compresses what it serves.
 //
 // Only the buildings cast: no trees, bridges, shelters or ground. In the heights a building fills
 // what is under its roof, so an arcade is dark to the sun.
 //
-//   lamps.bin.gz    CLSH: {count, columns, slot, range}, then a byte a texel: slots of `slot`
-//                   texels, `columns` to a row, one for each lamp in lamps.bin's order. A slot is
-//                   the lower half of an octahedron round the lamp's head, with a texel's border:
-//                   the distance to the first building that way, 255 for `range` m or more.
 //   heights.bin.gz  CSUN: {origin, corner, cell, size, floor, span, squares}, then the highest roof
 //                   in each cell, row by row from the south-west: two bytes, the high one first,
 //                   over `floor` to `floor + span` m above the sea; 0 without a building.
@@ -19,13 +14,12 @@ import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { writeHead } from './binary.mjs';
 
-const COLUMNS = 64, SLOT = 48, RANGE = 31;   // RANGE: beyond the reach of nearly all lamps (REACH in viewer/lamps.js)
 const FLOOR = 450, SPAN = 300;   // m above the sea: Bern's buildings are between 478 and 687
 const SQUARE = 1000, CELL = 8;   // m
 const LEAST = 12;   // m² of building in a coarse cell, or its corners fill the streets
 
-// `buildings` as build.mjs has them (x east, y up, z south, from `origin`), `lamps` lamps.bin.
-export function writeShadows(out, buildings, lamps, origin) {
+// `buildings` as build.mjs has them (x east, y up, z south, from `origin`).
+export function writeShadows(out, buildings, origin) {
   const dir = join(out, 'shadows');
   mkdirSync(dir, { recursive: true });
   const write = (name, ...parts) => {
@@ -34,11 +28,6 @@ export function writeShadows(out, buildings, lamps, origin) {
     return data.length;
   };
   const mb = (bytes) => `${(bytes / 2 ** 20).toFixed(1)} MB`;
-  if (lamps) {
-    const { count, near, texels } = lampDistances(buildings, lamps);
-    const size = write('lamps', writeHead('CLSH', 1, { count, columns: COLUMNS, slot: SLOT, range: RANGE }), texels);
-    console.log(`${'lamp shadows'.padStart(30)}: ${near} of ${count} lamps near a building, ${mb(size)}`);
-  }
   const { squares, coarse, corner, size } = roofHeights(buildings, origin);
   let bytes = write('heights', writeHead('CSUN', 1, { origin, corner, cell: CELL, size, floor: FLOOR, span: SPAN, squares: [...squares.keys()] }), highFirst(coarse));
   for (const [name, heights] of squares) bytes += write(name, highFirst(heights));
@@ -46,66 +35,6 @@ export function writeShadows(out, buildings, lamps, origin) {
 }
 
 const highFirst = (heights) => Buffer.from(heights.buffer, heights.byteOffset, heights.byteLength).swap16();
-
-function lampDistances(buildings, lamps) {
-  if (lamps.subarray(0, 4).toString() !== 'CLMP' || lamps.readUInt32LE(4) !== 2) throw new Error('lamps.bin: not a lamps file of version 2');
-  const count = lamps.readUInt32LE(8), rows = Math.ceil(count / COLUMNS), inner = SLOT - 2;
-  const texels = Buffer.alloc(COLUMNS * SLOT * rows * SLOT, 255);
-  // the direction of each texel of a slot
-  const rays = [];
-  for (let j = 0; j < inner; j++) for (let i = 0; i < inner; i++) {
-    const u = (i + 0.5) / inner - 0.5, v = (j + 0.5) / inner - 0.5, e = u + v, n = u - v, down = Math.abs(e) + Math.abs(n) - 1;
-    const l = Math.hypot(e, n, down);
-    rays.push([e / l, down / l, -n / l]);
-  }
-  let near = 0;
-  const reach = new Float64Array(rays.length);
-  for (let lamp = 0; lamp < count; lamp++) {
-    const at = 12 + 24 * lamp, cm = (k) => lamps.readInt32LE(at + 4 * k) / 100;
-    const o = [cm(0), cm(2) + cm(3), -cm(1)];
-    const triangles = trianglesNear(buildings, o);
-    if (!triangles.length) continue;
-    near++;
-    reach.fill(RANGE);
-    for (const t of triangles) for (let r = 0; r < rays.length; r++) reach[r] = Math.min(reach[r], hit(t, rays[r]));
-    const x = (lamp % COLUMNS) * SLOT + 1, y = Math.floor(lamp / COLUMNS) * SLOT + 1;
-    for (let r = 0; r < rays.length; r++)
-      texels[(y + Math.floor(r / inner)) * COLUMNS * SLOT + x + r % inner] = Math.round(reach[r] / RANGE * 255);
-  }
-  return { count, near, texels };
-}
-
-// The triangles within RANGE of a lamp's head `o` and not all above it, ready for `hit`: from o,
-// a corner a, the edges p and q from it, and a × p, which is the same for all rays.
-function trianglesNear(buildings, o) {
-  const list = [];
-  for (const { position, index, min, max } of buildings) {
-    if (min[2] > o[1] || max[2] < o[1] - RANGE
-      || Math.hypot(Math.max(min[0] - o[0], 0, o[0] - max[0]), Math.max(min[1] + o[2], 0, -o[2] - max[1])) > RANGE) continue;
-    for (let t = 0; t < index.length; t += 3) {
-      const c = [0, 1, 2].map((k) => [0, 1, 2].map((d) => position[3 * index[t + k] + d] - o[d]));
-      const lo = [0, 1, 2].map((d) => Math.min(c[0][d], c[1][d], c[2][d])), hi = [0, 1, 2].map((d) => Math.max(c[0][d], c[1][d], c[2][d]));
-      if (lo[1] > 0 || Math.hypot(...lo.map((l, d) => Math.max(l, 0, -hi[d]))) > RANGE) continue;
-      const a = c[0], p = c[1].map((v, d) => v - a[d]), q = c[2].map((v, d) => v - a[d]);
-      // Möller and Trumbore's, with a from the lamp: s = -a, and s × p
-      const s = [a[2] * p[1] - a[1] * p[2], a[0] * p[2] - a[2] * p[0], a[1] * p[0] - a[0] * p[1]];
-      list.push(Float64Array.of(...a, ...p, ...q, ...s, q[0] * s[0] + q[1] * s[1] + q[2] * s[2]));
-    }
-  }
-  return list;
-}
-
-function hit(t, d) {
-  const hx = d[1] * t[8] - d[2] * t[7], hy = d[2] * t[6] - d[0] * t[8], hz = d[0] * t[7] - d[1] * t[6];
-  const det = t[3] * hx + t[4] * hy + t[5] * hz;
-  if (Math.abs(det) < 1e-12) return Infinity;
-  const u = -(t[0] * hx + t[1] * hy + t[2] * hz) / det;
-  if (u < 0 || u > 1) return Infinity;
-  const v = (d[0] * t[9] + d[1] * t[10] + d[2] * t[11]) / det;
-  if (v < 0 || u + v > 1) return Infinity;
-  const far = t[12] / det;
-  return far > 0 ? far : Infinity;
-}
 
 function roofHeights(buildings, origin) {
   const found = new Map();

@@ -54,10 +54,10 @@
     window.tilesetIn = fetch(new URL('tileset.json', location.href)).catch(() => null);
   </script>
   <div id="credits">
-    © swisstopo · Geodaten Stadt Bern · Amtliche Vermessung Kanton Bern · FOEN · opentransportdata.swiss ·
-    <a href="https://open-meteo.com/">Weather data by Open-Meteo.com</a> ·
+    © swisstopo ·
     © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors ·
-    <a href="https://github.com/LorenzBischof/bern-3d#data-sources">Source and full credits</a> ·
+    <span id="weather-credit" hidden><a href="https://open-meteo.com/">Weather data by Open-Meteo.com</a> ·</span>
+    <a href="https://github.com/LorenzBischof/bern-3d/blob/main/docs/data-sources.md">All sources</a> ·
     <a href="./licenses.txt">Licences</a>
   </div>
 </body>

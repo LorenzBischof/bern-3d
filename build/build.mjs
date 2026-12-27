@@ -374,10 +374,9 @@ async function build(tilesDir, out, cache, layers) {
     copyFileSync(railsFile, join(out, 'rails.bin'));
     copyFileSync(transitFile, join(out, 'transit.bin'));
   }
-  const lampsFile = join(tilesDir, 'made', 'lamps.bin');
-  copyFileSync(lampsFile, join(out, 'lamps.bin'));
-  // what the buildings keep the lamps' light and the sun from; those a structure stands for too
-  writeShadows(out, buildings, readFileSync(lampsFile), ORIGIN);
+  copyFileSync(join(tilesDir, 'made', 'lamps.bin'), join(out, 'lamps.bin'));
+  // what the buildings keep the sun from; those a structure stands for too
+  writeShadows(out, buildings, ORIGIN);
   // the hills and mountains on the horizon (source/mountain_relief.py), as they are
   if (existsSync(join(tilesDir, 'mountain-relief.png'))) copyFileSync(join(tilesDir, 'mountain-relief.png'), join(out, 'mountain-relief.png'));
   else console.warn(`no ${join(tilesDir, 'mountain-relief.png')}: no mountains on the horizon (source/mountain_relief.py makes it)`);
