@@ -190,7 +190,7 @@ function draw() {
   controls.update();
   camera.updateMatrixWorld();
   const revealing = city.update();
-  const moving = transit?.update(clock());
+  const moving = transit?.update(clock(), renderer.domElement.height);
   // while only the rain moves, the last picture again with the rain over it
   const changed = dirty || revealing || moving || city.waterMoving, raining = rain.visible();
   // A draw can expose moving water. Check again next frame. Live traffic

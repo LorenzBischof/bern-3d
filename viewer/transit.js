@@ -5,7 +5,8 @@
 // a tram bends round a curve. All of them are one BatchedMesh, one draw call.
 //
 // `update(clock)`, before each frame: clock is { date: 'YYYY-MM-DD', seconds after midnight,
-// live }. Live, the vehicles move on by themselves, and update says so while any is in view.
+// live }. Live, the vehicles move on by themselves, and update says so while any is in view; given
+// the picture's height too, in its pixels, only once that shows (STEP).
 import * as THREE from 'three';
 import { loadBinary, jsonHeader } from './layer.js';
 import { outdoors } from './city.js';
@@ -16,6 +17,9 @@ import { slice } from './slice.js';
 
 const VERSION = '';          // set by build/page.sh, as in city.js
 const FAR = 9000;            // m: beyond, a vehicle is too small to draw
+const STEP = 0.5;            // px a vehicle or its doors move before a new picture: less can't be seen, so far off
+                             // half the frames do, and close by it is still every one
+const LAMPS = 4;             // px a metre is large, from which blinkers and brake lights call for one
 const MAX_INSTANCES = 2000;
 export const MAX_VERTICES = 90000;  // of the models, which tools/vehicles.test.mjs counts: with one that doesn't fit there are no vehicles at all
 
@@ -421,7 +425,7 @@ export function createTransit({ url, city, camera, extend }) {
       pointAt(path, front - v.length / 2, centre);
       let a = active[activeCount];
       if (!a) active[activeCount] = a = { trip: 0, p: 0, v: null, path: null, hops: null, tau: 0, front: 0, cx: 0, cy: 0, cz: 0,
-        placed: false, visible: false, ids: [], count: 0, hlOk: false, hlOx: 0, hlOy: 0, hlOz: 0, hlFx: 0, hlFy: 0, hlFz: 0 };
+        placed: false, visible: false, ids: [], count: 0, doors: 0, lamps: 0, hlOk: false, hlOx: 0, hlOy: 0, hlOz: 0, hlFx: 0, hlFy: 0, hlFz: 0 };
       a.trip = i; a.p = p; a.v = v; a.path = path; a.hops = hops; a.tau = tau; a.front = front;
       a.cx = centre.x; a.cy = centre.y; a.cz = centre.z;
       a.placed = false; a.visible = false; a.count = 0; a.hlOk = false;
@@ -492,6 +496,8 @@ export function createTransit({ url, city, camera, extend }) {
   const placeEntry = (a) => {
     const { v, path, front, ids } = a;
     stateOf(a, state);
+    a.doors = Math.max(state[0], v.runLights ? state[1] : 0);
+    a.lamps = 4 * state[2] + (look.blink.value ? state[1] : 0);
     let count = 0;
     a.hlOk = false;
     for (let j = 0; j < v.bodies.length; j++) {
@@ -606,6 +612,31 @@ export function createTransit({ url, city, camera, extend }) {
     headlightLook.hlStrength.value = night.value;
   };
 
+  // Whether what is in view looks other than when this last said so: its trips' places on their ways,
+  // doors and lamps then (NaN: not in view).
+  let drawn = null, drawnCount = 0;
+  const looksOther = (height, inView) => {
+    drawn ??= new Float64Array(3 * data.trips.length / 4).fill(NaN);
+    const scale = camera.projectionMatrix.elements[5] * height / 2;   // px a metre is large 1 m away
+    let other = inView !== drawnCount || steam.shown;
+    for (let k = 0; k < activeCount && !other; k++) {
+      const a = active[k], at = 3 * a.trip;
+      if (!a.visible) continue;
+      const px = scale / Math.max(Math.hypot(a.cx - camLocal.x, a.cy - camLocal.y, a.cz - camLocal.z) - a.v.length / 2, 1);
+      other = !(Math.abs(a.front - drawn[at]) * px < STEP && Math.abs(a.doors - drawn[at + 1]) * px < STEP)
+        || (px > LAMPS && a.lamps !== drawn[at + 2]);
+    }
+    if (!other) return false;
+    drawnCount = inView;
+    for (let k = 0; k < activeCount; k++) {
+      const a = active[k], at = 3 * a.trip;
+      drawn[at] = a.visible ? a.front : NaN;
+      drawn[at + 1] = a.doors;
+      drawn[at + 2] = a.lamps;
+    }
+    return true;
+  };
+
   let shown = 0, cachedDate = null, cachedDay = -1, cachedPrevDay = -1, lastDay = -1, lastSeconds = NaN;
   return {
     group,
@@ -636,7 +667,7 @@ export function createTransit({ url, city, camera, extend }) {
       return out;
     },
     loaded: loading,
-    update(clock) {
+    update(clock, height) {
       if (!ready) return false;
       if (group.matrixWorldNeedsUpdate) {
         group.updateMatrixWorld();
@@ -655,7 +686,7 @@ export function createTransit({ url, city, camera, extend }) {
         for (let k = 0; k < 16; k++) if (a[k] !== b[k]) { viewChanged = true; break; }
       }
       const timeChanged = cachedDay !== lastDay || clock.seconds !== lastSeconds;
-      if (!timeChanged && !viewChanged && !lightsDirty) return clock.live && shown > 0;
+      if (!timeChanged && !viewChanged && !lightsDirty) return clock.live && shown > 0 && !height;
       if (viewChanged) {
         lastProjScreen.copy(projScreen);
         camLocal.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(inverse);
@@ -707,7 +738,7 @@ export function createTransit({ url, city, camera, extend }) {
       steam.update(steaming && steamOf(steaming), camLocal);
       mesh.visible = inView > 0;
       shown = inView;
-      return clock.live && inView > 0;
+      return clock.live && (height ? looksOther(height, inView) : inView > 0);
     },
   };
 }

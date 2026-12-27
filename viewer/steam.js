@@ -97,6 +97,8 @@ export function createSteam({ group, shade, extend }) {
   const at = new THREE.Vector3(), away = new THREE.Vector3(), puffs = Array.from({ length: COUNT }, () => ({ far: 0, v: new Float32Array(7) }));
   const own = (k) => { const x = Math.sin(k * 12.9898) * 43758.5453; return x - Math.floor(x); };
   return {
+    // whether there is any to see, which moves all the time
+    get shown() { return mesh.visible; },
     // Before a frame: `chimney(s, out)` puts the chimney's top at s s into its trip into `out` and says
     // whether it is in the open; `cylinder(s, side, out, away)` the same for a cylinder's front end, with the way out of it;
     // `speed(s)` in m/s, `turned(s)` the wheels' turns, `leftSince(s)` the s since it left a stop; `now` in s; `camera` in the group's frame. Null: none.
