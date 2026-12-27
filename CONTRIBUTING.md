@@ -23,8 +23,10 @@ OpenStreetMap, say), it is best corrected there, and comes here with the next up
 
 What to keep to:
 
-- **By a rule, never by hand.** A fix for one crossing is a better rule for all of them. Nothing is moved,
-  hidden or special-cased at one spot.
+- **By a rule where there can be one.** A fix for one crossing is a better rule for all of them: nothing is
+  moved, hidden or special-cased at one spot. What only exists for a few things, such as a photo scan of a
+  statue under an open licence, may be added one by one, placed by a rule from the open data
+  ([source/sculptures.py](source/sculptures.py)).
 - **Open data only**, under terms that allow publishing what is made from it. A new source goes into
   [the list](docs/data-sources.md) and into `tiles/index.json`, which the scripts write.
 - **Fast on a phone.** Say what a new layer adds in downloads, draw calls and triangles

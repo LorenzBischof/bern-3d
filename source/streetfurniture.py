@@ -8,7 +8,8 @@ glow at night.
 
 Benches, bins, post boxes, fire hydrants,
 recycling points, bike stands and picnic tables (nodes), as plain shapes of usual sizes turned to the nearest
-road; traffic signals, moved from the road, where OpenStreetMap has them, to the nearest edge of a
+road, and moved out of a photo scan's foot (tiles/sculptures, a statue's stair wall, say) to CLEAR in front of it,
+as the scan measured the wall and the map's point is rough; traffic signals, moved from the road, where OpenStreetMap has them, to the nearest edge of a
 sidewalk or island (the cadastral survey's) within SIGNAL_REACH, one at each corner; and the street
 lamps, their height where it is mapped, else LAMP_HEIGHT. The sizes are a likeness, not measured,
 and the same everywhere in the city. Toboggan runs and towers come from attractions.py. Fences, walls and hedges are not drawn (yet).
@@ -21,6 +22,7 @@ from collections import defaultdict
 
 import numpy as np
 import shapely
+import shapely.ops
 
 import attractions
 from city_ground import ORIGIN, Ground
@@ -29,6 +31,7 @@ import osm
 from transit import Decks
 from survey import SOURCE as SURVEY, objects as survey_objects
 from swissdata import MADE, to_lv95, write_index
+from sculpture_file import read_ground as scanned_ground
 
 MAGIC, VERSION = b'CLMP', 1
 LAMP_HEIGHT = 6.0    # m, where OpenStreetMap has none (a guess)
@@ -36,6 +39,7 @@ SIGNAL_REACH = 15    # m from where OpenStreetMap has a signal to the sidewalk's
 SIGNAL_APART = 4     # m: one signal at a corner
 STEP = 0.5           # m: a corner this far off the ground at the middle is over a wall or an edge
 SINK = 0.2           # m a thing reaches into the ground, so that none stands in the air on a slope
+CLEAR = 0.5          # m from a scan's foot to a thing's middle: half a bench's depth, with its back
 ROADS = {'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential',
          'living_street', 'service', 'primary_link', 'secondary_link', 'tertiary_link'}
 # colours, sRGB
@@ -127,6 +131,15 @@ def thing(T, kind, e, n, a):
         T.box(e, n, a, 0.3, 0.25, 2.1, 3.0, DARK)
 
 
+def clear_of(feet, e, n):
+    """(e, n), or the point CLEAR outside the feet (one shapely geometry) nearest it, if it is closer."""
+    if feet.is_empty or feet.distance(shapely.Point(e, n)) >= CLEAR:
+        return e, n
+    room = shapely.boundary(shapely.buffer(feet, CLEAR, quad_segs=4))
+    q = shapely.ops.nearest_points(room, shapely.Point(e, n))[0]
+    return q.x, q.y
+
+
 def placed(T, kind, e, n, a):
     """Adds a thing as thing() does, and whether it did: not where a corner of it is off the ground."""
     before = len(T.parts)
@@ -193,7 +206,8 @@ def main():
         (a, b) = shapely.get_coordinates(segments[roads.nearest(shapely.Point(e, n))])
         return math.atan2(b[1] - a[1], b[0] - a[0])
 
-    things, signals, lamps, guessed = defaultdict(list), defaultdict(list), [], 0
+    _, feet = scanned_ground((-math.inf, -math.inf, math.inf, math.inf))
+    things, signals, lamps, guessed, cleared = defaultdict(list), defaultdict(list), [], 0, 0
     for e, n, tags in nodes.values():
         square = (math.floor(e / 1000), math.floor(n / 1000))
         if square not in ground.squares:
@@ -208,9 +222,11 @@ def main():
         if kind == 'traffic_signals':
             signals[square].append((e, n))
         elif kind:
-            things[square].append((kind, e, n))
+            if (e, n) != (moved := clear_of(feet, e, n)):
+                cleared += 1
+            things[square].append((kind, *moved))
     print(f'{len(lamps)} lamps ({guessed} {LAMP_HEIGHT:g} m by guess), {sum(map(len, things.values()))} things, '
-          f'{sum(map(len, signals.values()))} signals', file=sys.stderr)
+          f'{sum(map(len, signals.values()))} signals, {cleared} moved out of a scan\'s foot', file=sys.stderr)
 
     sights = defaultdict(list)
     for kind, (e, n), parts in attractions.attractions(nodes, ways, ground, Decks(MADE / 'structures')):

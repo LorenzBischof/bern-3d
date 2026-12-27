@@ -65,14 +65,16 @@ class Tin:
     sidewalk (`walk_heights`, m above the sea), `triangles` (n x 3, counter-clockwise in east,
     north) and `walk` (a sidewalk's triangle)."""
 
-    def __init__(self, alti, areas, box, street, reach, outlines):
+    def __init__(self, alti, areas, box, street, reach, outlines, own=None):
         """`alti`: the terrain (swissdata.Grid, smoothed); `areas`: {kind: [polygon of rings in
         LV95]} of the land cover; `box`: (e0, n0, e1, n1), what is triangulated; `street`: the
         ground_streets.Planes of the streets; `reach`: a larger box that the data covers, from
         which the kerbs' profiles are taken, so that two boxes side by side agree where they
         meet; `outlines`: more polygons (shapely) whose edges are to be edges of the triangles
-        too, such as the other kinds of cover, so that each triangle has one."""
-        self.alti, self.street = alti, street
+        too, such as the other kinds of cover, so that each triangle has one; `own`: the heights (LV95 points
+        -> m, NaN where it has none) of a ground known better than all of these, a photo scan's own
+        (sculptures.py), which wins over them."""
+        self.alti, self.street, self.own = alti, street, own
         self.origin = np.array(box[:2], float)
         self.box = box
         square, wide = shapely.box(*box), shapely.box(*reach)
@@ -115,7 +117,7 @@ class Tin:
         inside = (se >= box[0]) & (se <= box[2]) & (sn >= box[1]) & (sn <= box[3]) & ~np.isnan(sz)
         samples = np.stack([se[inside], sn[inside]], 1)
         sample_points = shapely.points(samples)
-        sample_heights = self.behind(samples, sz[inside])
+        sample_heights = self.own_where_known(samples, self.behind(samples, sz[inside]))
         sample_walk = self.footway(samples)
         smooth = (street.mask | mask(alti, areas.get('sidewalk', []))).ravel()[inside]
         tolerance = np.where(smooth, TOLERANCE_STREET, TOLERANCE)
@@ -299,7 +301,13 @@ class Tin:
             v = self.street.at(*points[i])
             if v is not None:
                 heights[i] = v
-        return heights
+        return self.own_where_known(points, heights)
+
+    def own_where_known(self, points, heights):
+        if self.own is None:
+            return heights
+        better = self.own(points)
+        return np.where(np.isnan(better), heights, better)
 
     def footway(self, points):
         """A sidewalk's height at each point: from the nearest kerb within REACH, else the terrain."""
@@ -308,7 +316,7 @@ class Tin:
         h = self.kerb_height[q] + KERB + CROSS_FALL * d if len(self.kerb) else np.zeros(len(points))
         far = d > REACH
         h[far] = self.alti.at_many(points[far])
-        return h
+        return self.own_where_known(points, h)
 
     def ccw(self, simplices):
         p = self.points[simplices]

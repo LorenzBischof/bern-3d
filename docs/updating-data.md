@@ -50,6 +50,11 @@ nix develop -c python3 source/mountain_relief.py
 
 To try the ground on some squares: `nix develop -c python3 source/swissground.py 2600-1200 2601-1201`.
 
+The sculptures (`tiles/sculptures/`) are photo scans placed in the city, made by hand as they need MeshLab and
+xatlas: `nix develop .#sculptures -c python3 source/sculptures.py`, some 15 s each. The ground takes over the ground
+they were scanned on, so make it again for their squares afterwards. `source/sculptures.py` says how they are placed
+and made light, and what a new one needs.
+
 The trees' models (`tiles/tree-models/`) are made once and change only with the trees' look:
 `nix develop -c node source/tree_models.mjs` grows them in headless Chrome
 (`$CHROME` names the browser, by default `chromium`).

@@ -25,11 +25,11 @@ INDEX = MADE / 'index.json'
 # repository, and what it writes in tiles/made/
 LAYERS = {
     'buildings': (('swissbuildings.py', '--bfs', '351'), (), ('source/roofs.txt',), ('buildings',)),
-    'ground': (('swissground.py', '--bfs', '351'), (), ('source/survey', 'tiles/crossings', 'tiles/markings'), ('ground',)),
+    'ground': (('swissground.py', '--bfs', '351'), (), ('source/survey', 'tiles/crossings', 'tiles/markings', 'tiles/sculptures'), ('ground',)),
     'transit-network': (('transit_network.py',), (), ('source/survey',), ('transit-network.npz',)),
     'structures': (('bernstructures.py',), ('ground', 'transit-network'), (), ('structures',)),
     'rails': (('swissrails.py',), ('ground', 'structures', 'transit-network'), (), ('rails.bin',)),
-    'furniture': (('streetfurniture.py',), ('ground', 'structures'), ('source/survey',), ('furniture', 'lamps.bin')),
+    'furniture': (('streetfurniture.py',), ('ground', 'structures'), ('source/survey', 'tiles/sculptures'), ('furniture', 'lamps.bin')),
     'doors': (('swissdoors.py',), ('buildings', 'ground'), (), ('doors',)),
     'transit': (('transit.py',), ('ground', 'structures', 'transit-network'), (), ('transit.bin',)),
 }

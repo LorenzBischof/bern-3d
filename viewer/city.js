@@ -163,12 +163,13 @@ function outdoorAmbient(shader) {
 // One material for the ground of every tile: each corner's colour (sRGB, the cover's), shaded
 // smooth by the normals the build made (a riverbed or a basin's floor too, in its plain colour:
 // the water over it shows little of it). The first tiles dissolve in
-// with the buildings. The zebra crossings' stripes are painted here, from where a corner is in
+// with the buildings. With a `map` (a photo-scanned sculpture's, build/sculptures.mjs), its colour times the
+// corners' (white there). The zebra crossings' stripes are painted here, from where a corner is in
 // their rhythm (build/ground.mjs, crossingPhases, in the colour's alpha): the paint's share of each
 // pixel, so that from afar a crossing fades evenly into its mean colour instead of into dots.
 const PAINT = '#e8c23a';   // COVER.Fussgaengerstreifen in build/ground.mjs
-function groundMaterial(reveal, extend) {
-  const material = new THREE.MeshLambertMaterial({ vertexColors: true });
+function groundMaterial(reveal, extend, map = null) {
+  const material = new THREE.MeshLambertMaterial({ vertexColors: true, map });
   material.customProgramCacheKey = () => 'city-ground';
   material.onBeforeCompile = (shader) => {
     dissolveIn(shader, reveal);
@@ -288,6 +289,11 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   const sunShadows = createSunShadows({ url: new URL('shadows/', base).href, query: VERSION || base.search, frame, renderer,
     invalidate, after: firstView });
   const materials = { buildings: buildingsMaterial(reveal, extend), ground: groundMaterial(reveal, extend), water: water.material };
+  // a sculpture's texture comes with its tile, and its material goes with it
+  const textured = (map) => {
+    map.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+    return groundMaterial(reveal, extend, map);
+  };
   const ground = new Set();
   const tiles = new CityTiles(url);
   tiles.errorTarget = FIRST_ERROR_TARGET;
@@ -311,11 +317,15 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
       if (!o.isMesh) return;
       const layer = o.userData.layer ?? 'buildings';
       o.name = `city: ${layer}`;
-      o.material = materials[layer];
+      if (layer === 'sculptures') {
+        const { map } = o.material;
+        o.material.dispose();
+        o.material = textured(map);
+      } else o.material = materials[layer];
       o.userData.outside = true;
       if (layer === 'buildings') leaveOut(o, hide);
       else if (layer === 'water') water.add(o);
-      else ground.add(o);
+      else if (layer === 'ground') ground.add(o);
     });
     revealStart ??= performance.now();
     stale = true;
@@ -366,8 +376,10 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
     .setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(9), 3))
     .setAttribute('color', new THREE.Uint8BufferAttribute(new Uint8Array(12), 4, true));
   const warmBuildings = warmGeometry.clone().deleteAttribute('normal');
-  const warm = Object.entries(materials).map(([layer, m]) =>
-    Object.assign(new THREE.Mesh(layer === 'buildings' ? warmBuildings : warmGeometry, m), { visible: false }));
+  const warmMap = Object.assign(new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1), { colorSpace: THREE.SRGBColorSpace, needsUpdate: true });
+  const warmTextured = warmGeometry.clone().setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(6), 2));
+  const warm = [...Object.entries(materials), ['sculptures', textured(warmMap)]].map(([layer, m]) =>
+    Object.assign(new THREE.Mesh(layer === 'buildings' ? warmBuildings : layer === 'sculptures' ? warmTextured : warmGeometry, m), { visible: false }));
   tiles.group.add(...warm);
   // the trees are placed in the scene, worked out in double precision (trees.js), not in the
   // tiles' frame, which this holder takes off again

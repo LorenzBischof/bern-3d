@@ -55,7 +55,7 @@ function reorder(m) {
   const index = Uint32Array.from(m.index);
   const [remap, vertices] = MeshoptEncoder.reorderMesh(index, m.name !== 'buildings', false);
   const out = { ...m, index };
-  for (const [key, size] of [['position', 3], ['normal', 3], ['colour', 4], ['water', 3]]) {
+  for (const [key, size] of [['position', 3], ['normal', 3], ['colour', 4], ['uv', 2], ['water', 3]]) {
     if (!m[key]) continue;
     const from = m[key], to = new from.constructor(size * vertices);
     for (let v = 0; v < remap.length; v++) {
@@ -66,9 +66,12 @@ function reorder(m) {
   return out;
 }
 
-// A binary glTF of meshes ({name, position, normal?, colour, water?, index, extras}), a node and a
-// primitive each. Every buffer view is compressed without loss (KHR_meshopt_compression, vertex
-// codec 1): some 44% of the bytes, decoded in the viewer's workers to exactly these values.
+// A binary glTF of meshes ({name, position, normal?, colour, uv?, image?, quantize?, water?, index,
+// extras}), a node and a primitive each; a mesh with an `image` (a WebP) has it as its material's colour
+// texture. With `quantize` (KHR_mesh_quantization), the positions are 16-bit steps across the mesh's box,
+// which its node scales back (a step under half a millimetre on a sculpture), the normals 8-bit and the
+// uv 16-bit. Every buffer view but the images' is compressed without loss (KHR_meshopt_compression,
+// vertex codec 1): some 44% of the bytes, decoded in the viewer's workers to exactly these values.
 // MeshoptEncoder.ready has to have resolved.
 export function glb(meshes) {
   const parts = [], accessors = [], bufferViews = [];
@@ -95,14 +98,48 @@ export function glb(meshes) {
       min[i % 3] = Math.min(min[i % 3], m.position[i]);
       max[i % 3] = Math.max(max[i % 3], m.position[i]);
     }
-    const attributes = { POSITION: add(m.position, 34962, { componentType: 5126, count: vertices, type: 'VEC3', min, max }, 12) };
-    if (m.normal) attributes.NORMAL = add(m.normal, 34962, { componentType: 5126, count: vertices, type: 'VEC3' }, 12);
+    const node = { name: m.name };
+    const attributes = {};
+    if (m.quantize) {
+      for (const name of ['KHR_mesh_quantization']) if (!json.extensionsUsed.includes(name)) json.extensionsUsed.push(name), json.extensionsRequired.push(name);
+      const step = Math.max(...max.map((x, k) => x - min[k]), 1e-6) / 32767;
+      const position = new Int16Array(4 * vertices), normal = new Int8Array(4 * vertices), uv = new Uint16Array(2 * vertices);
+      for (let v = 0; v < vertices; v++) {
+        for (let k = 0; k < 3; k++) {
+          position[4 * v + k] = Math.round((m.position[3 * v + k] - min[k]) / step);
+          normal[4 * v + k] = Math.round(m.normal[3 * v + k] * 127);
+        }
+        for (let k = 0; k < 2; k++) uv[2 * v + k] = Math.round(Math.min(Math.max(m.uv[2 * v + k], 0), 1) * 65535);
+      }
+      const qmax = max.map((x, k) => Math.round((x - min[k]) / step));
+      attributes.POSITION = add(position, 34962, { componentType: 5122, count: vertices, type: 'VEC3', min: [0, 0, 0], max: qmax }, 8);
+      attributes.NORMAL = add(normal, 34962, { componentType: 5120, normalized: true, count: vertices, type: 'VEC3' }, 4);
+      attributes.TEXCOORD_0 = add(uv, 34962, { componentType: 5123, normalized: true, count: vertices, type: 'VEC2' }, 4);
+      Object.assign(node, { translation: min, scale: [step, step, step] });
+    } else {
+      attributes.POSITION = add(m.position, 34962, { componentType: 5126, count: vertices, type: 'VEC3', min, max }, 12);
+      if (m.normal) attributes.NORMAL = add(m.normal, 34962, { componentType: 5126, count: vertices, type: 'VEC3' }, 12);
+      if (m.uv) attributes.TEXCOORD_0 = add(m.uv, 34962, { componentType: 5126, count: vertices, type: 'VEC2' }, 8);
+    }
     attributes.COLOR_0 = add(m.colour, 34962, { componentType: 5121, normalized: true, count: vertices, type: 'VEC4' }, 4);
     if (m.water) attributes._WATER = add(m.water, 34962, { componentType: 5126, count: vertices, type: 'VEC3' }, 12);
     const index = vertices < 65536 ? Uint16Array.from(m.index) : m.index;
     const indices = add(index, 34963, { componentType: vertices < 65536 ? 5123 : 5125, count: index.length, type: 'SCALAR' }, index.BYTES_PER_ELEMENT);
-    json.meshes.push({ name: m.name, primitives: [{ attributes, indices }], extras: m.extras });
-    json.nodes.push({ mesh: json.meshes.length - 1, name: m.name });
+    const primitive = { attributes, indices };
+    if (m.image) {
+      // the WebP as it is, in the binary chunk, outside the compression's extension
+      for (const name of ['EXT_texture_webp']) if (!json.extensionsUsed.includes(name)) json.extensionsUsed.push(name), json.extensionsRequired.push(name);
+      bufferViews.push({ buffer: 0, byteOffset: length, byteLength: m.image.length });
+      parts.push([length, m.image]);
+      length += m.image.length + (-m.image.length & 3);
+      (json.images ??= []).push({ bufferView: bufferViews.length - 1, mimeType: 'image/webp' });
+      json.samplers ??= [{ magFilter: 9729, minFilter: 9987, wrapS: 33071, wrapT: 33071 }];
+      (json.textures ??= []).push({ sampler: 0, extensions: { EXT_texture_webp: { source: json.images.length - 1 } } });
+      (json.materials ??= []).push({ pbrMetallicRoughness: { baseColorTexture: { index: json.textures.length - 1 }, metallicFactor: 0 } });
+      primitive.material = json.materials.length - 1;
+    }
+    json.meshes.push({ name: m.name, primitives: [primitive], extras: m.extras });
+    json.nodes.push({ mesh: json.meshes.length - 1, ...node });
     json.scenes[0].nodes.push(json.nodes.length - 1);
     triangles += m.index.length / 3;
   }

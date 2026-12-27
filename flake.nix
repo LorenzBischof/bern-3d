@@ -44,6 +44,11 @@
         in
         {
           data = pkgs.mkShell { packages = data; };
+          # source/sculptures.py, run by hand: MeshLab and xatlas to make the photo scans light
+          sculptures = pkgs.mkShell {
+            packages = [ (pkgs.python3.withPackages (p: [ p.numpy p.scipy p.shapely p.pillow p.pymeshlab
+              (pkgs.callPackage ./nix/xatlas.nix { python3Packages = p; }) ])) ];
+          };
           viewer = withViewer [ ] { };
           default = withViewer (data ++ [ pkgs.gdal ]
             ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.chromium)

@@ -42,6 +42,7 @@ import { TileCache, digestOf } from './reuse.mjs';
 import { writeShadows } from './shadows.mjs';
 import { writeTrees } from './trees.mjs';
 import { buildingsMesh, glb, groundMesh, waterMesh } from './glb.mjs';
+import { readSculptures, sculptureMesh, sculpturePart, standsFor } from './sculptures.mjs';
 
 const LEAF = 250, COARSEST = 1000;
 // the largest square of the land round the city with content of its own
@@ -55,6 +56,8 @@ const errorOf = (size) => (size === LEAF ? 0 : size === PREVIEW ? PREVIEW_SHOWN 
 const AREA = process.argv.find((a) => a.startsWith('--area='))?.slice(7).split(',');
 // a square's file (E-N.bin) or name, if the build takes it
 const inArea = (file) => !AREA || AREA.includes(file.replace(/\.\w+$/, ''));
+// the square of 1 km (E-N) a point is in, in m from ORIGIN
+const squareOf = ([x, y]) => `${Math.floor((x + ORIGIN[0]) / 1000)}-${Math.floor((y + ORIGIN[1]) / 1000)}`;
 
 // The site's data from `tilesDir` into `out`; `layers` is tiles/made/index.json. Returns how many
 // tiles, triangles and bytes there are by size and layer.
@@ -66,7 +69,7 @@ async function build(tilesDir, out, cache, layers) {
   const leaves = new Map();
   const leafOf = (e, n) => {
     const key = `${Math.floor((e + ORIGIN[0] - GRID[0]) / LEAF)},${Math.floor((n + ORIGIN[1] - GRID[1]) / LEAF)}`;
-    if (!leaves.has(key)) leaves.set(key, { buildings: [], ground: new Map(), water: new Map() });
+    if (!leaves.has(key)) leaves.set(key, { buildings: [], ground: new Map(), water: new Map(), sculptures: [] });
     return leaves.get(key);
   };
   // a layer's squares that the build takes, as [path, name]
@@ -95,9 +98,18 @@ async function build(tilesDir, out, cache, layers) {
   // stone and the water as a roof of its own colour, the furniture's and the doors' parts each
   // their colour on all their faces; a door with its building's EGID, so that it is left out with it
   const gone = new Set([...twice.worse].map((b) => b.egid).filter(Boolean));
+  // the photo-scanned sculptures (sculptures.mjs), and the survey's fountain parts they stand for give way
+  const sculptures = readSculptures(join(tilesDir, 'sculptures'), ORIGIN).filter((sc) => inArea(squareOf(sc.middle)));
+  for (const sc of sculptures) leafOf(...sc.middle).sculptures.push(sc);
+  let replaced = 0;
   for (const [path, name] of [...files('fountains'), ...files('made/furniture'), ...files('made/doors')]) {
-    for (const b of readSquare(path, name)) if (!gone.has(b.egid)) leafOf(...b.middle).buildings.push(b);
+    for (const b of readSquare(path, name)) {
+      if (gone.has(b.egid)) continue;
+      if (path.startsWith(join(tilesDir, 'fountains')) && standsFor(sculptures, b.middle)) replaced++;
+      else leafOf(...b.middle).buildings.push(b);
+    }
   }
+  if (sculptures.length) console.log(`sculptures: ${sculptures.map((sc) => sc.name).join(', ')}, for ${replaced} of the survey's fountain parts`);
   const levels = new Map();
   const structuresIn = (size, i, j) => {
     if (!levels.has(size)) {
@@ -115,7 +127,7 @@ async function build(tilesDir, out, cache, layers) {
   // the leaves the structures' triangles are in are leaves of the city too
   structuresIn(LEAF, 0, 0);
   for (const key of levels.get(LEAF).keys()) {
-    if (!leaves.has(key)) leaves.set(key, { buildings: [], ground: new Map(), water: new Map() });
+    if (!leaves.has(key)) leaves.set(key, { buildings: [], ground: new Map(), water: new Map(), sculptures: [] });
   }
   // the ground, joined to bridge decks (bridges.mjs), and its water apart (water.mjs)
   const grounds = files('made/ground').map(([path, name]) => readGround(path, name));
@@ -192,14 +204,15 @@ async function build(tilesDir, out, cache, layers) {
   // A square of `size` m whose south-west corner is (i, j) squares of that size from GRID: its
   // tile, or null if there is nothing in it.
   const tile = (size, i, j) => {
-    let children = [], buildings, ground, water;
-    if (size === LEAF) ({ buildings, ground, water } = leaves.get(`${i},${j}`) ?? { buildings: [], ground: new Map(), water: new Map() });
+    let children = [], buildings, ground, water, sculptures;
+    if (size === LEAF) ({ buildings, ground, water, sculptures } = leaves.get(`${i},${j}`) ?? { buildings: [], ground: new Map(), water: new Map(), sculptures: [] });
     else {
       for (const [di, dj] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
         const child = tile(size / 2, 2 * i + di, 2 * j + dj);
         if (child) children.push(child);
       }
       buildings = children.flatMap((c) => c.buildings);
+      sculptures = children.flatMap((c) => c.sculptures);
       ground = new Map();
       water = new Map();
       for (const c of children) {
@@ -208,11 +221,11 @@ async function build(tilesDir, out, cache, layers) {
       }
     }
     const pieces = size <= COARSEST || size === PREVIEW ? structuresIn(size, i, j) : [];
-    if (!buildings.length && !ground.size && !water.size && !pieces.length && !children.length) return null;
+    if (!buildings.length && !ground.size && !water.size && !pieces.length && !sculptures.length && !children.length) return null;
     const error = errorOf(size);
     // the content: made from what is in the square, or the stand-in from the land's heights
     const key = size <= COARSEST
-      ? ['city', size, i, j, buildings.map(digestOf), parts(ground), parts(water), pieces.map(digestOf)]
+      ? ['city', size, i, j, buildings.map(digestOf), parts(ground), parts(water), pieces.map(digestOf), sculptures.map((sc) => digestOf(sc.file))]
       : size === PREVIEW
         ? ['preview', size, i, j, buildings.map(digestOf), parts(water), pieces.map(digestOf), landKey, index.ground.kinds, coverKey(size, i, j)]
         : ['stand-in', size, i, j, landKey];
@@ -223,8 +236,12 @@ async function build(tilesDir, out, cache, layers) {
         const drawn = [...buildings.map((b) => simplified(b, error)).filter(Boolean), ...pieces];
         if (drawn.length) meshes.push(buildingsMesh(drawn));
         const wet = [...water].map(([g, list]) => waterParts(g, list, error));
-        if (ground.size || wet.length) meshes.push(groundMesh([...[...ground].map(([g, list]) => groundPart(g, list, error)), ...wet.map((w) => w.bed)]));
+        const carved = size === LEAF ? [] : sculptures.map((sc) => sculpturePart(sc, error)).filter(Boolean);
+        if (ground.size || wet.length || carved.length) {
+          meshes.push(groundMesh([...[...ground].map(([g, list]) => groundPart(g, list, error)), ...wet.map((w) => w.bed), ...carved]));
+        }
         if (wet.length) meshes.push(waterMesh(wet.map((w) => w.surface)));
+        if (size === LEAF) meshes.push(...sculptures.map(sculptureMesh));
       } else if (size === PREVIEW) {
         const preview = previewPart(region, cover, index.ground.kinds, GRID[0] - ORIGIN[0] + i * size, GRID[1] - ORIGIN[1] + j * size, size, (e, n) => !inCity(e, n));
         if (preview) {
@@ -249,6 +266,7 @@ async function build(tilesDir, out, cache, layers) {
     const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
     const grow = (lo, hi) => { for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], lo[k]); max[k] = Math.max(max[k], hi[k]); } };
     for (const b of [...buildings, ...pieces]) grow(b.min, b.max);
+    for (const sc of sculptures) grow(sc.min, sc.max);
     for (const c of children) grow(c.min, c.max);
     if (content?.box) grow(...content.box);
     if (size === LEAF) {
@@ -279,7 +297,7 @@ async function build(tilesDir, out, cache, layers) {
       count(size, content.layer, content.triangles, content.bytes);
     }
     if (children.length) node.children = children.map((c) => c.node);
-    return { node, buildings, ground, water, min, max };
+    return { node, buildings, ground, water, sculptures, min, max };
   };
   // the smallest square of the grid that holds the city is its root
   const keys = [...leaves.keys()].map((k) => k.split(',').map(Number));

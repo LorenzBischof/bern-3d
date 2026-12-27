@@ -22,8 +22,11 @@ on kerbs above the street (ground_tin.py). Each square is triangulated from the 
 round it too, so that two squares agree where they meet. The zebra crossings' stripes
 (tiles/crossings, from swisscrossings.py) and the other paint on the street, the lines of the
 parking spaces and between the lanes (tiles/markings, from bernmarkings.py: build both first), are
-edges of the triangles too, and the street's triangles inside them are painted."""
-import argparse, hashlib, os, struct, sys
+edges of the triangles too, and the street's triangles inside them are painted. Where a photo scan
+(tiles/sculptures, from sculptures.py) has a ground of its own, its heights win, and its feet (a
+wall's foot, a basin's) are edges, so that the ground steps there instead of the slope its 1 m cells
+make reaching out through them."""
+import argparse, hashlib, os, struct, sys, warnings
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import numpy as np
@@ -37,8 +40,10 @@ from swissdata import MADE, TILES, Grid, alti_items, fetch, squares_asked, union
 from street_paint import PAINTS, PAVED, read_crossings, read_markings
 from ground_streets import smooth_streets
 from ground_tin import Tin
+from sculpture_file import read_ground as scanned_ground
 
 MARGIN = 40    # m of data round a square
+OWN_REACH = 0.25   # m from a cell of a scan's own ground (sculpture_file.py) that its height holds
 RAISED = 3     # m: swissALTI3D this far over the scan's ground, flat (FLAT) and on RAISED_AREA m² at
 RAISED_AREA = 40   # least, is ground raised since the scan (a building pit filled)
 FLAT = 0.2     # m/m
@@ -131,6 +136,22 @@ def land_cover(box):
     return areas
 
 
+def own_ground(cells):
+    """The heights of the scans' own ground (east, north, height cells) at points: the median of the cells within
+    OWN_REACH, NaN where there is none; None without cells."""
+    if not len(cells):
+        return None
+    tree = cKDTree(cells[:, :2])
+
+    def own(points):
+        d, k = tree.query(points, 4, distance_upper_bound=OWN_REACH)
+        h = np.where(np.isfinite(d), cells[np.minimum(k, len(cells) - 1), 2], np.nan)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', RuntimeWarning)   # a point with no cell near: NaN
+            return np.nanmedian(h, axis=1)
+    return own
+
+
 def build_square(square, items):
     """The ground of a square (E, N in km): (corners as (east, north, height) in mm from its
     south-west corner and above the sea, triangles, the cover of each, the sources used)."""
@@ -168,7 +189,9 @@ def build_square(square, items):
     for paint, kind in MARKING.items():
         covers[kind] = shapely.difference(shapely.intersection(shapely.union_all([p for m in marks for p in m[paint]]),
                                                                shapely.box(*reach)), covers['Fussgaengerstreifen'])
-    tin = Tin(ground, areas, box, planes, reach, outlines=[covers[k] for k in sorted(covers)])
+    cells, feet = scanned_ground(reach)
+    tin = Tin(ground, areas, box, planes, reach, outlines=[covers[k] for k in sorted(covers)] + ([feet] if not feet.is_empty else []),
+              own=own_ground(cells))
     corners, triangles = tin.mesh()
     # the cover of each triangle: by its middle (the breaklines keep each in one); kerbs are the
     # triangles mesh() adds after the ground's own
