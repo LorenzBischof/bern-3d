@@ -698,6 +698,35 @@
 
   }
  },
+ "sculptures": {
+  "sources": {
+   "Photo scans": {
+    "url": "https://sketchfab.com/",
+    "licence": "each its own, in its square of the index (author, source and licence); the models here are adapted: placed, cut to what stands above the ground, simplified, their colours baked into a smaller texture and onto the corners, under the same licence"
+   },
+   "Objaverse 1.0 (mirror of the scans)": {
+    "url": "https://huggingface.co/datasets/allenai/objaverse",
+    "licence": "the licence of each model"
+   },
+   "OpenStreetMap (where they stand)": {
+    "url": "https://www.openstreetmap.org/copyright",
+    "licence": "ODbL"
+   },
+   "Cadastral survey, single objects (amtliche Vermessung)": {
+    "url": "https://geodienste.ch/services/av",
+    "licence": "Kanton Bern: free use with the source named, https://geofiles.be.ch/internet/geo/geodaten/agi-dv-nutzungsbedingungen-de.pdf"
+   },
+   "swissSURFACE3D": {
+    "url": "https://www.swisstopo.admin.ch/en/height-model-swisssurface3d",
+    "licence": "swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices"
+   }
+  },
+  "squares": {
+   "kindlifresserbrunnen": {"name": "Kindlifresserbrunnen", "osm": "relation/2989491", "wikidata": "Q665800", "source": "https://sketchfab.com/3d-models/kindlifresserbrunnen-fountain-in-bern-de192c349a5742658d67da88eb7ea71f", "author": "Somniacs - Birdly (https://sketchfab.com/birdly)", "licence": "CC BY-NC-SA 4.0 (https://creativecommons.org/licenses/by-nc-sa/4.0/)", "height": 5.37, "turn": 357.3, "overlap": 0.965, "on model": 0.65, "triangles": 9861, "bytes": 543508, "sha256": "466028a8699895b997b23e97a1ff6cb5d611fb51cbed5f4f7eec3eb9bce5d11e"},
+   "mosesbrunnen": {"name": "Mosesbrunnen", "osm": "relation/8144012", "wikidata": "Q686102", "source": "https://sketchfab.com/3d-models/mosesbrunnen-fountain-in-bern-ff370fb9b3cc4ac89fe75425d0638afa", "author": "Somniacs - Birdly (https://sketchfab.com/birdly)", "licence": "CC BY-NC-SA 4.0 (https://creativecommons.org/licenses/by-nc-sa/4.0/)", "height": 5.49, "turn": 93.2, "overlap": 0.785, "on model": 0.69, "triangles": 9910, "bytes": 525468, "sha256": "995acde642ea5d7ef684548b45020a1ea3e865f17da77b98614665ecf9227cb0"},
+   "zaehringer-denkmal": {"name": "Zähringer-Denkmal", "osm": "relation/9677316", "wikidata": "Q247327", "source": "https://zenodo.org/records/10328430", "author": "w.bonato (https://sketchfab.com/w.bonato)", "licence": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)", "height": 5.68, "turn": 314.1, "on model": 0.23, "triangles": 8892, "bytes": 433136, "sha256": "8caef62681d80d31fde31ab547eb65673b786cc4414c04bce06e0197382b42c1"}
+  }
+ },
  "shelters": {
   "sources": {
    "3D-Stadtmodell der Stadt Bern, Unterstände": {
