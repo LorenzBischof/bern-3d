@@ -461,14 +461,30 @@ export function createTransit({ url, city, camera, extend }) {
     }
     return out;
   };
-  // where a steam locomotive's chimney is and was, for steam.js (one train at a time: there is one)
-  const steamMiddle = new THREE.Vector3();
+  // where a steam locomotive's chimney and cylinders are and were, for steam.js (one train at a time: there is one)
+  const steamMiddle = new THREE.Vector3(), steamAhead = new THREE.Vector3();
   const steamOf = ({ path, hops, tau, v, cx, cy, cz }) => ({
     now: tau, middle: steamMiddle.set(cx, cy, cz),
     speed: (s) => (distanceAt(hops, s + 0.1) - distanceAt(hops, s - 0.1)) / 0.2,
+    turned: (s) => distanceAt(hops, s) / (2 * Math.PI * GEAR.wheel),
+    leftSince(s) { const { stand, since } = phase(hops, s); return stand ? Infinity : since; },
+    // in a tunnel the steam stays under its roof, unseen
     chimney(s, out) {
-      const seen = pointAt(path, distanceAt(hops, s) + v.ahead - v.steam.back, out);
+      const d = distanceAt(hops, s) + v.ahead - v.steam.back;
+      const seen = pointAt(path, d, out) === 1;
       out.z += v.steam.up;
+      return seen;
+    },
+    // a cylinder's front end, on the left (side 1) or the right (-1), and the way out of it to that side
+    cylinder(s, side, out, away) {
+      const { back, up, side: beside } = v.steam.cocks, d = distanceAt(hops, s) + v.ahead - back;
+      const seen = pointAt(path, d, out) === 1;
+      pointAt(path, d + 0.5, steamAhead);
+      steamAhead.sub(out).setZ(0).normalize();
+      away.set(-steamAhead.y * side, steamAhead.x * side, 0);
+      out.addScaledVector(away, beside);
+      out.z += up;
+      away.addScaledVector(steamAhead, 0.35);
       return seen;
     },
   });

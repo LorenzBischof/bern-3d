@@ -109,10 +109,10 @@ test('at its first and last stop a vehicle stands on the way that leads there an
   const at = (d) => { const out = { set(...xyz) { this.xyz = xyz.map((x) => Math.round(x * 100) / 100); } }; return [pointAt(path, d, out), out.xyz]; };
   const first = distanceAt(hops, 0), last = distanceAt(hops, 1000);
   assert.equal(last - first, 100);
-  assert.deepEqual(at(first), [true, [100, 0, 0]]);
-  assert.deepEqual(at(first - 20), [true, [90, -10, 0]]);
-  assert.deepEqual(at(last), [true, [200, 0, 0]]);
-  assert.deepEqual(at(last + Math.hypot(100, 10)), [true, [300, 10, 0]]);
+  assert.deepEqual(at(first), [1, [100, 0, 0]]);
+  assert.deepEqual(at(first - 20), [1, [90, -10, 0]]);
+  assert.deepEqual(at(last), [1, [200, 0, 0]]);
+  assert.deepEqual(at(last + Math.hypot(100, 10)), [1, [300, 10, 0]]);
 });
 
 test('route lookup skips repeated points and keeps the correct side of a visibility boundary', () => {
@@ -123,8 +123,8 @@ test('route lookup skips repeated points and keeps the correct side of a visibil
   }, 0, 'bus');
   const out = { set(...xyz) { this.xyz = xyz; } };
   for (const [d, visible, xyz] of [
-    [31, true, [31, 0, 0]], [32, false, [32, 0, 0]], [35, false, [32, 3, 0]],
-    [64, false, [32, 32, 0]], [66, false, [32, 34, 0]], [-1, true, [-1, 0, 0]],
+    [31, 1, [31, 0, 0]], [32, 0, [32, 0, 0]], [35, 0, [32, 3, 0]],
+    [64, 0, [32, 32, 0]], [66, 0, [32, 34, 0]], [-1, 1, [-1, 0, 0]],
   ]) {
     assert.equal(pointAt(path, d, out), visible);
     assert.deepEqual(out.xyz, xyz);
