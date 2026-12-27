@@ -14,6 +14,15 @@ trains follow the current timetable, and the sun and the weather are those in Be
 
 Click a picture to open its view. You can also [link to a place, a time of day or a kind of weather](docs/links.md) yourself.
 
+Whatever you touch stays under your finger or cursor:
+
+| | Touch | Mouse | Touchpad |
+|---|---|---|---|
+| Move | drag with one finger | drag | click and drag |
+| Zoom | pinch or double tap | wheel or double click | scroll or pinch |
+| Turn | twist two fingers | drag with the right button | drag with Ctrl or Shift |
+| Tilt | move two fingers up or down | the same, up or down | the same, up or down |
+
 ## Development
 
 To run it on your own computer, clone the repository and follow [docs/development.md](docs/development.md).
