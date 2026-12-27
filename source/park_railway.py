@@ -11,6 +11,9 @@ OPERATOR = 'Gurtenpark'
 TRAINS = 'grey', 'blue', 'molly'   # their locomotives, as in viewer/vehicles.js (photos)
 RIDE, STAND = 300, 90    # s; the ride goes twice round the pool, where trains on their first and second lap keep apart so
 STOP = 'park-railway'
+# m from the station's end, where a path crosses the tracks, back to the middle of a standing train: the longest one's
+# half and room before the path, which puts it beside the station's building
+BACK = 9.0
 HOURS = {'week': (13.5, 16), 'weekend': (10.5, 16)}
 # From the station once round by the bridge and through the tunnel, then back into it: OpenStreetMap's ways,
 # each from one of its nodes to another
@@ -108,7 +111,12 @@ def ride(nodes, ways):
             return None
         i, j = ids.index(a), ids.index(b)
         out += [(*nodes[n], wid) for n in (ids[i:j + 1] if i < j else ids[j:i + 1][::-1])[:-1]]
-    return out + [(*nodes[WAYS[-1][2]], WAYS[-1][0])]
+    # the ways start and end at the station's end; the ride where the trains stand before it
+    back, k = 0, 0
+    while back < BACK:
+        k -= 1
+        back += math.dist(out[k][:2], out[k + 1][:2])
+    return out[k:] + out[:k] + out[k:][:1]
 
 
 def add(feed, way):
