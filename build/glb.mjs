@@ -8,6 +8,8 @@ export function buildingsMesh(buildings) {
   const vertices = buildings.reduce((s, b) => s + b.position.length / 3, 0);
   const triangles = buildings.reduce((s, b) => s + b.index.length / 3, 0);
   const position = new Float32Array(3 * vertices), colour = new Uint8Array(4 * vertices), index = new Uint32Array(3 * triangles);
+  // the windows' grid on the walls (facades.mjs), zeros where there is none
+  const window = new Float32Array(2 * vertices), facade = new Uint8Array(4 * vertices), facade2 = new Uint8Array(4 * vertices);
   const egid = [], first = [];
   let v = 0, t = 0;
   for (const b of buildings) {
@@ -15,11 +17,18 @@ export function buildingsMesh(buildings) {
     first.push(t / 3);
     position.set(b.position, 3 * v);
     colour.set(b.colour, 4 * v);
+    if (b.window) {
+      window.set(b.window, 2 * v);
+      facade.set(b.facade, 4 * v);
+      facade2.set(b.facade2, 4 * v);
+    }
     for (let i = 0; i < b.index.length; i++) index[t + i] = b.index[i] + v;
     v += b.position.length / 3;
     t += b.index.length;
   }
-  return { name: 'buildings', position, colour, index, extras: { layer: 'buildings', egid, first } };
+  // only where some building has windows (not in the preview's squares)
+  const windows = buildings.some((b) => b.window) ? { window, facade, facade2 } : {};
+  return { name: 'buildings', position, colour, ...windows, index, extras: { layer: 'buildings', egid, first } };
 }
 
 // The ground of a tile as one mesh, its parts (one a square of 1 km) one after the other.
@@ -55,7 +64,7 @@ function reorder(m) {
   const index = Uint32Array.from(m.index);
   const [remap, vertices] = MeshoptEncoder.reorderMesh(index, m.name !== 'buildings', false);
   const out = { ...m, index };
-  for (const [key, size] of [['position', 3], ['normal', 3], ['colour', 4], ['uv', 2], ['water', 3]]) {
+  for (const [key, size] of [['position', 3], ['normal', 3], ['colour', 4], ['uv', 2], ['water', 3], ['window', 2], ['facade', 4], ['facade2', 4]]) {
     if (!m[key]) continue;
     const from = m[key], to = new from.constructor(size * vertices);
     for (let v = 0; v < remap.length; v++) {
@@ -123,6 +132,11 @@ export function glb(meshes) {
     }
     attributes.COLOR_0 = add(m.colour, 34962, { componentType: 5121, normalized: true, count: vertices, type: 'VEC4' }, 4);
     if (m.water) attributes._WATER = add(m.water, 34962, { componentType: 5126, count: vertices, type: 'VEC3' }, 12);
+    if (m.window) {
+      attributes._WINDOW = add(m.window, 34962, { componentType: 5126, count: vertices, type: 'VEC2' }, 8);
+      attributes._FACADE = add(m.facade, 34962, { componentType: 5121, count: vertices, type: 'VEC4' }, 4);
+      attributes._FACADE2 = add(m.facade2, 34962, { componentType: 5121, count: vertices, type: 'VEC4' }, 4);
+    }
     const index = vertices < 65536 ? Uint16Array.from(m.index) : m.index;
     const indices = add(index, 34963, { componentType: vertices < 65536 ? 5123 : 5125, count: index.length, type: 'SCALAR' }, index.BYTES_PER_ELEMENT);
     const primitive = { attributes, indices };
