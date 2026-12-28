@@ -378,10 +378,10 @@ def layout(tags):
         # Forward lanes (k < nf): left of travel is +k (divider i is left of lane i-1, right of lane i).
         # Backward lanes (k >= nf): left of travel is -k (divider i is right of lane i-1, left of lane i).
         r_chg, l_chg = chg_vals[i - 1], chg_vals[i]
-        r_forbid = r_chg in (('no', 'not_left') if (i - 1) < nf else ('no', 'not_right'))
-        l_forbid = l_chg in (('no', 'not_right') if i < nf else ('no', 'not_left'))
-        r_allow = r_chg in (('yes', 'only_left') if (i - 1) < nf else ('yes', 'only_right'))
-        l_allow = l_chg in (('yes', 'only_right') if i < nf else ('yes', 'only_left'))
+        r_forbid = r_chg in (('no', 'not_left', 'only_right') if (i - 1) < nf else ('no', 'not_right', 'only_left'))
+        l_forbid = l_chg in (('no', 'not_right', 'only_left') if i < nf else ('no', 'not_left', 'only_right'))
+        r_allow = r_chg in (('yes', 'only_left', 'not_right') if (i - 1) < nf else ('yes', 'only_right', 'not_left'))
+        l_allow = l_chg in (('yes', 'only_right', 'not_left') if i < nf else ('yes', 'only_left', 'not_right'))
         if r_forbid or l_forbid:
             solid = True
         elif (r_bus != l_bus) and not (r_allow and l_allow):
@@ -566,12 +566,12 @@ def _walk_to_junction(nds, idx, step, nodes, node_ways, rb_nodes, limit=45.0):
         if a is None or b is None:
             return None
         d += math.hypot(b[0] - a[0], b[1] - a[1])
+        if d > limit:
+            break
         k += step
         nid = nds[k]
         if len(node_ways.get(nid, ())) >= 2 or nid in rb_nodes:
             return d, nid
-        if d > limit:
-            break
     return None
 
 
@@ -933,7 +933,9 @@ def approach_markings(approaches, clear, box, photo, crossings=()):
         if any(area.distance(other) < 1.0 for other in avoid):
             continue
         avoid.append(area)
-        if not box.contains(area.centroid):
+        e0, n0, e1, n1 = box.bounds
+        cx, cy = area.centroid.x, area.centroid.y
+        if not (e0 <= cx < e1 and n0 <= cy < n1):
             continue
         out.extend(marks)
         if marks[0][0] == 'stop' and len(marks) == 2:

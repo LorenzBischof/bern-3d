@@ -52,6 +52,19 @@ class LaneLayout(unittest.TestCase):
         # Explicit change:lanes=no|no -> solid white divider
         lay = bm.layout({'lanes': '2', 'oneway': 'yes', 'change:lanes': 'no|no'})
         self.assertEqual(lay['dividers'], (('white', True),))
+        # only_left|only_right forbids crossing the shared divider in both directions
+        lay = bm.layout({'lanes': '2', 'oneway': 'yes', 'change:lanes': 'only_left|only_right'})
+        self.assertEqual(lay['dividers'], (('white', True),))
+        # Backward oneway (-1) reverses left/right relative to way direction
+        lay = bm.layout({'lanes': '2', 'oneway': '-1', 'change:lanes': 'only_left|only_right'})
+        self.assertEqual(lay['dividers'], (('white', True),))
+        # not_left|not_right permits crossing the shared divider from both lanes -> dashed yellow bus divider
+        lay = bm.layout({'lanes': '2', 'oneway': 'yes', 'bus:lanes': 'yes|designated',
+                         'change:lanes': 'not_left|not_right'})
+        self.assertEqual(lay['dividers'], (('yellow', False),))
+        lay = bm.layout({'lanes': '2', 'oneway': '-1', 'bus:lanes': 'yes|designated',
+                         'change:lanes': 'not_left|not_right'})
+        self.assertEqual(lay['dividers'], (('yellow', False),))
         # Plain 2-lane road -> dashed white divider
         lay = bm.layout({'lanes': '2'})
         self.assertEqual(lay['dividers'], (('white', False),))
@@ -182,6 +195,46 @@ class ApproachMarkings(unittest.TestCase):
             image.return_value.is_bare.return_value = True
             rows = sc.build_square((0, 0), candidates)
         self.assertEqual([r['osm'] for r in rows], ['b', 'c'])
+
+    def test_walk_to_junction_respects_distance_limit_without_midpoints(self):
+        # Junction 100 m away must be rejected even when there is no intermediate node
+        nodes = {1: (0.0, 0.0), 2: (100.0, 0.0), 3: (100.0, 50.0)}
+        tagged = {1: {'highway': 'traffic_signals'}}
+        ways = [(10, {'highway': 'secondary', 'oneway': 'yes'}, [1, 2]),
+                (20, {'highway': 'secondary'}, [2, 3])]
+        self.assertEqual(bm.extract_approaches(nodes, tagged, ways), [])
+
+    def test_square_edge_centroid_has_exactly_one_owner(self):
+        self.image.rgb[(abs(self.x - 50) < .25) & (abs(self.y) < 1.5)] = 235
+        ap = dict(self.ap, kind='signal_stop')
+        _, avoid = self.markings(ap)
+        cx = avoid[0].centroid.x
+        # Shared square boundary sits exactly on the fitted centroid x = cx
+        self.box = shapely.box(0, -10, cx, 10)
+        left_marks, _ = self.markings(ap)
+        self.box = shapely.box(cx, -10, 100, 10)
+        right_marks, _ = self.markings(ap)
+        self.assertEqual(len(left_marks), 0)
+        self.assertEqual(len(right_marks), 1)
+
+    def test_bare_fallback_preserves_one_when_both_bare_and_ignores_one_stripe_photo(self):
+        stripes = lambda dx, n=3: [shapely.box(x + dx, -2, x + .5 + dx, 2) for x in range(1, 1 + n)]
+        # Two overlapping bare fallbacks: keep the first representative
+        with (patch.object(sc, 'street_room', return_value=self.room),
+              patch.object(sc, 'Photo') as image,
+              patch.object(sc, 'place', side_effect=[(stripes(0), False), (stripes(.1), False)])):
+            image.return_value.is_bare.return_value = True
+            rows = sc.build_square((0, 0), [('a', [(1, 0), (4, 0)], [], None),
+                                            ('b', [(1, 0), (4, 0)], [], None)])
+        self.assertEqual([r['osm'] for r in rows], ['a'])
+        # A rejected 1-stripe photo candidate must not suppress a valid bare fallback
+        with (patch.object(sc, 'street_room', return_value=self.room),
+              patch.object(sc, 'Photo') as image,
+              patch.object(sc, 'place', side_effect=[(stripes(0, 3), False), (stripes(0, 1), True)])):
+            image.return_value.is_bare.return_value = True
+            rows = sc.build_square((0, 0), [('a', [(1, 0), (4, 0)], [], None),
+                                            ('b', [(1, 0), (4, 0)], [], None)])
+        self.assertEqual([r['osm'] for r in rows], ['a'])
 
     def test_roundabout_deduplicates_against_give_way(self):
         # Roundabout node at (50, 0), entry arm from (0, 0) to (50, 0) with explicit give_way at (44, 0)

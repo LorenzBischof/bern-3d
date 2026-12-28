@@ -537,11 +537,13 @@ def build_square(square, found):
         # postdate the imagery.
         bare = not photo and sum(image.is_bare(g) for g in stripes) >= .9 * len(stripes)
         rows.append((name, stripes, photo, bare))
-    footprints = [shapely.union_all(stripes) for _, stripes, _, _ in rows]
-    tree = shapely.STRtree(footprints)
-    for i, (name, stripes, photo, bare) in enumerate(rows):
-        if bare and len(tree.query(footprints[i], predicate='intersects')) > 1:
-            continue
+    rows.sort(key=lambda r: r[3])   # non-bare rows first so bare fallbacks never suppress them
+    non_bare_footprints = []
+    for name, stripes, photo, bare in rows:
+        if bare and non_bare_footprints:
+            fp = shapely.union_all(stripes)
+            if any(fp.intersects(other) for other in non_bare_footprints):
+                continue
         # rule 2: a stripe over one already placed is a second way on the same crossing
         # A refuge island can split a single way into sections that both
         # extend the last few slots onto the same piece of carriageway.
@@ -552,6 +554,8 @@ def build_square(square, found):
         if len(keep) < 2:
             continue   # what is left beside another crossing's stripes: no crossing of its own
         placed += keep
+        if not bare:
+            non_bare_footprints.append(shapely.union_all(keep))
         ring = lambda r: [[round(x, 3), round(y, 3)] for x, y in r.coords[:-1]]
         out.append({'osm': name, 'photo': photo, 'stripes': [[ring(p.exterior)] + [ring(h) for h in p.interiors]
                                                              for s in keep for p in shapely.get_parts(s)]})
