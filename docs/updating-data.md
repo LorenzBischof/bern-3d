@@ -77,7 +77,7 @@ The tracks (`swissrails.py`) and the trains (`transit.py`) both take a train tra
 on the rails.
 The scripts that read OpenStreetMap take it from `osm.py`: Geofabrik's extract of Switzerland (some 500 MB), cut to
 Bern and kept in `~/.cache/bern-3d/osm`; delete it there for a newer one. `transit_network.py` keeps what the
-rails and the timetable need of it, and the survey's kerbs, in `tiles/made/transit-network.npz`.
+rails and the timetable need of it, and the survey's kerbs and tram tracks, in `tiles/made/transit-network.npz`.
 `transit.py` then needs nothing but the newest GTFS timetable, which it downloads from
 opentransportdata.swiss (about 130 MB).
 `streetfurniture.py` reads the same extract and downloads ewb's street lamps (`bernlamps.py`, 3 MB).
@@ -103,7 +103,7 @@ makes again only the tiles of the squares that changed.
 
 ## The survey
 
-The streets, sidewalks, gardens, steps, fountains and the arcades' pillars are the canton's cadastral survey, in `source/survey/`. It is in
+The streets, sidewalks, gardens, steps, fountains, tracks and the arcades' pillars are the canton's cadastral survey, in `source/survey/`. It is in
 the repository because the canton's server doesn't answer GitHub's runners. For a newer one, now and then:
 
 ```sh
