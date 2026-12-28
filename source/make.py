@@ -27,7 +27,7 @@ LAYERS = {
     'buildings': (('swissbuildings.py', '--bfs', '351'), (), ('source/roofs.txt',), ('buildings',)),
     'ground': (('swissground.py', '--bfs', '351'), (), ('source/survey', 'tiles/crossings', 'tiles/markings', 'tiles/sculptures'), ('ground',)),
     'transit-network': (('transit_network.py',), (), ('source/survey',), ('transit-network.npz',)),
-    'structures': (('bernstructures.py',), ('ground', 'transit-network'), (), ('structures',)),
+    'structures': (('bernstructures.py',), ('ground', 'transit-network'), ('source/survey',), ('structures',)),
     'rails': (('swissrails.py',), ('ground', 'structures', 'transit-network'), (), ('rails.bin',)),
     'furniture': (('streetfurniture.py',), ('ground', 'structures'), ('source/survey', 'tiles/sculptures'), ('furniture', 'lamps.bin')),
     'signals': (('signals.py',), ('ground', 'structures'), ('tiles/signals.json',), ('signals.bin',)),

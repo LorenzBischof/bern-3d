@@ -15,7 +15,9 @@ The city's model leaves some bridges out, or parts of them: the motorway's, foot
 Tiefenau bridge's span over the land at its south end. swissSURFACE3D's laser scan classes the
 points on a bridge as such (scan.py's scan_ground, for the squares of tiles/made/ground), and
 where it has them but the city's model has no structure, a deck is made from them (scan_decks):
-its top the scan's, its sides and underside DECK_DEPTH (a small one's SMALL_DEPTH) under it, as the scan can't see them."""
+its top the scan's, its sides and underside DECK_DEPTH (a small one's SMALL_DEPTH) under it, as the scan can't see them.
+Its outline in the scan is as ragged as 1 m cells are, and behind the railings and trees beside it often short, so where the
+cadastral survey has the bridge, or the street on it, the outline is the survey's (surveyed)."""
 import gzip, hashlib, json, math, struct, sys, urllib.request
 from collections import defaultdict
 
@@ -28,13 +30,15 @@ from scipy.spatial import cKDTree
 from pack import pack
 from city_ground import Ground
 from scan import BRIDGE, STEP, scan_ground
+from survey import SOURCE as SURVEY, objects as survey_objects
 import funicular_stop
 import transit_network
+import under_bridges
 from swissdata import MADE, AGENT, fetch, read_index, write_index
 
 LAYER = 'https://gisapp.bern.ch/server/rest/services/Hosted/StadtBern_Kunstbauten/SceneServer/layers/0'
 DECK_AREA = 20    # m²: the least of a deck made from the scan
-DECK_WIDTH = 2    # m: nor narrower (the scan's bridge points on a railing beside the city's deck)
+DECK_WIDTH = 2    # m: nor narrower, unless the survey has it (the scan's bridge points on a railing beside the city's deck)
 DECK_DEPTH = 1.0  # m from a deck's top to its underside (a guess: the scan sees only the top)
 SMALL_DEPTH = 0.3   # m, a small one's (a footbridge, a path over a track), of up to SMALL_AREA m² (a guess)
 SMALL_AREA = 100
@@ -45,6 +49,10 @@ DECK_SMOOTH = 1.5 # m: its top at a point is the mean of the scan's cells this n
 DECK_STEP = 0.5   # m: neighbouring cells further apart in height are on different decks (one over
                   # or beside the other, or a deck and its railing)
 DECK_HIDDEN = 8   # m: a deck goes on under a higher one across a gap up to twice this
+DECK_BEHIND = 1.0 # m: a deck's two parts on either side of a higher one are this near in height at most
+OUTLINE = 1.5     # m from the scan's outline of a deck to the survey's, for what the survey doesn't have as a bridge
+SURVEYED = 0.6    # the share of a surveyed area that the scan must have as the deck, to be taken whole
+PAVED = {'Strasse_Weg', 'Trottoir', 'Verkehrsinsel', 'Bahn', 'uebrige_befestigte'}
 DECK_CLEAR = 2    # m: what is this far over a deck is higher, and hides it from the scan
 SOURCES = {
     '3D-Stadtmodell der Stadt Bern, Kunstbauten': {
@@ -53,6 +61,7 @@ SOURCES = {
     'swissSURFACE3D': {
         'url': 'https://www.swisstopo.admin.ch/en/height-model-swisssurface3d',
         'licence': 'swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices'},
+    "Cadastral survey (the outlines of the scan's decks)": SURVEY,
 }
 
 
@@ -150,10 +159,9 @@ def scan_decks(city, sheets):
     a, b = cKDTree(cells).query_pairs(STEP * 1.01, output_type='ndarray').T
     a, b = (x[np.abs(heights[a] - heights[b]) < DECK_STEP] for x in (a, b))
     _, label = connected_components(coo_matrix((np.ones(len(a)), (a, b)), (len(cells),) * 2), directed=False)
+    groups = [g for g in np.split(np.argsort(label), np.cumsum(np.bincount(label))[:-1]) if len(g) * STEP ** 2 >= DECK_AREA]
     decks = []
-    for group in np.split(np.argsort(label), np.cumsum(np.bincount(label))[:-1]):
-        if len(group) * STEP ** 2 < DECK_AREA:
-            continue
+    for group in joined(groups, cells, heights, low, city):
         # around it, by the height of the nearest of its cells: what is over it (higher decks'
         # cells, the city's bridges), and what the city has at its height
         own, top, tree = cells[group], heights[group], cKDTree(cells[group])
@@ -169,6 +177,74 @@ def scan_decks(city, sheets):
     return [(faces, [items[s] for s in sheets_of(faces) if s in items]) for faces in decks]
 
 
+def joined(groups, cells, heights, low, city):
+    """The decks' cells (`groups` of indices), those of one deck that a higher one hides the middle of as one: their
+    nearest cells within twice DECK_HIDDEN and DECK_BEHIND in height, and all between them under what is DECK_CLEAR higher."""
+    if len(groups) < 2:
+        return groups
+    every, trees = cKDTree(cells), [cKDTree(cells[g]) for g in groups]
+    boxes = shapely.box(*np.array([[*cells[g].min(0), *cells[g].max(0)] for g in groups]).T)
+
+    def hidden(p, z):
+        over = every.query_ball_point(p, STEP)
+        t = city.query(shapely.Point(p), 'intersects')
+        return (heights[over] > z + DECK_CLEAR).any() or (low[t] > z + DECK_CLEAR).any()
+
+    pairs = []
+    for i, k in zip(*shapely.STRtree(boxes).query(boxes, 'dwithin', 2 * DECK_HIDDEN)):
+        if i >= k:
+            continue
+        d, at = trees[k].query(cells[groups[i]])
+        near = d.argmin()
+        a, b = groups[i][near], groups[k][at[near]]
+        if d[near] > 2 * DECK_HIDDEN or abs(heights[a] - heights[b]) > DECK_BEHIND:
+            continue
+        steps = np.linspace(0, 1, max(3, math.ceil(d[near] / STEP) + 1))[1:-1, None]
+        z = max(heights[a], heights[b])
+        if all(hidden(p, z) for p in cells[a] * (1 - steps) + cells[b] * steps):
+            pairs.append((i, k))
+    if not pairs:
+        return groups
+    a, b = np.array(pairs).T
+    count, one = connected_components(coo_matrix((np.ones(len(a)), (a, b)), (len(groups),) * 2), directed=False)
+    return [np.concatenate([g for g, o in zip(groups, one) if o == k]) for k in range(count)]
+
+
+def seamless(area):
+    """The area without the gaps of up to 10 cm between its parts."""
+    return shapely.buffer(shapely.buffer(area, 0.05, join_style='mitre'), -0.05, join_style='mitre')
+
+
+def surveyed(area):
+    """A deck's area with the survey's outlines: its bridges that the scan has SURVEYED of, whole; and beside them, where
+    the survey has the street on the deck as its cover, each paved area to its edge where the deck ends within OUTLINE of it.
+    What the survey has neither for, as the scan has it. Returns it all, and the bridges."""
+    box = shapely.bounds(area) + (-OUTLINE, -OUTLINE, OUTLINE, OUTLINE)
+    share = lambda part: shapely.intersection(part, area).area / part.area if part.area else 0
+    found = [p for p in under_bridges.outlines(box, under_bridges.BRIDGE) if share(p) >= SURVEYED]
+    bridges = shapely.union_all(found)
+    rest = shapely.difference(area, shapely.buffer(bridges, OUTLINE))
+    if rest.is_empty:
+        return bridges, found
+    reach, covers = shapely.difference(shapely.buffer(rest, OUTLINE), bridges), []
+    for kind, rings in survey_objects(box, 'LCSF'):
+        if kind in PAVED and len(rings[0]) >= 4:
+            cover = under_bridges.area(rings)
+            # on from the scan's outline only to the cover's own edge, where that is near
+            on = shapely.union(shapely.intersection(cover, rest),
+                               shapely.intersection(shapely.intersection(cover, reach), shapely.buffer(shapely.boundary(cover), OUTLINE)))
+            covers += [p for p in shapely.get_parts(on) if share(p) >= SURVEYED]
+    paved = shapely.union_all(covers)
+    # what is left where the scan has more: not the ragged strip along an edge
+    left = shapely.difference(rest, paved)
+    more = shapely.union(shapely.buffer(shapely.buffer(left, -OUTLINE), OUTLINE), shapely.difference(left, shapely.buffer(paved, OUTLINE)))
+    whole = shapely.union_all([bridges, paved, more])
+    # and what the scan has between these, such as a narrow verge
+    between = shapely.buffer(shapely.buffer(whole, OUTLINE, join_style='mitre'), -OUTLINE, join_style='mitre')
+    whole = shapely.union(whole, shapely.intersection(between, area))
+    return seamless(whole), found
+
+
 def sheets_of(faces):
     """The sheets of 1 km (E, N in km) that faces' box touches."""
     corners = np.array([p[:2] for f in faces for p in f])
@@ -180,13 +256,17 @@ def sheets_of(faces):
 def deck(cells, tree, heights, hidden, footprint):
     """The triangles of the decks from a deck's cells (centres, and a cKDTree of them) and their
     heights: the cells as one area, on under what is over it (`hidden`) where that hides it from the
-    scan, its outline straightened (not the cells' steps), without what is too narrow or small, and
+    scan, its outline the survey's (surveyed) or straightened (not the cells' steps), without what is too narrow or small, and
     without what the city has (`footprint`)."""
     area = shapely.union_all(shapely.box(*(cells - STEP / 2).T, *(cells + STEP / 2).T))
     closed = shapely.buffer(shapely.buffer(area, DECK_HIDDEN, join_style='mitre'), -DECK_HIDDEN, join_style='mitre')
     area = shapely.union(area, shapely.intersection(closed, hidden))
-    area = shapely.difference(shapely.simplify(area, STEP), footprint)
-    area = shapely.difference(shapely.buffer(shapely.buffer(area, -DECK_WIDTH / 2), DECK_WIDTH / 2), footprint)
+    area, bridges = surveyed(shapely.simplify(area, STEP))
+    area = shapely.difference(shapely.simplify(area, 0.05), footprint)
+    wide = shapely.buffer(shapely.buffer(area, -DECK_WIDTH / 2, join_style='mitre'), DECK_WIDTH / 2, join_style='mitre')
+    # a bridge of the survey's may be narrower, unless it is the strip that is left beside the city's deck
+    own = [p for p in bridges if shapely.intersection(p, footprint).area < (1 - SURVEYED) * p.area]
+    area = seamless(shapely.difference(shapely.union_all([wide, *own]), footprint))
     decks = []
     for poly in shapely.get_parts(area):
         if poly.area < DECK_AREA:
