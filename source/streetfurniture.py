@@ -9,8 +9,7 @@ glow at night.
 Benches, bins, post boxes, fire hydrants,
 recycling points, bike stands and picnic tables (nodes), as plain shapes of usual sizes turned to the nearest
 road, and moved out of a photo scan's foot (tiles/sculptures, a statue's stair wall, say) to CLEAR in front of it,
-as the scan measured the wall and the map's point is rough; traffic signals, moved from the road, where OpenStreetMap has them, to the nearest edge of a
-sidewalk or island (the cadastral survey's) within SIGNAL_REACH, one at each corner; and the street
+as the scan measured the wall and the map's point is rough; and the street
 lamps, on a bridge's deck where there is one, facing the street or path they stand at. ewb doesn't say how high they
 are: LAMP_HEIGHT, or HUNG_HEIGHT on a wire. The sizes are a likeness, not measured,
 and the same everywhere in the city. Toboggan runs and towers come from attractions.py. Fences, walls and hedges are not drawn (yet).
@@ -44,8 +43,6 @@ LAMP_HEIGHT = 6.0    # m: what ewb names for its lamps in side streets
 HUNG_HEIGHT = 7.0    # m, a guess: over the trams' wires
 DECK = 60.0          # m from the ground up to a bridge's deck, at most
 LAMP_STREET = 15     # m from a lamp to the middle of the street it lights, at most; else of a path
-SIGNAL_REACH = 15    # m from where OpenStreetMap has a signal to the sidewalk's edge it stands on
-SIGNAL_APART = 4     # m: one signal at a corner
 STEP = 0.5           # m: a corner this far off the ground at the middle is over a wall or an edge
 SINK = 0.2           # m a thing reaches into the ground, so that none stands in the air on a slope
 CLEAR = 0.5          # m from a scan's foot to a thing's middle: half a bench's depth, with its back
@@ -56,12 +53,11 @@ PATHS = {'footway', 'path', 'cycleway', 'steps', 'track'}
 # colours, sRGB
 METAL, DARK, WOOD = (138, 141, 143), (62, 66, 70), (156, 123, 91)
 YELLOW, RED, BIN = (242, 194, 0), (184, 72, 58), (93, 106, 95)
-FILTER = ['n/highway=street_lamp,traffic_signals', 'n/crossing=traffic_signals',
+FILTER = ['n/highway=street_lamp',
           'n/amenity=bench,waste_basket,post_box,recycling,bicycle_parking', 'n/emergency=fire_hydrant',
           'n/leisure=picnic_table', 'w/highway=' + ','.join(sorted(ROADS | PATHS | {'pedestrian'})), *attractions.FILTER]
 SOURCES = {
     'OpenStreetMap (street furniture)': {'url': osm.URL, 'licence': '© OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright'},
-    'Cadastral survey, land cover (the sidewalks, for the signals)': SURVEY,
 }
 LAMP_SOURCES = {
     'Energie Wasser Bern (street lamps)': bernlamps.SOURCE,
@@ -143,9 +139,6 @@ def thing(T, kind, e, n, a):
         c, s = math.cos(a), math.sin(a)
         for k in range(-2, 3):
             T.box(e + c * k * 0.8, n + s * k * 0.8, a + math.pi / 2, 0.7, 0.05, 0, 0.75, METAL)
-    elif kind == 'traffic_signals':
-        T.post(e, n, 0.06, 0, 3.0, DARK, 6)
-        T.box(e, n, a, 0.3, 0.25, 2.1, 3.0, DARK)
 
 
 def clear_of(feet, e, n):
@@ -175,30 +168,7 @@ def kind_of(tags):
         return 'picnic_table'
     if tags.get('emergency') == 'fire_hydrant':
         return 'fire_hydrant'
-    if tags.get('highway') == 'traffic_signals' or tags.get('crossing') == 'traffic_signals':
-        return 'traffic_signals'
     return None
-
-
-def signal_places(signals, square):
-    """The signals of a square at the nearest sidewalk or island edge within SIGNAL_REACH, one at
-    a corner (SIGNAL_APART)."""
-    e, n = square
-    box = (e * 1000 - SIGNAL_REACH, n * 1000 - SIGNAL_REACH, e * 1000 + 1000 + SIGNAL_REACH, n * 1000 + 1000 + SIGNAL_REACH)
-    edges = [shapely.LinearRing(rings[0]) for kind, rings in survey_objects(box, 'LCSF')
-             if kind in ('Trottoir', 'Verkehrsinsel') and len(rings[0]) >= 4]
-    if not edges:
-        return []
-    tree, placed = shapely.STRtree(edges), []
-    for p in signals:
-        point = shapely.Point(p)
-        i = tree.nearest(point)
-        if edges[i].distance(point) > SIGNAL_REACH:
-            continue
-        at = shapely.get_coordinates(shapely.shortest_line(point, edges[i]))[1]
-        if all(math.dist(at, q) > SIGNAL_APART for q in placed):
-            placed.append(tuple(at))
-    return placed
 
 
 def main():
@@ -247,7 +217,7 @@ def main():
         return None, 0, False
 
     _, feet = scanned_ground((-math.inf, -math.inf, math.inf, math.inf))
-    things, signals, lamps, cleared = defaultdict(list), defaultdict(list), [], 0
+    things, lamps, cleared = defaultdict(list), [], 0
     for e, n, tags in nodes.values():
         square = (math.floor(e / 1000), math.floor(n / 1000))
         if square not in ground.squares:
@@ -259,14 +229,12 @@ def main():
                 height = LAMP_HEIGHT
             lamps.append((e, n, height))
         kind = kind_of(tags)
-        if kind == 'traffic_signals':
-            signals[square].append((e, n))
-        elif kind:
+        if kind:
             if (e, n) != (moved := clear_of(feet, e, n)):
                 cleared += 1
             things[square].append((kind, *moved))
     print(f'{sum(map(len, things.values()))} things, '
-          f'{sum(map(len, signals.values()))} signals, {cleared} moved out of a scan\'s foot', file=sys.stderr)
+          f'{cleared} moved out of a scan\'s foot', file=sys.stderr)
 
     decks = Decks(MADE / 'structures')
     sights = defaultdict(list)
@@ -279,18 +247,12 @@ def main():
     for old in folder.glob('*.bin'):
         old.unlink()
     done, off = {}, 0
-    for square in sorted(set(things) | set(signals) | set(sights)):
+    for square in sorted(set(things) | set(sights)):
         T = Things(ground)
         counts = defaultdict(int)
         for kind, e, n in sorted(things[square]):
             if placed(T, kind, e, n, angle(e, n)):
                 counts[kind] += 1
-            else:
-                off += 1
-        for e, n in signal_places(sorted(signals[square]), square):
-            # a signal placed beyond its square stays in the square OpenStreetMap has it in
-            if placed(T, 'traffic_signals', e, n, angle(e, n)):
-                counts['traffic_signals'] += 1
             else:
                 off += 1
         for kind, parts in sights[square]:
@@ -304,7 +266,7 @@ def main():
         done[name] = {**dict(sorted(counts.items())), 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
         print(f'{name}: {dict(counts)}', file=sys.stderr)
     if off:
-        print(f'{off} things and signals left out where the ground has no height', file=sys.stderr)
+        print(f'{off} things left out where the ground has no height', file=sys.stderr)
     write_index('furniture', done, {'sources': SOURCES}, replace=True)
 
     lights = bernlamps.lights()

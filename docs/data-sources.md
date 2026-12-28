@@ -9,14 +9,14 @@ Anyone who publishes the city or something made from it has to name these source
 | Municipal boundary | swisstopo swissBOUNDARIES3D | © swisstopo |
 | Roof and ground colours, where the zebra crossings' stripes and the bus stops' zigzags lie | swisstopo SWISSIMAGE (WMS of geo.admin.ch) | © swisstopo |
 | Bridges and structures, shelters | City of Bern, [3D city model](https://map.bern.ch/geoportal/#/produkt/3D_Stadtmodell), layers Kunstbauten and Unterstände | Source: Geodaten Stadt Bern. Free use with attribution |
-| Terrain, fountain heights, trees' heights and crowns, the trees outside the register, the decks of bridges the city's model lacks | swisstopo swissSURFACE3D (2023, classified point cloud) | © swisstopo |
+| Terrain, fountain heights, trees' heights and crowns, the trees outside the register, the decks of bridges the city's model lacks, where the traffic signals' masts and arms are | swisstopo swissSURFACE3D (2023, classified point cloud) | © swisstopo |
 | Terrain under buildings, bridges and water | swisstopo swissALTI3D (2 m) | © swisstopo |
 | Broadleaf and conifer trees | FOEN, [forest mix rate NFI](https://opendata.swiss/en/dataset/waldmischungsgrad-lfi) (Waldmischungsgrad LFI) | Source: Federal Office for the Environment FOEN. [Open use, source required](https://opendata.swiss/terms-of-use#terms_by) |
 | Parking spaces' lines | City of Bern, [public parking spaces](https://opendata.swiss/en/dataset/parkplatze-offentlich) (Parkplätze öffentlich) | Source: Stadt Bern, Tiefbauamt. Open use, commercial use too, with the source named |
 | Trees | City of Bern, [tree register](https://opendata.swiss/en/dataset/baumkataster1) (Baumkataster) | Source: Geodaten Stadt Bern. [Open use](https://opendata.swiss/terms-of-use#terms_open) |
 | Tree models | Grown with [EZ-Tree](https://github.com/dgreenheck/ez-tree), with its leaves | © Daniel Greenheck, [MIT](../source/trees/LICENSE-ez-tree) |
 | Bark, track ballast | [ambientCG](https://ambientcg.com/) Bark001–003, Rocks006 | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) |
-| Land cover, outdoor steps, fountains, kerbs the buses stop at, where the lane lines and traffic signals go | Canton of Bern, cadastral survey ([MOPUBE](https://geofiles.be.ch/geoportal/pub/download/MOPUBE/mopube.gpkg.zip)), its part over the city in `source/survey/` | Amtliche Vermessung vereinfacht © Amt für Geoinformation des Kantons Bern. Free use with the source named; [the terms](https://geofiles.be.ch/internet/geo/geodaten/agi-dv-nutzungsbedingungen-de.pdf) bind whoever gets it from here too |
+| Land cover, outdoor steps, fountains, kerbs the buses stop at, where the lane lines go, the kerbs and islands the traffic signals stand on | Canton of Bern, cadastral survey ([MOPUBE](https://geofiles.be.ch/geoportal/pub/download/MOPUBE/mopube.gpkg.zip)), its part over the city in `source/survey/` | Amtliche Vermessung vereinfacht © Amt für Geoinformation des Kantons Bern. Free use with the source named; [the terms](https://geofiles.be.ch/internet/geo/geodaten/agi-dv-nutzungsbedingungen-de.pdf) bind whoever gets it from here too |
 | Surrounding terrain, mountain panorama | swisstopo swissALTIRegio, height profiles of geo.admin.ch | © swisstopo, see below |
 | Watercourses and flow direction, the tunnels' lines and heights | swisstopo swissTLM3D | © swisstopo |
 | Aare discharge | FOEN, station 2135 Bern-Schönau, [hydrodaten.admin.ch](https://www.hydrodaten.admin.ch/en/seen-und-fluesse/stations/2135) | Source: Federal Office for the Environment FOEN |
@@ -25,8 +25,9 @@ Anyone who publishes the city or something made from it has to name these source
 | Timetable, where the bus stops are | [opentransportdata.swiss](https://opentransportdata.swiss/en/terms-of-use/) (GTFS) | Published under its terms |
 | The funiculars' sizes, slopes and platforms | Operators' data sheets: [Gurtenbahn](https://bahnonline.ch/wp-content/uploads/2024/05/Factsheet-neue_Gurtenbahn-Bern_5-24.pdf) and that of the short one in the city | Figures only |
 | Front doors (where the entrances are) | swisstopo, [official building address directory](https://www.swisstopo.admin.ch/en/official-directory-of-building-addresses) (amtliches Gebäudeadressverzeichnis) | © swisstopo, [open geodata terms](https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices) |
-| Transit routes, railway, tram and funicular tracks, the park railway, the toboggan run, the lookout tower, zebra crossings, lane lines, street furniture, the street lamps ewb has not | OpenStreetMap | © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright) |
+| Transit routes, railway, tram and funicular tracks, the park railway, the toboggan run, the lookout tower, zebra crossings, lane lines, street furniture, which crossings and stops have traffic signals, the street lamps ewb has not | OpenStreetMap | © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright) |
 | Street lamps | Energie Wasser Bern (ewb), the lights on its [map for reporting a broken one](https://www.ewb.ch/angebot/aues-fuer-baern/oeffentliche-beleuchtung/defekte-beleuchtung-melden.php) | © Energie Wasser Bern, which names no terms of use for them |
+| The traffic signals' sizes, colours and order of lights, and where a mast belongs | City of Bern, [Handbuch Lichtsignalanlagen](https://www.bern.ch/themen/planen-und-bauen/bern-baut/arbeitshilfen/handbuch-lichtsignalanlagen) V 2.1 | Rules and figures only |
 | Rain, snow and wind | [Open-Meteo](https://open-meteo.com/), fetched by the page | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), Weather data by Open-Meteo.com |
 | Three sculptures (Mosesbrunnen, Kindlifresserbrunnen, Zähringer-Denkmal) | Photo scans from Sketchfab, through the [Objaverse 1.0](https://huggingface.co/datasets/allenai/objaverse) mirror: two by Somniacs - Birdly, one by w.bonato (now on [Zenodo](https://zenodo.org/records/10328430)); author and source of each in `tiles/index.json` | The Birdly scans [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), the other [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); the files in `tiles/sculptures/` and what the tiles make of them are adapted (placed, cut, simplified, a smaller texture) under the same licence, so the two fountains may not be used commercially |
 | Water normal maps | three.js Water2 example | © three.js authors, [MIT](https://github.com/mrdoob/three.js/blob/dev/LICENSE) |
@@ -41,7 +42,7 @@ RGEAlti, Institut National de l’information géographique et forestière, donn
 téléchargées sur [geoservices.ign.fr/rgealti](https://geoservices.ign.fr/rgealti#telechargement5m),
 mise à jour du juillet 2023.
 
-`transit.bin`, `transit-network.npz`, `rails.bin`, `tiles/made/furniture`, `tiles/crossings`, `tiles/markings`, `tiles/water/weirs.json` and the crossings' stripes and lane
+`transit.bin`, `transit-network.npz`, `rails.bin`, `signals.bin`, `tiles/signals.json`, `tiles/made/furniture`, `tiles/crossings`, `tiles/markings`, `tiles/water/weirs.json` and the crossings' stripes and lane
 lines in `tiles/made/ground` contain data derived from OpenStreetMap and are available under the
 [ODbL](https://opendatacommons.org/licenses/odbl/). So are the lamps in `lamps.bin` that ewb has not
 and the streets the lamps face; most lamps are ewb's.

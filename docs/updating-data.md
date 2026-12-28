@@ -2,7 +2,7 @@
 
 Two kinds of data make the city:
 
-- **`tiles/made/`, not in git**: the buildings, the ground, the bridges, the rails, street furniture and lamps, the doors and the
+- **`tiles/made/`, not in git**: the buildings, the ground, the bridges, the rails, street furniture, lamps and traffic signals, the doors and the
   timetable. GitHub makes them when their scripts change ([Deployment](development.md#deployment)). To make them here,
   what has changed and only that:
 
@@ -28,7 +28,7 @@ and some:
 
 | Tool | For |
 |---|---|
-| [osmium-tool](https://osmcode.org/osmium-tool/) (`osmium`) | the scripts that read OpenStreetMap: `swisscrossings.py`, `bernmarkings.py`, `swisswater.py`, `streetfurniture.py`, `transit_network.py` |
+| [osmium-tool](https://osmcode.org/osmium-tool/) (`osmium`) | the scripts that read OpenStreetMap: `swisscrossings.py`, `bernmarkings.py`, `swisswater.py`, `bernsignals.py`, `streetfurniture.py`, `transit_network.py` |
 | [GDAL](https://gdal.org/) (`gdal_translate`, `ogr2ogr`) | `swissregion.py`, `swissforest.py`, `swisstunnels.py`, `mountain_relief.py`, `survey.py` |
 | Node.js, the npm modules and Chromium | `tree_models.mjs` |
 
@@ -40,6 +40,7 @@ nix develop -c python3 source/swisscrossings.py --bfs 351
 nix develop -c python3 source/bernmarkings.py --bfs 351
 nix develop -c python3 source/swissregion.py --bfs 351
 nix develop -c python3 source/bernshelters.py
+nix develop -c python3 source/bernsignals.py
 nix develop -c python3 source/swissfountains.py --bfs 351
 nix develop -c python3 source/swisswater.py
 nix develop -c python3 source/swisstunnels.py
@@ -79,8 +80,9 @@ Bern and kept in `~/.cache/bern-3d/osm`; delete it there for a newer one. `trans
 rails and the timetable need of it, and the survey's kerbs, in `tiles/made/transit-network.npz`.
 `transit.py` then needs nothing but the newest GTFS timetable, which it downloads from
 opentransportdata.swiss (about 130 MB).
-`streetfurniture.py` reads the same extract, and the survey's sidewalks for the traffic signals, and downloads
-ewb's street lamps (`bernlamps.py`, 3 MB);
+`streetfurniture.py` reads the same extract and downloads ewb's street lamps (`bernlamps.py`, 3 MB).
+`bernsignals.py` finds the traffic signals' masts: it reads the crossings, the ground and the scan's unclassified
+points in the squares with signals, so it runs after both; `signals.py` then puts them on the ground.
 `swissdoors.py` downloads the official building address directory (about 140 MB) and puts the
 doors on the walls of `tiles/made/buildings`, so it runs after `swissbuildings.py`.
 

@@ -35,7 +35,7 @@ const opened = Date.now(), hold = options.has('hold');
 const shift = startTime(opened, options.get('time'), options.get('date')) - opened;
 const now = () => new Date((hold ? opened : Date.now()) + shift);
 
-let dirty = false, pending = false;
+let dirty = false, pending = false, tick;
 function requestFrame() {
   if (!pending && !document.hidden) {
     pending = true;
@@ -131,6 +131,7 @@ function light() {
   if (atmosphere.draw(renderer.toneMappingExposure)) scene.background = atmosphere.sky;
   transit?.setNight(1 - day);
   city.lamps.setNight(streetLighting(deg));
+  city.signals.setNight(1 - day);
   city.setSun(dir, deg);
   city.water.setDate(ms);
   invalidate();
@@ -192,12 +193,17 @@ function draw() {
   controls.update();
   camera.updateMatrixWorld();
   const revealing = city.update();
-  const moving = transit?.update(clock());
+  const time = clock(), moving = transit?.update(time), switched = city.signals.setTime(time.seconds);
   // while only the rain moves, the last picture again with the rain over it
-  const changed = dirty || revealing || moving || city.waterMoving || pick.pending, raining = rain.visible();
+  const changed = dirty || revealing || moving || switched || city.waterMoving || pick.pending, raining = rain.visible();
   // A draw can expose moving water. Check again next frame. Live traffic
   // can enter the view even when no vehicle is currently visible.
   if (changed || raining || city.loading || (transit && !hold)) requestFrame();
+  // without it, the traffic signals in view need only a look each second
+  else if (!hold && city.signals.inView) {
+    clearTimeout(tick);
+    tick = setTimeout(requestFrame, 1000 - now().getMilliseconds());
+  }
   if (!(changed || raining)) return;
   dirty = false;
   if (changed) {
