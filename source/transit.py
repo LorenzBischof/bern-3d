@@ -27,8 +27,9 @@ from swissdata import MADE, write_index
 import funicular_frame
 import park_railway
 import transit_gtfs
+import tram_tracks
 import transit_network
-from transit_paths import Network
+from transit_paths import Network, is_tram
 from transit_vehicles import vehicle
 
 MAGIC, VERSION = b'CTRN', 1
@@ -65,6 +66,10 @@ FIT_CUT = (2.0, 1.0, 0.5, 0.25)
 FIT_UP = 3.0
 FINE, FINE_STEP = 0.004, 0.3   # m, for a park's small railway, as FLATTEN and FIT_STEP: its rails are 20 cm apart
 FIT_SMALL = 3e2   # as stiff, for a park's small railway, whose bends and slopes are short
+# a tram's track, in the street and out of it, may bend up and down more: at 500 m, 300 m at least (tram_tracks.py)
+FIT_TRAM = 1e3
+TRAM_FLATTEN = 0.01   # m, as FLATTEN, for its tracks: 8 cm off an arc of 20 m would be corners of 10 degrees
+TRAM_RAIL = 0.53  # m from a tram's track's middle to its rails'
 OWN_DECK = 1.2    # m: a deck this near a funicular's track is its own bridge's
 RAIL_EASE = 10    # m: over how far a tram coming off the street onto a track rises to the rails
 STOP_AHEAD = 4.0  # m: a tram's or bus's front past its stop's place (`ahead` in viewer/transit.js)
@@ -401,7 +406,8 @@ def shape(route, net, ground, decks, part, turn=None, rails=True, kerbs=None, fi
         z = np.interp(along, along[keep], z[keep])
         if fit:
             return fitted(pts, along, z, known & keep & ~deck, deck, tunnel, own, ground, small.any(),
-                          decks if any(t.get('railway') == 'funicular' for t in tags) else None)
+                          decks if any(t.get('railway') == 'funicular' for t in tags) else None,
+                          np.array([is_tram(t) for t in tags]))
     elif fit:
         return None
     else:
@@ -426,7 +432,13 @@ def shape(route, net, ground, decks, part, turn=None, rails=True, kerbs=None, fi
     part = slice(own[0], own[-1] + 1)
     pts, z, tunnel = pts[part], z[part], tunnel[part]
     seen = np.array([ground.inside(e, n) for e, n in pts]) & ~tunnel
-    return simplify(np.column_stack([pts, z]), seen, ground, FINE if small.any() else FLATTEN)
+    return simplify(np.column_stack([pts, z]), seen, ground, near_line(tags))
+
+
+def near_line(tags):
+    """How close to a way's points simplify() keeps the line through fewer of them, by its ways' tags."""
+    kinds = {t.get('railway') for t in tags}
+    return FINE if 'miniature' in kinds else TRAM_FLATTEN if 'tram' in kinds else FLATTEN
 
 
 def simplify(xyz, seen, ground=None, near=FLATTEN):
@@ -440,7 +452,7 @@ def simplify(xyz, seen, ground=None, near=FLATTEN):
     return xyz[keep], seen[keep]
 
 
-def fitted(pts, along, z, ground_known, deck, tunnel, own, ground, small=False, decks=None):
+def fitted(pts, along, z, ground_known, deck, tunnel, own, ground, small, decks, tram):
     """shape() with `fit`: the points every FIT_STEP m (and the own part's ends), and their heights
     fit_track()'s, from the ground under each where shape() took the ground's height on both sides,
     on a deck shape()'s."""
@@ -456,12 +468,14 @@ def fitted(pts, along, z, ground_known, deck, tunnel, own, ground, small=False, 
     dense = np.column_stack([np.interp(s, along, pts[:, k]) for k in range(2)])
     base = np.interp(s, along, z)
     y = ground.heights(dense)
-    if small:
-        # over the ground on both sides of it too: its bed is only a few cm high
+    if small or tram.any():
         way = np.gradient(dense, axis=0)
         way /= np.maximum(np.linalg.norm(way, axis=1), 1e-9)[:, None]
-        beside = np.column_stack([way[:, 1], -way[:, 0]]) * 0.35
-        y = np.fmax(y, np.fmax(ground.heights(dense + beside), ground.heights(dense - beside)))
+        beside = np.column_stack([way[:, 1], -way[:, 0]])
+        left, right = (ground.heights(dense + beside * k * (0.35 if small else TRAM_RAIL)) for k in (-1, 1))
+        # a small railway's over the ground on both sides of it too, as its bed is only a few cm high; a tram's in
+        # the middle of the ground under its rails, which a street that slopes sideways has at two heights
+        y = np.fmax(y, np.fmax(left, right)) if small else np.where(tram[seg] & np.isfinite(left + right), (left + right) / 2, y)
     free = ground_known[seg] & ground_known[seg + 1] & np.isfinite(y)
     y = np.where(free, y, base)
     # a deck held; through a tunnel, across a hole or the ramp off a deck only as much as keeps the
@@ -472,7 +486,7 @@ def fitted(pts, along, z, ground_known, deck, tunnel, own, ground, small=False, 
         top = np.array([decks.height(*p, h, OWN_DECK) for p, h in zip(dense, np.where(np.isfinite(y), y, base))])
         on = np.isfinite(top)
         y, w, free = np.where(on, top + 0.03, y), np.where(on, 1e3, w), free & ~on
-    z = fit_track(s, y, w, free, FIT_SMALL if small else FIT_STIFF)
+    z = fit_track(s, y, w, free, FIT_SMALL if small else np.where(tram[seg], FIT_TRAM, FIT_STIFF)[1:-1])
     # its own part, whose last point is in a tunnel if the way to it is (as at the end of shape())
     tunnel[own[-1]] = tunnel[max(own[-1] - 1, own[0])]
     mine = (s >= ends[0]) & (s <= ends[1])
@@ -610,8 +624,7 @@ def main():
     gtfs = args.gtfs or transit_gtfs.download()
     feed = transit_gtfs.read(gtfs, ground.inside)
     print(f'{len(feed["trips"])} trips through the city, {feed["days"]} days from {feed["first"]}', file=sys.stderr)
-    nodes, ways, routes, kerbs = transit_network.read()
-    park_railway.smooth(nodes, ways)
+    nodes, ways, routes, kerbs = tram_tracks.network()
     kerbs = Kerbs(kerbs)
     ride = park_railway.ride(nodes, ways)
     if ride and ground.inside(*ride[0][:2]):

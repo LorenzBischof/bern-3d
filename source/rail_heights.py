@@ -25,8 +25,8 @@ def on_track(tags):
 
 
 def fitted(tags):
-    """Whether a track's heights are a smooth line: one on ballast, and a park's miniature railway."""
-    return on_track(tags) or tags.get('railway') == 'miniature' and tags.get('gauge') is not None
+    """Whether a track's heights are a smooth line: every one's but on a funicular's steel frame."""
+    return on_track(tags) or in_street(tags) and tags.get('railway') != 'funicular'
 
 
 def in_street(tags):
