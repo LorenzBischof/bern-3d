@@ -1,8 +1,8 @@
 // The trees for build.mjs: where each of the city's trees stands, clear of the buildings and off the
-// roads, in one file for the viewer.
+// roads, in files of 2 x 2 km for the viewer.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ORIGIN, cornerOf } from './grid.mjs';
+import { cornerOf } from './grid.mjs';
 
 // Spatial index of building and shelter footprints (exact 2D triangles in LV95 m from ORIGIN) so
 // trees near houses never touch or intersect walls/eaves.
@@ -108,18 +108,20 @@ export function trackIndex(rails, distances = 0) {
 }
 
 // The trees of the register (source/swisstrees.py) and the others the scan found
-// (source/swissforest.py) of every square in one file, trees.bin, which the viewer takes whole
-// (viewer/trees.js): a head (uint32 length, JSON: the kinds, the origin, the count, and the squares
-// in the file's order as [east, north in km, the ground's base in m, trees]), then 12 bytes a tree:
-// uint16 east and north in dm from the square's south-west corner, the ground in cm above its base,
+// (source/swissforest.py), in a file for each GROUP x GROUP km, trees/E-N.bin, so that the viewer
+// (viewer/trees.js) can draw those in view before the rest are in: 12 bytes a tree, uint16 east
+// and north in dm from its 1 km square's south-west corner, the ground in cm above the square's base,
 // the height in cm; uint8 the crown's radius in dm, kind, variant, and 1 for a register tree. Within
 // a square the trees are shuffled, the same at each build: the viewer thins far squares out by
-// drawing only their first trees. Their models (source/tree_models.mjs) as they are, in trees/.
+// drawing only their first trees. trees.json lists the kinds and the files, each with its
+// squares in order as [east, north in km, the ground's base in m, trees]. Their models
+// (source/tree_models.mjs) as they are, in trees/ too.
 //
 // `files(layer)` lists a layer's squares as [path, name], `obstacles` are the buildings and
 // shelters that no tree may touch, and `cover` says what the ground is at a point (coverIndex).
 //
 // `rails` are the tracks (readRails): no trunk may stand on one or in the way of what runs on it.
+const GROUP = 2;   // km
 export function writeTrees(tilesDir, out, index, files, obstacles, cover, rails) {
   const models = join(tilesDir, 'tree-models');
   const layers = [['trees', 1], ['forest', 0]].filter(([layer]) => existsSync(join(tilesDir, layer)) && index[layer]);
@@ -230,18 +232,21 @@ export function writeTrees(tilesDir, out, index, files, obstacles, cover, rails)
   }
   // a number from a tree's place, for its rank in the square
   const mix = (x) => { x = Math.imul(x ^ (x >>> 16), 0x45d9f3b); x = Math.imul(x ^ (x >>> 16), 0x45d9f3b); return (x ^ (x >>> 16)) >>> 0; };
-  const names = [...bySquare.keys()].sort().filter((n) => bySquare.get(n).length > 0), squares = [];
+  const names = [...bySquare.keys()].sort().filter((n) => bySquare.get(n).length > 0), groups = new Map();
   const count = names.reduce((n, name) => n + bySquare.get(name).length, 0);
-  const records = Buffer.alloc(12 * count);
-  let i = 0;
+  mkdirSync(join(out, 'trees'), { recursive: true });
   for (const name of names) {
     const trees = bySquare.get(name);
     for (const t of trees) t.rank = mix(t.ed * 65536 + t.nd + t.register);
     trees.sort((p, q) => p.rank - q.rank);
     const base = Math.floor(Math.min(...trees.map((t) => t.ground)));
-    squares.push([...name.split('-').map(Number), base, trees.length]);
-    for (const t of trees) {
-      const o = 12 * i++, ground = Math.round((t.ground - base) * 100);
+    const [east, north] = name.split('-').map(Number), corner = [east, north].map((km) => GROUP * Math.floor(km / GROUP)).join('-');
+    const group = groups.get(corner) ?? groups.set(corner, { squares: [], records: [] }).get(corner);
+    const records = Buffer.alloc(12 * trees.length);
+    group.squares.push([east, north, base, trees.length]);
+    group.records.push(records);
+    for (const [i, t] of trees.entries()) {
+      const o = 12 * i, ground = Math.round((t.ground - base) * 100);
       if (ground > 65535) throw new Error(`${name}: the ground ranges over more than 655 m`);
       records.writeUInt16LE(t.ed, o);
       records.writeUInt16LE(t.nd, o + 2);
@@ -253,13 +258,13 @@ export function writeTrees(tilesDir, out, index, files, obstacles, cover, rails)
       records[o + 11] = t.register;
     }
   }
-  const json = Buffer.from(JSON.stringify({ version: 2, kinds, origin: ORIGIN, count, squares }));
-  const head = Buffer.alloc(4 + json.length + (-(4 + json.length) & 3), 0x20);
-  head.writeUInt32LE(head.length - 4, 0);
-  json.copy(head, 4);
-  writeFileSync(join(out, 'trees.bin'), Buffer.concat([head, records]));
-  mkdirSync(join(out, 'trees'), { recursive: true });
+  const list = [...groups].map(([corner, { squares, records }]) => {
+    const file = `trees/${corner}.bin`;
+    writeFileSync(join(out, file), Buffer.concat(records));
+    return { file, squares };
+  });
+  writeFileSync(join(out, 'trees.json'), JSON.stringify({ version: 3, kinds, files: list }));
   for (const f of readdirSync(models)) copyFileSync(join(models, f), join(out, 'trees', f));
   console.log(`${'trees'.padStart(30)}: ${count} trees (${dropped} dropped, ${nudged} nudged, ${trimmed} trimmed for building clearance; `
-    + `of the scan's, ${offRoad} moved off a road, building or water and ${offGround} left out with nowhere to stand under the crown), ${(records.length / 2 ** 20).toFixed(1)} MB`);
+    + `of the scan's, ${offRoad} moved off a road, building or water and ${offGround} left out with nowhere to stand under the crown), ${(12 * count / 2 ** 20).toFixed(1)} MB`);
 }

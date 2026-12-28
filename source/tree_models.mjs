@@ -60,7 +60,7 @@ function compress(raw) {
   let offset = 0;
   const put = (typed, stride, mode) => {
     const bytes = new Uint8Array(typed.buffer, typed.byteOffset, typed.byteLength), count = bytes.length / stride;
-    const packed = MeshoptEncoder.encodeGltfBuffer(bytes, count, stride, mode, 1);
+    const packed = mode ? MeshoptEncoder.encodeGltfBuffer(bytes, count, stride, mode, 1) : bytes;
     parts.push(packed, new Uint8Array(-packed.length & 3));
     const entry = [offset, packed.length, count, stride];
     offset += packed.length + (-packed.length & 3);
@@ -81,6 +81,10 @@ function compress(raw) {
       uv: put(attribute(g.uv, Float32Array, 2), 8, 'ATTRIBUTES'),
       index: vertices < 65536 ? put(Uint16Array.from(index), 2, 'TRIANGLES') : put(index, 4, 'TRIANGLES'),
     };
+  }
+  // the small atlases as they are: [offset, bytes]
+  for (const { impostor } of head.kinds) for (const [what, entry] of Object.entries(impostor.small)) {
+    impostor.small[what] = put(array(entry, Uint8Array), 1, null).slice(0, 2);
   }
   return withHead(head, parts);
 }

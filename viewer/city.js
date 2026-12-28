@@ -256,18 +256,19 @@ class CityTiles extends TilesRenderer {
   }
 }
 
-// Once the first tiles dissolve in, the worker can prepare the trees. Their
-// textures, tracks and vehicles wait for the preview at FIRST_ERROR_TARGET
-// (firstView), or FIRST_VIEW_WAIT if it stalls. The page can fetch the tileset
+// Once the first tiles have dissolved in, the trees in view and the street lamps are asked for alongside
+// the preview's other tiles: they are small beside those, and missed more. The other trees, the full
+// pictures, the tracks and the vehicles wait for the preview at FIRST_ERROR_TARGET (firstView), or
+// FIRST_VIEW_WAIT if it stalls. The page can fetch the tileset
 // alongside the modules and pass the response in as tileset.
 const FIRST_VIEW_WAIT = 20000;   // ms
 export function createCity({ url, tileset, frame = FRAME, hide = new Set(), camera, renderer, invalidate, extend, sky }) {
   let viewIn;
   const firstView = new Promise((done) => { viewIn = done; });
   setTimeout(viewIn, FIRST_VIEW_WAIT);
-  let startTrees;
-  const firstTiles = new Promise((done) => { startTrees = done; });
-  firstView.then(startTrees);   // the same timeout if no tiles arrive
+  let firstTilesIn;
+  const firstTiles = new Promise((done) => { firstTilesIn = done; });
+  firstView.then(firstTilesIn);   // the same timeout if no tiles arrive
   const reveal = { value: 0 };
   // the water, as the rest of the city lit by the sun and the sky alone, and curved with the earth;
   // the haze as on the ground (its layer 'water')
@@ -277,8 +278,8 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   }, extend });
   // the trees of the tree register, lit and curved as the rest (trees.js)
   const base = new URL(url, location.href);
-  const trees = createTrees({ url: new URL('trees.bin', base).href, modelsUrl: new URL('trees/', base).href, query: VERSION || base.search,
-    frame, renderer, extend, invalidate, shade: outdoorsLit, after: firstTiles, showAfter: firstView });
+  const trees = createTrees({ url: new URL('trees.json', base).href, modelsUrl: new URL('trees/', base).href, query: VERSION || base.search,
+    frame, camera, renderer, extend, invalidate, shade: outdoorsLit, after: firstTiles, fullAfter: firstView });
   trees.loaded.catch((e) => console.warn(`no trees: ${e.message}`));
   // the railway tracks, lit and curved as the ground (rails.js)
   const rails = createRails({ url: new URL('rails.bin', base).href, query: VERSION || base.search, frame, extend, invalidate,
@@ -286,7 +287,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   rails.loaded.catch((e) => console.warn(`no rails: ${e.message}`));
   // the street lamps, lit and curved as the rest (lamps.js)
   const lamps = createLamps({ url: new URL('lamps.bin', base).href, query: VERSION || base.search, frame, extend, invalidate,
-    shade: outdoors, after: firstView });
+    shade: outdoors, after: firstTiles });
   lamps.loaded.catch((e) => console.warn(`no lamps: ${e.message}`));
   // the traffic signals, lit and curved as the rest (signals.js)
   const signals = createSignals({ url: new URL('signals.bin', base).href, query: VERSION || base.search, frame, extend, invalidate,
@@ -417,18 +418,18 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
       }
       this.waterMoving = water.update();
       rails.update(camera, renderer);
-      lamps.update(camera);
+      const lightingUp = lamps.update(camera);
       signals.update(camera);
       sunShadows.update(camera);
-      const treesRevealing = trees.update(camera);
-      if (revealStart === null || reveal.value >= 1) return treesRevealing;
+      const extrasRevealing = trees.update(camera) || lightingUp;
+      if (revealStart === null || reveal.value >= 1) return extrasRevealing;
       reveal.value = Math.min(1, (performance.now() - revealStart) / REVEAL_MS);
-      if (reveal.value >= 1) startTrees();
+      if (reveal.value >= 1) firstTilesIn();
       return true;
     },
     // the tileset, tiles for the view as it is, the trees, the tracks or the shadows still
     // to load or dissolve in; not what has failed for good
-    get loading() { return tilesLoading() || failed.pending || !sharpened || !extrasIn || trees.loading || sunShadows.loading; },
+    get loading() { return tilesLoading() || failed.pending || !sharpened || !extrasIn || trees.loading || lamps.loading || sunShadows.loading; },
     // when the first view's tiles are in (or FIRST_VIEW_WAIT has passed)
     firstView,
     tiles,

@@ -12,6 +12,7 @@ const CHUNK = 1000;   // m
 const FAR = 2500;     // m from the camera to a chunk's middle
 const POLE_FAR = 1500;
 const WIRE = 0.25;    // a wire's thickness, of a pole's
+const LIGHT_UP_MS = 800;   // the light comes up over this long once the lamps are in, rather than all at once
 const SINK = 0.5;     // m a mast reaches into the ground, which can be lower there than under the lamp
 
 // The light the lamps throw at night, added in the shaders of what they light (`streetLight`), as
@@ -210,10 +211,13 @@ export function createLamps({ url, frame, query = '', shade, extend, invalidate,
   const retire = warmMaterials(group, [poleMaterial, headMaterial], { instanced: true });
 
   const chunks = [];
-  let listed = false, night = 0;
-  const light = () => { lampLook.lampStrength.value = listed ? night : 0; };
+  let since = null, up = 0, night = 0;   // when the lamps came in, and how far their light has come up
+  const light = () => {
+    lampLook.lampStrength.value = up * night;
+    headMaterial.emissiveIntensity = 4 * up * night;
+  };
 
-  const loaded = Promise.resolve(after).then(() => loadBinary(url + query)).then((buffer) => {
+  const loaded = Promise.resolve(after).then(() => loadBinary(url + query, 'auto')).then((buffer) => {
     const count = fileCount(buffer, 'CLMP', 'lamps', 3);
     const rows = Float64Array.from(new Int32Array(buffer, 12, COLUMNS * count), (v, k) =>
       k % COLUMNS !== 4 ? v / 100 : v < 0 ? NaN : THREE.MathUtils.degToRad(v / 100));
@@ -260,8 +264,7 @@ export function createLamps({ url, frame, query = '', shade, extend, invalidate,
     lampLook.lampGrid.value = grid;
     lampLook.lampList.value = list;
     lampLook.lampBounds.value.copy(bounds);
-    listed = true;
-    light();
+    since = performance.now();
     invalidate?.();
   });
 
@@ -269,23 +272,28 @@ export function createLamps({ url, frame, query = '', shade, extend, invalidate,
   return {
     group,
     loaded,
+    // the light still to come up
+    get loading() { return since !== null && up < 1 && night > 0; },
     get lit() { return lampLook.lampStrength.value > 0; },
-    // before each frame, with the camera's matrices up to date
+    // before each frame, with the camera's matrices up to date; true while the light comes up
     update(camera) {
       retire();
-      if (!chunks.length) return;
+      if (since === null) return false;
       camLocal.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(lampLook.lampFrom.value);
       for (const c of chunks) {
         const away = Math.hypot(camLocal.x - c.middle.x, camLocal.y - c.middle.y);
         c.poles.visible = away < POLE_FAR;
         c.heads.visible = away < FAR;
       }
+      if (up === 1) return false;
+      up = Math.min(1, (performance.now() - since) / LIGHT_UP_MS);
+      light();
+      return night > 0;
     },
     // how dark it is, 0 by day to 1 at night
     setNight(amount) {
       if (night === amount) return;
       night = amount;
-      headMaterial.emissiveIntensity = 4 * amount;
       light();
       invalidate?.();
     },

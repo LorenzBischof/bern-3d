@@ -6,14 +6,18 @@
 // virtual-plane projection, 1-tap depth parallax and each leaf's own depth). A tree crossing the threshold dissolves into
 // its new level over FADE_MS with a complementary screen-space dither and HYSTERESIS.
 //
-// The impostors are drawn by square of CHUNK_KM and kind, culled by their bounding sphere, and fold
+// The impostors are drawn by file (a square of 2 km, build/trees.mjs) and kind, culled by their bounding sphere, and fold
 // away where a 3D model stands in full; the 3D models are given to the GPU only for the trees near
 // the camera and in view, looked for in a grid of CELL m. Where trees stand dense (a forest) the 3D
 // models reach less far, keeping to about BUDGET triangles all round the camera (so turning never
 // changes levels). Far off, a square's impostors are thinned out (Cook et al., "Stochastic
 // simplification of aggregate detail", 2007): beyond THIN_FROM m a tree is drawn while its rank in
-// its square (trees come shuffled in trees.bin) is below (THIN_FROM / distance)², dissolving over
+// its square (trees come shuffled in their files) is below (THIN_FROM / distance)², dissolving over
 // THIN_BAND of that, and kept trees widen to preserve overhead cover up to THIN_WIDEST times.
+//
+// They come in stages, so that the view has trees soon: first those of the files in view within
+// FIRST_REACH, all as impostors, from small pictures that come with the models (models.bin); then the
+// other files' trees, the full pictures and the 3D models.
 import * as THREE from 'three';
 import { warmMaterials, loadBinary, jsonHeader, plainPicture, DITHER } from './layer.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
@@ -24,14 +28,15 @@ const HYSTERESIS = 0.1;    // a tree returns to an impostor only this share past
 const CELL = 64;           // m, the grid the trees near the camera are looked for in
 const REVEAL_MS = 400;
 const BARK = '#857b69';    // the barks' mean colour, where a picture is missing
-const PICTURES_WAIT = 60000;   // ms
 // the triangles the 3D models round the camera may have, and up to HYSTERESIS further out (all
 // round, not only in view, so turning never changes trees' levels)
 const BUDGET = 3000000;
 const BINS = 96;           // steps of distance (in tree heights) in which the budget is shared
 const THIN_FROM = 1500, THIN_BAND = 0.10, THIN_WIDEST = 2.0;
 const SINGLE_FRAME_DIST = 60;  // tree heights: beyond this (some 27 px of a phone's screen, 14 of the page) an impostor shows one view
-const CHUNK_KM = 2;        // impostor chunk size in km (groups 2x2 km squares per kind)
+const STAGE_WAIT_FIRST = 20000;   // ms a stage waits for its first file
+const STAGE_WAIT = 5000;   // ms after that for its others; those later still show as they come
+const FIRST_REACH = 2500;  // m from the camera to a file's trees, for them to be among the first
 // the impostors' views, as tree_models.mjs made them (models.bin says, and is checked)
 const FRAMES = 9, FRAME = 160;
 
@@ -111,13 +116,16 @@ function modelMaterial(params, leaves, context) {
 // `far` is the same for a square whose trees are all beyond SINGLE_FRAME_DIST: only the one view, and no depth of
 // its own for each pixel. It would be the quad's there, but writing it keeps the GPU from leaving out what is hidden
 // before it is shaded.
-function impostorMaterial({ centre, radius, halfExt = [1, 1], shade = 1 }, colour, normals, depth, context, far = false) {
+//
+// `atlas` holds the uniforms of the pictures: treeColour, treeNormals, treeDepth and treeFinest, the mip level
+// of the full pictures that they begin at (above 0 for the small ones).
+function impostorMaterial({ centre, radius, halfExt = [1, 1], shade = 1 }, atlas, context, far = false) {
   const material = new THREE.MeshLambertMaterial({ alphaTest: 0.5 });
   material.customProgramCacheKey = () => `tree-impostor${far ? '-far' : ''}`;
   const LAST = FRAMES - 1;
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, {
-      treeColour: { value: colour }, treeNormals: { value: normals }, treeDepth: { value: depth },
+      ...atlas,
       treeCentre: { value: new THREE.Vector3(...centre) }, treeRadius: { value: radius },
       treeHalfExt: { value: new THREE.Vector2(...halfExt) }, treeShade: { value: shade },
     });
@@ -235,7 +243,7 @@ function impostorMaterial({ centre, radius, halfExt = [1, 1], shade = 1 }, colou
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
         uniform sampler2D treeColour, treeNormals, treeDepth;
-        uniform float treeShade;
+        uniform float treeShade, treeFinest;
         flat varying vec4 vTreeF01;
         flat varying vec4 vTreeF2T;
         flat varying vec4 vTreeWF;
@@ -253,11 +261,11 @@ function impostorMaterial({ centre, radius, halfExt = [1, 1], shade = 1 }, colou
         }
         vec4 treeSampleColour(vec2 frame, vec2 q, float lod, float pad) {
           if (q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) return vec4(0.0);
-          return textureLod(treeColour, treeAtlasPad(frame, q, pad), lod);
+          return textureLod(treeColour, treeAtlasPad(frame, q, pad), lod - treeFinest);
         }
         vec3 treeTurnNormal(vec3 n) { return vec3(vTreeF2T.z * n.x + vTreeF2T.w * n.z, n.y, -vTreeF2T.w * n.x + vTreeF2T.z * n.z); }
         vec3 treeSampleNormal(vec2 frame, vec2 q, float lod, float pad) {
-          return textureLod(treeNormals, treeAtlasPad(frame, q, pad), lod).rgb * 2.0 - 1.0;
+          return textureLod(treeNormals, treeAtlasPad(frame, q, pad), lod - treeFinest).rgb * 2.0 - 1.0;
         }`)
       .replace('void main() {', `void main() {
         if (treeReveal < 1.0 || vTreeWF.w != 0.0) {
@@ -271,7 +279,7 @@ function impostorMaterial({ centre, radius, halfExt = [1, 1], shade = 1 }, colou
         vec2 texel0 = vTreeP0.xy * ${FRAME.toFixed(1)};
         vec2 ddx0 = dFdx(texel0), ddy0 = dFdy(texel0);
         float rawLod = 0.5 * log2(max(max(dot(ddx0, ddx0), dot(ddy0, ddy0)), 1e-4));
-        float mipLod = clamp(rawLod - 0.5, 0.0, 4.0);
+        float mipLod = clamp(rawLod - 0.5, treeFinest, 4.0);
         float pad = 0.5 * exp2(ceil(mipLod)) * INV_FRAME;
         float mipGain = 1.0 + mipLod * 0.25;
         vec4 treeAlbedo;
@@ -292,7 +300,7 @@ function impostorMaterial({ centre, radius, halfExt = [1, 1], shade = 1 }, colou
           // the point its colour is read at (its normal, read there too, streaked close up)
           float nLod = min(mipLod, 3.0);
           float padN = 0.5 * exp2(ceil(nLod)) * INV_FRAME;
-          float d0 = textureLod(treeDepth, treeAtlasPad(vTreeF01.xy, vTreeP0.xy, padN), nLod).r;
+          float d0 = textureLod(treeDepth, treeAtlasPad(vTreeF01.xy, vTreeP0.xy, padN), nLod - treeFinest).r;
           vec2 q0 = vTreeP0.xy + (d0 * 2.0 - 1.0) * vTreeP0.zw;
           vec4 c0 = treeSampleColour(vTreeF01.xy, q0, mipLod, pad);
           float w0 = vTreeWF.x;
@@ -300,7 +308,7 @@ function impostorMaterial({ centre, radius, halfExt = [1, 1], shade = 1 }, colou
           leafD = w0 * c0.a * (d0 * 2.0 - 1.0);
           treeNormal = (w0 * c0.a) * treeSampleNormal(vTreeF01.xy, vTreeP0.xy, nLod, padN);
           if (vTreeWF.y > 0.005) {
-            float d1 = textureLod(treeDepth, treeAtlasPad(vTreeF01.zw, vTreeP1.xy, padN), nLod).r;
+            float d1 = textureLod(treeDepth, treeAtlasPad(vTreeF01.zw, vTreeP1.xy, padN), nLod - treeFinest).r;
             vec2 q1 = vTreeP1.xy + (d1 * 2.0 - 1.0) * vTreeP1.zw;
             vec4 c1 = treeSampleColour(vTreeF01.zw, q1, mipLod, pad);
             treeAlbedo += vTreeWF.y * c1;
@@ -308,7 +316,7 @@ function impostorMaterial({ centre, radius, halfExt = [1, 1], shade = 1 }, colou
             treeNormal += (vTreeWF.y * c1.a) * treeSampleNormal(vTreeF01.zw, vTreeP1.xy, nLod, padN);
           }
           if (vTreeWF.z > 0.005) {
-            float d2 = textureLod(treeDepth, treeAtlasPad(vTreeF2T.xy, vTreeP2.xy, padN), nLod).r;
+            float d2 = textureLod(treeDepth, treeAtlasPad(vTreeF2T.xy, vTreeP2.xy, padN), nLod - treeFinest).r;
             vec2 q2 = vTreeP2.xy + (d2 * 2.0 - 1.0) * vTreeP2.zw;
             vec4 c2 = treeSampleColour(vTreeF2T.xy, q2, mipLod, pad);
             treeAlbedo += vTreeWF.z * c2;
@@ -333,14 +341,10 @@ function impostorMaterial({ centre, radius, halfExt = [1, 1], shade = 1 }, colou
   return material;
 }
 
-// a file of tree_models.mjs or build.mjs: a uint32 length, a JSON head, then the data
-async function load(url) {
-  return jsonHeader(await loadBinary(url));
-}
-
-// models.bin (tree_models.mjs): each array compressed by meshopt
+// models.bin (tree_models.mjs): a uint32 length, a JSON head, then the arrays, compressed by meshopt, and
+// the impostors' small pictures
 async function loadModels(url) {
-  const { head, buffer, at } = await load(url);
+  const { head, buffer, at } = jsonHeader(await loadBinary(url, 'auto'));
   if (head.frames !== FRAMES || head.frame !== FRAME) throw new Error(`${url}: impostors of ${head.frames} × ${head.frame} px views, not ${FRAMES} × ${FRAME}`);
   const data = new Uint8Array(buffer, at);
   await MeshoptDecoder.ready;
@@ -361,6 +365,7 @@ async function loadModels(url) {
     kind.modelRadius = radius;
     kind.model = { bark: geometry(lod.bark), leaves: geometry(lod.leaves) };
     kind.triangles = (kind.model.bark.index.count + kind.model.leaves.index.count) / 3;
+    kind.small = Object.fromEntries(Object.entries(kind.impostor.small).map(([what, [offset, bytes]]) => [what, new Blob([data.subarray(offset, offset + bytes)])]));
     const { array } = kind.model.leaves.attributes.position.data;
     let lowest = Infinity;
     for (let j = 1; j < array.length; j += 4) lowest = Math.min(lowest, array[j]);
@@ -379,147 +384,154 @@ function ranksBelow(rank, keep) {
   return lo;
 }
 
-// trees.bin unpacked in a worker (trees-unpack.js). Started from the script's text: a worker's
+// The trees' files unpacked in a worker (trees-unpack.js). Started from the script's text: a worker's
 // script must come from the page's own origin, and a page elsewhere may import these modules.
-// Where a worker can't be had, here.
-async function unpackTrees(trees, frame, kinds, script) {
-  const input = { buffer: trees.buffer, at: trees.at, squares: trees.head.squares, count: trees.head.count,
-    frame: [...frame.elements], cell: CELL, chunkKm: CHUNK_KM, thinWidest: THIN_WIDEST,
-    kinds: kinds.map((k) => ({ centre: k.impostor.centre, radius: k.impostor.radius, halfExt: k.impostor.halfExt,
-      leafMinY: k.leafMinY, modelRadius: k.modelRadius })) };
-  let worker = null;
+// Where a worker can't be had, here. Gives unpack(input) and end().
+async function createUnpacker() {
+  let worker;
   try {
-    const text = await script;
-    if (!text) throw new Error('could not load trees-unpack.js');
-    worker = new Worker(URL.createObjectURL(new Blob([text], { type: 'text/javascript' })), { type: 'module' });
-  } catch (err) {
-    console.warn(`no worker for the trees (${err.message}): unpacking them on the main thread`);
-    return (await import('./trees-unpack.js')).unpack(input);
-  }
-  try {
-    return await new Promise((done, fail) => {
-      worker.onmessage = ({ data }) => (data.error ? fail(new Error(data.error)) : done(data.out));
-      worker.onerror = (e) => fail(new Error(e.message || 'the trees\' worker failed'));
-      worker.postMessage(input, [input.buffer]);
+    const script = await fetch(new URL('./trees-unpack.js', import.meta.url));
+    if (!script.ok) throw new Error(`trees-unpack.js: ${script.status}`);
+    worker = new Worker(URL.createObjectURL(new Blob([await script.text()], { type: 'text/javascript' })), { type: 'module' });
+    // it says when it runs: a page's security policy can stop it after the constructor
+    await new Promise((ready, fail) => {
+      worker.onmessage = ready;
+      worker.onerror = (e) => fail(new Error(e.message || 'it did not start'));
     });
-  } finally {
-    worker.terminate();
+  } catch (err) {
+    worker?.terminate();
+    console.warn(`no worker for the trees (${err.message}): unpacking them on the main thread`);
+    const { unpack } = await import('./trees-unpack.js');
+    return { unpack, end() {} };
   }
+  // it answers in the order it was asked
+  const waiting = [];
+  let broken = null;
+  worker.onmessage = ({ data }) => {
+    const { done, fail } = waiting.shift();
+    if (data.error) fail(new Error(data.error)); else done(data.out);
+  };
+  worker.onerror = (e) => {
+    broken = new Error(e.message || 'the trees\' worker failed');
+    for (const { fail } of waiting.splice(0)) fail(broken);
+  };
+  return {
+    unpack: (input) => new Promise((done, fail) => {
+      if (broken) throw broken;
+      waiting.push({ done, fail });
+      worker.postMessage(input, [input.buffer]);
+    }),
+    end: () => worker.terminate(),
+  };
 }
 
-// `url`: trees.bin (build/trees.mjs), `modelsUrl`: the folder of the models (tree_models.mjs), `query`
+// Whether a file's trees are among the first: in view and within FIRST_REACH.
+function filesInView(files, frame, camera) {
+  const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+  const eye = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld), box = new THREE.Box3(), p = new THREE.Vector3();
+  return files.filter(({ squares }) => {
+    box.makeEmpty();
+    for (const [east, north, base] of squares) {
+      box.expandByPoint(p.set(1000 * east, 1000 * north, base));
+      box.expandByPoint(p.set(1000 * east + 1000, 1000 * north + 1000, base + 300));   // with its hills and trees
+    }
+    box.applyMatrix4(frame);
+    return box.distanceToPoint(eye) < FIRST_REACH && frustum.intersectsBox(box);
+  });
+}
+
+// `url`: trees.json (build/trees.mjs), `modelsUrl`: the folder of the models (tree_models.mjs), `query`
 // added to each file's address (the way past an old copy in the browser's cache).
-// Start low-priority data requests after the first tiles. Pictures and drawing wait for showAfter.
-export function createTrees({ url, modelsUrl, query = '', frame, renderer, extend, shade, invalidate, after, showAfter }) {
+// `after` starts the first trees, `fullAfter` the others, the full pictures and the 3D models; without `camera` all the files are first.
+export function createTrees({ url, modelsUrl, query = '', frame, renderer, extend, camera, shade, invalidate, after, fullAfter }) {
   const group = new THREE.Group();
   group.name = 'trees';
   group.matrixAutoUpdate = false;
-  const reveal = { value: 0 };
-  // The trees show once their pictures are in and on the GPU, as without them they would be missing
-  // or black, or after PICTURES_WAIT without those still to come. Where one is missing for good, a
-  // bark is drawn in a plain colour and a kind without its leaves or impostors is left out.
-  let built = false, picturesIn = false, revealStart = null;
-  const pictures = [], uploads = [];
+  // the first trees and the rest dissolve in when they are in, each with its own `reveal`
+  const stages = [0, 1].map(() => ({ reveal: { value: 0 }, start: null, meshes: [] }));
+  // Full pictures to give to the GPU, one a frame, as all at once would hold one up, and what to do once
+  // they are on it. The 3D models come after the last of them; if their leaves are missing for good, never.
+  // A missing bark is drawn in a plain colour, and a kind without its full impostors keeps the small ones.
+  const uploads = [];
+  let complete = false;
   // The leaves' and the impostors' colour pictures are taken premultiplied so smaller mip levels
   // don't blend in black; the impostors' normals (xyz in RGB) and depths (grey, one channel on the
   // GPU) are opaque and spread past each view's edge.
-  const texture = (name, kind, { onLoad, onMissing }) => {
-    const t = new THREE.Texture();
-    const picture = async () => {
-      const file = URL.createObjectURL(new Blob([await loadBinary(new URL(name + query, modelsUrl).href)]));
-      const image = () => new THREE.ImageLoader().loadAsync(file);
-      try {
-        // Decode the large atlases off the render path. For ImageBitmap the
-        // decoder, rather than WebGL, must flip and premultiply the pixels.
-        return await (name.startsWith('impostor-') && typeof createImageBitmap === 'function'
-          ? new THREE.ImageBitmapLoader().setOptions({
-            imageOrientation: 'flipY', premultiplyAlpha: kind === 'multiplied' ? 'premultiply' : 'none',
-          }).loadAsync(file).catch(image)
-          : image());
-      } finally { URL.revokeObjectURL(file); }
-    };
-    pictures.push(picture().catch((e) => {
-      console.warn(`no picture ${name} of the trees: ${e.message ?? 'not an image'}`);
-      return onMissing();
-    }).then((image) => {
-      if (!image) return;
-      t.image = image;
-      t.needsUpdate = true;
-      onLoad?.();
-      if (revealStart === null) uploads.push(t);
-      invalidate?.();
-    }));
-    t.colorSpace = kind === 'colour' ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-    if (kind === 'grey') t.format = THREE.RedFormat;
-    t.premultiplyAlpha = kind === 'multiplied';
-    t.anisotropy = kind === 'raw' || kind === 'grey' ? 1 : 4;
+  const decode = async (blob, kind) => {
+    const file = URL.createObjectURL(blob);
+    const image = () => new THREE.ImageLoader().loadAsync(file);
+    try {
+      // Decode the large atlases off the render path. For ImageBitmap the
+      // decoder, rather than WebGL, must flip and premultiply the pixels.
+      return await (kind.bitmap && typeof createImageBitmap === 'function'
+        ? new THREE.ImageBitmapLoader().setOptions({
+          imageOrientation: 'flipY', premultiplyAlpha: kind.multiplied ? 'premultiply' : 'none',
+        }).loadAsync(file).catch(image)
+        : image());
+    } finally { URL.revokeObjectURL(file); }
+  };
+  const texture = async (blob, kind) => {
+    const t = new THREE.Texture(await decode(blob, kind));
+    t.needsUpdate = true;
+    t.colorSpace = kind.srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    if (kind.grey) t.format = THREE.RedFormat;
+    t.premultiplyAlpha = Boolean(kind.multiplied);
+    t.anisotropy = kind.anisotropy ?? 1;
     return t;
   };
+  // null for a picture that is missing for good
+  const picture = async (name, kind) => {
+    try {
+      return await texture(new Blob([await loadBinary(new URL(name + query, modelsUrl).href)]), kind);
+    } catch (e) {
+      console.warn(`no picture ${name} of the trees: ${e.message ?? 'not an image'}`);
+      return null;
+    }
+  };
+  const uploaded = (textures) => {
+    invalidate?.();
+    return Promise.all(textures.map((texture) => new Promise((done) => uploads.push({ texture, done }))));
+  };
   let modelReach = MODEL_REACH;
-  const context = { reveal, extend, shade };
+  const context = (stage) => ({ reveal: stage.reveal, extend, shade });
 
   const blank = new THREE.Texture();
+  const atlasOf = ([colour, normals, depth], finest) => ({ treeColour: { value: colour }, treeNormals: { value: normals },
+    treeDepth: { value: depth }, treeFinest: { value: finest } });
   const retire = warmMaterials(group, [
-    modelMaterial({ map: blank }, false, context),
-    modelMaterial({ map: blank, alphaTest: 0.5, side: THREE.DoubleSide }, true, context),
-    impostorMaterial({ centre: [0, 0.5, 0], radius: 1 }, blank, blank, blank, context),
-    impostorMaterial({ centre: [0, 0.5, 0], radius: 1 }, blank, blank, blank, context, true),
+    modelMaterial({ map: blank }, false, context(stages[0])),
+    modelMaterial({ map: blank, alphaTest: 0.5, side: THREE.DoubleSide }, true, context(stages[0])),
+    impostorMaterial({ centre: [0, 0.5, 0], radius: 1 }, atlasOf([blank, blank, blank], 0), context(stages[0])),
+    impostorMaterial({ centre: [0, 0.5, 0], radius: 1 }, atlasOf([blank, blank, blank], 0), context(stages[0]), true),
   ]);
 
   // per kind, the meshes of bark and leaves that share their trees, and their triangle count
   const buckets = [];
-  let triangles, count = 0, foot, size, worldCentre, boundRadius, outerRadius, crownBaseY, kindOf, grid, gridMin, gridW, gridH, maxHeight = 0, maxTopY = -Infinity;
+  let triangles, foot, size, worldCentre, boundRadius, outerRadius, crownBaseY, kindOf;
   // each tree's level (0 = 3D model, 1 = impostor), fade state, inside-camera flag, and its impostor chunk & index
   let levelOf, fromOf, sinceOf, insideOf, chunkOf, impostorOf, markOf, markGen = 0;
-  // the impostors by CHUNK_KM square and kind: mesh, treeFar attribute, tree count, bounding sphere
+  // the files' grids of the trees near the camera (trees-unpack.js)
+  const grids = [];
+  // the impostors by file and kind: mesh, treeFar attribute, tree count, bounding sphere
   const chunks = [];
   const dirtyChunks = [];
 
-  const loading = Promise.resolve(after).then(async () => {
-    // Start the worker script with the data, so it costs no extra round trip afterwards.
-    const script = fetch(new URL('./trees-unpack.js', import.meta.url))
-      .then((r) => r.ok ? r.text() : null).catch(() => null);
-    const [trees, models] = await Promise.all([load(url + query), loadModels(new URL('models.bin' + query, modelsUrl).href)]);
-    // trees.bin (build/trees.mjs): by square, 12 bytes a tree: uint16 east and north in dm from the
-    // square's corner, the ground in cm above its base, the height in cm; uint8 crown's radius in
-    // dm, kind, variant (here only its turn), register
-    if (trees.head.version !== 2) throw new Error(`${url}: trees.bin of version ${trees.head.version}, not 2`);
-    count = trees.head.count;
-    const kinds = trees.head.kinds.map((name) => models.kinds.find((k) => k.name === name)
-      ?? (() => { throw new Error(`no model of the trees of kind ${name}`); })());
-    triangles = kinds.map((kind) => kind.triangles);
-    // Unpack in parallel with the preview. Its tiles get priority over the pictures.
-    const materialsOf = new Map(kinds.map((kind) => [kind, []])), leftOut = new Set();
-    const leaveOut = (kind) => {
-      leftOut.add(kind);
-      for (const m of materialsOf.get(kind)) m.visible = false;
-    };
-    const atlases = () => kinds.map((kind) => {
-      const atlas = (what, type) => texture(`impostor-${kind.name}-${what}.webp`, type, { onMissing: () => leaveOut(kind) });
-      const pictures = [atlas('colour', 'multiplied'), atlas('normal', 'raw'), atlas('depth', 'grey')];
-      return [false, true].map((far) => impostorMaterial(kind.impostor, ...pictures, context, far));
-    });
-    const [u, materials] = await Promise.all([
-      unpackTrees(trees, frame, kinds, script),
-      Promise.resolve(showAfter).then(atlases),
-    ]);
-    ({ foot, size, worldCentre, boundRadius, outerRadius, crownBaseY, kindOf, chunkOf, impostorOf,
-      gridMin, gridW, gridH, maxHeight, maxTopY } = u);
-    grid = { start: u.start, ids: u.ids, radius: u.radius, tallest: u.tallest, nearby: new Uint8Array(gridW * gridH) };
-    levelOf = new Uint8Array(count).fill(1);
-    fromOf = new Float32Array(count);
-    sinceOf = new Float64Array(count).fill(-Infinity);
-    insideOf = new Uint8Array(count);
-    markOf = new Uint32Array(count);
+  // the impostors: one 4-triangle convex tent for every tree (centre pushed forward toward the
+  // camera; the depth of each pixel is the leaf's, so crossing crowns meet leaf by leaf),
+  // a frustum-culled mesh per file and kind, sorted by rank; normalized Uint8 treeFar
+  const quad = new THREE.BufferGeometry()
+    .setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0, 0, 0, 1], 3))
+    .setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1], 3))
+    .setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1, 0.5, 0.5], 2))
+    .setIndex([0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4]);
 
-    // the impostors: one 4-triangle convex tent for every tree (centre pushed forward toward the
-    // camera; the depth of each pixel is the leaf's, so crossing crowns meet leaf by leaf),
-    // a frustum-culled mesh per CHUNK_KM square and kind, sorted by rank; normalized Uint8 treeFar
-    const quad = new THREE.BufferGeometry()
-      .setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0, 0, 0, 1], 3))
-      .setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1], 3))
-      .setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1, 0.5, 0.5], 2))
-      .setIndex([0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4]);
+  // a file's trees as trees-unpack.js gives them, the first of them the city's `first`th
+  function add(u, first, kinds, materials, stage) {
+    foot.set(u.foot, 3 * first); size.set(u.size, 3 * first); worldCentre.set(u.worldCentre, 3 * first);
+    boundRadius.set(u.boundRadius, first); outerRadius.set(u.outerRadius, first); crownBaseY.set(u.crownBaseY, first);
+    kindOf.set(u.kindOf, first); impostorOf.set(u.impostorOf, first);
+    for (let i = 0; i < u.chunkOf.length; i++) chunkOf[first + i] = chunks.length + u.chunkOf[i];
+    grids.push({ ...u.grid, nearby: new Uint8Array(u.grid.w * u.grid.h) });
     for (const c of u.chunks) {
       const k = c.kind, m = c.rank.length;
       const box = new THREE.Box3(new THREE.Vector3(...c.min), new THREE.Vector3(...c.max));
@@ -538,27 +550,26 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       mesh.name = `trees: ${kinds[k].name}, far`;
       mesh.userData.outside = true;
       mesh.raycast = () => {};
-      mesh.visible = false;   // until the trees show
+      mesh.visible = stage.start !== null;   // else once its stage shows
       group.add(mesh);
+      stage.meshes.push(mesh);
       let tallest = 0;
       for (let i = 1; i < c.size.length; i += 3) tallest = Math.max(tallest, c.size[i]);
       chunks.push({ mesh, far, materials: materials[k], alone: SINGLE_FRAME_DIST * tallest, rank: c.rank, n: m, sphere: g.boundingSphere, first: m, last: -1 });
     }
+    stale = true;   // how many of each to draw
+    invalidate?.();
+  }
+  function show(stage) {
+    stage.start = performance.now();
+    for (const mesh of stage.meshes) mesh.visible = true;
+    stale = true;
+    invalidate?.();
+  }
 
-    // the 3D models: their trees are filled in by update()
-    const barks = {}, barkClones = {}, leaves = {};
-    for (const kind of kinds) {
-      const barkMap = barks[kind.bark] ??= Object.assign(texture(`bark-${kind.bark}.jpg`, 'colour', {
-        onLoad: () => { for (const c of barkClones[kind.bark]) c.needsUpdate = true; },
-        onMissing: () => plainPicture(BARK),
-      }), { wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping });
-      const bark = barkMap.clone();
-      bark.repeat.set(1, kind.barkRepeat);
-      bark.version = 0;   // nothing to draw until the picture is in
-      (barkClones[kind.bark] ??= []).push(bark);
-      const leafMap = leaves[kind.leaves] ??= texture(`leaves-${kind.leaves}.webp`, 'multiplied', {
-        onMissing: () => kinds.filter((other) => other.leaves === kind.leaves).forEach(leaveOut),
-      });
+  // the 3D models: their trees are filled in by update()
+  function addModels(kinds, barks, leaves) {
+    kinds.forEach((kind, k) => {
       const capacity = 256;
       const bucket = { capacity, n: 0, prevN: 0, dirty: false, prevIds: new Int32Array(capacity).fill(-1),
         box: new THREE.Box3(), sphere: new THREE.Sphere(), meshes: [], attributes: {
@@ -567,8 +578,8 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
         treeFade: new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1).setUsage(THREE.DynamicDrawUsage),
       } };
       for (const [part, material] of [
-        ['bark', modelMaterial({ map: bark }, false, context)],
-        ['leaves', modelMaterial({ map: leafMap, color: new THREE.Color(kind.leafTint), alphaTest: 0.5, side: THREE.DoubleSide }, true, context)],
+        ['bark', modelMaterial({ map: barks[k] }, false, context(stages[0]))],
+        ['leaves', modelMaterial({ map: leaves[kind.leaves], color: new THREE.Color(kind.leafTint), alphaTest: 0.5, side: THREE.DoubleSide }, true, context(stages[0]))],
       ]) {
         const g = new THREE.InstancedBufferGeometry();
         const source = kind.model[part];
@@ -583,19 +594,113 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
         mesh.userData.outside = true;
         mesh.raycast = () => {};
         bucket.meshes.push(mesh);
-        materialsOf.get(kind).push(material);
         group.add(mesh);
       }
       buckets.push(bucket);
-    }
-    kinds.forEach((kind, k) => materialsOf.get(kind).push(...materials[k]));
-    leftOut.forEach(leaveOut);
-    built = true;
-    Promise.race([Promise.all(pictures), new Promise((done) => setTimeout(done, PICTURES_WAIT))]).then(() => {
-      picturesIn = true;
+    });
+    stale = true;
+  }
+
+  const ATLASES = [['colour', { multiplied: true, bitmap: true, anisotropy: 4 }], ['normal', { bitmap: true }], ['depth', { grey: true, bitmap: true }]];
+  // the full pictures in place of the small ones, and the 3D models
+  async function sharpen(kinds, atlases) {
+    const named = async (names, kind, file) => Object.fromEntries(await Promise.all([...new Set(names)].map(async (name) => [name, await picture(file(name), kind)])));
+    const impostors = kinds.map(async (kind, k) => {
+      const full = await Promise.all(ATLASES.map(([what, type]) => picture(`impostor-${kind.name}-${what}.webp`, type)));
+      if (full.includes(null)) return;
+      await uploaded(full);
+      for (const [name, { value }] of Object.entries(atlasOf(full, 0))) {
+        atlases[k][name].value.dispose?.();   // treeFinest is a number
+        atlases[k][name].value = value;
+      }
       invalidate?.();
     });
-    invalidate?.();
+    const [barks, leaves] = await Promise.all([
+      named(kinds.map((kind) => kind.bark), { srgb: true, anisotropy: 4 }, (name) => `bark-${name}.jpg`),
+      named(kinds.map((kind) => kind.leaves), { multiplied: true, anisotropy: 4 }, (name) => `leaves-${name}.webp`),
+      ...impostors,
+    ]);
+    if (Object.values(leaves).includes(null)) return;
+    for (const name in barks) {
+      barks[name] ??= Object.assign(new THREE.CanvasTexture(plainPicture(BARK)), { colorSpace: THREE.SRGBColorSpace });
+      barks[name].wrapS = barks[name].wrapT = THREE.RepeatWrapping;
+    }
+    // each kind's bark repeats its own way, sharing the picture: cloned before the upload, as cloning marks the picture as new
+    const kindBarks = kinds.map((kind) => {
+      const bark = barks[kind.bark].clone();
+      bark.repeat.set(1, kind.barkRepeat);
+      return bark;
+    });
+    await uploaded([...Object.values(barks), ...Object.values(leaves)]);
+    addModels(kinds, kindBarks, leaves);
+  }
+
+  async function load(unpacking) {
+    const fetchFile = ({ file }, priority) => loadBinary(new URL(file, url).href + query, priority);
+    const listing = loadBinary(url + query, 'auto').then((buffer) => {
+      const list = JSON.parse(new TextDecoder().decode(buffer));
+      if (list.version !== 3) throw new Error(`${url}: trees.json of version ${list.version}, not 3`);
+      const inView = camera ? filesInView(list.files, frame, camera) : [];
+      for (const file of inView.length ? inView : list.files) {
+        file.buffer = fetchFile(file, 'auto');
+        file.buffer.catch(() => {});   // for loadStage to report
+      }
+      return list;
+    });
+    const [list, models] = await Promise.all([listing, loadModels(new URL('models.bin' + query, modelsUrl).href)]);
+    const { files } = list;
+    const kinds = list.kinds.map((name) => models.kinds.find((k) => k.name === name)
+      ?? (() => { throw new Error(`no model of the trees of kind ${name}`); })());
+    triangles = kinds.map((kind) => kind.triangles);
+    let count = 0;
+    for (const file of files) {
+      file.first = count;
+      file.count = file.squares.reduce((n, [, , , m]) => n + m, 0);
+      count += file.count;
+    }
+    [foot, size, worldCentre] = [0, 1, 2].map(() => new Float32Array(3 * count));
+    [boundRadius, outerRadius, crownBaseY] = [0, 1, 2].map(() => new Float32Array(count));
+    kindOf = new Uint8Array(count);
+    chunkOf = new Uint16Array(count);
+    impostorOf = new Uint32Array(count);
+    levelOf = new Uint8Array(count).fill(1);
+    fromOf = new Float32Array(count);
+    sinceOf = new Float64Array(count).fill(-Infinity);
+    insideOf = new Uint8Array(count);
+    markOf = new Uint32Array(count);
+    const forUnpacking = kinds.map((k) => ({ centre: k.impostor.centre, radius: k.impostor.radius, halfExt: k.impostor.halfExt,
+      leafMinY: k.leafMinY, modelRadius: k.modelRadius }));
+    const atlases = await Promise.all(kinds.map(async (kind) =>
+      atlasOf(await Promise.all(ATLASES.map(([what, type]) => texture(kind.small[what], type))), Math.log2(models.small))));
+    const { unpack } = await unpacking;
+    // Shows a stage once its files are in, or after a while without some of them. Gives a promise of them all.
+    const loadStage = async (stage, some) => {
+      // for each stage, a kind's near and far material, with the pictures shared
+      const materials = kinds.map((kind, k) => [false, true].map((far) => impostorMaterial(kind.impostor, atlases[k], context(stage), far)));
+      const loads = some.map(async (file) => {
+        const { squares, first, count } = file, buffer = await (file.buffer ?? fetchFile(file, 'low'));
+        add(await unpack({ buffer, squares, count, first, frame: [...frame.elements], cell: CELL, thinWidest: THIN_WIDEST, kinds: forUnpacking }),
+          first, kinds, materials, stage);
+      });
+      const all = Promise.allSettled(loads);
+      const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+      await Promise.race([all, wait(STAGE_WAIT_FIRST), Promise.any(loads).then(() => wait(STAGE_WAIT), () => {})]);
+      show(stage);
+      return { all };
+    };
+    const now = files.filter((file) => file.buffer), later = files.filter((file) => !file.buffer);
+    const near = await loadStage(stages[0], now);
+    await fullAfter;
+    sharpen(kinds, atlases).catch((e) => console.warn(`the trees stay coarse: ${e.message}`))
+      .finally(() => { complete = true; invalidate?.(); });
+    const rest = await loadStage(stages[1], later);
+    // the others show all the same
+    for (const { reason } of [...await near.all, ...await rest.all]) if (reason) throw reason;
+  }
+  const loading = Promise.resolve(after).then(async () => {
+    const unpacking = createUnpacker();
+    unpacking.catch(() => {});   // for load() to report
+    try { await load(unpacking); } finally { (await unpacking).end(); }
   });
 
   let stale = true, snap = true, fading = false, active = [], nearBuf = [];
@@ -663,17 +768,18 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       nearBuf.length = 0;
       markGen++;
       const farDist = modelReach, farHyst = farDist * (1 + HYSTERESIS);
-      const reach = farHyst * maxHeight;
       candidates.length = 0;
       trisAt.fill(0);
       const step = farHyst / BINS;
       const invStep = 1 / step;
       const ex = eye.x, ey = eye.y, ez = eye.z;
-      if (ey - maxTopY <= reach) {
-        const c0 = Math.max(0, Math.floor((ex - reach - gridMin[0]) / CELL)), c1 = Math.min(gridW - 1, Math.floor((ex + reach - gridMin[0]) / CELL));
-        const r0 = Math.max(0, Math.floor((ez - reach - gridMin[1]) / CELL)), r1 = Math.min(gridH - 1, Math.floor((ez + reach - gridMin[1]) / CELL));
+      for (const grid of buckets.length ? grids : []) {
+        const reach = farHyst * grid.maxHeight, [x0, z0] = grid.min;
+        if (ey - grid.maxTopY > reach) continue;
+        const c0 = Math.max(0, Math.floor((ex - reach - x0) / CELL)), c1 = Math.min(grid.w - 1, Math.floor((ex + reach - x0) / CELL));
+        const r0 = Math.max(0, Math.floor((ez - reach - z0) / CELL)), r1 = Math.min(grid.h - 1, Math.floor((ez + reach - z0) / CELL));
         for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
-          const cell = r * gridW + c;
+          const cell = r * grid.w + c;
           const start = grid.start[cell], end = grid.start[cell + 1];
           if (start === end) continue;
           // Reject a whole cell only if even its tallest tree is out of reach.
@@ -805,29 +911,27 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
 
   return {
     group,
+    // all the trees in, though not yet their full pictures
     loaded: loading,
-    // the trees' pictures loaded too
-    get textures() { return loading.then(() => Promise.all(pictures)); },
-    // built, but their pictures still to come or the trees to dissolve in
-    get loading() { return built && reveal.value < 1; },
+    // the full pictures still to come, or the trees to dissolve in or be sorted into their levels
+    get loading() { return stages[0].start !== null && !(complete && !stale && stages.every(({ reveal }) => reveal.value >= 1)); },
     // before a frame is drawn: the models near the camera; true while trees dissolve, into the
     // view or into another level, so that the frames keep coming
     update(camera) {
       retire();
-      if (revealStart === null) {
-        // a picture a frame, as all at once would hold one up
-        if (uploads.length) {
-          renderer.initTexture(uploads.shift());
-          return true;
-        }
-        if (!built || !picturesIn) return false;
-        revealStart = performance.now();
-        for (const { mesh } of chunks) mesh.visible = true;
+      const upload = uploads.shift();
+      if (upload) {
+        renderer.initTexture(upload.texture);
+        upload.done();
       }
-      const fading = fill(camera);
-      if (reveal.value >= 1) return fading;
-      reveal.value = Math.min(1, (performance.now() - revealStart) / REVEAL_MS);
-      return true;
+      if (stages[0].start === null) return false;
+      let busy = fill(camera) || Boolean(upload);
+      for (const { reveal, start } of stages) {
+        if (start === null || reveal.value >= 1) continue;
+        reveal.value = Math.min(1, (performance.now() - start) / REVEAL_MS);
+        busy = true;
+      }
+      return busy;
     },
     // how far the 3D models reach, in tree heights; the trees go to their levels at
     // once (for comparing the levels)
