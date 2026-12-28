@@ -1,7 +1,7 @@
 // How long the city takes to come up, and what it waits for: each run loads the page anew, cold
 // (the browser's cache off) or warm (--warm, the cache from the run before), and says when the
-// tileset came, the first tile was drawn and every tile of the start view was in, what was
-// downloaded (by kind, bytes as sent over the wire) and how long the main thread was busy.
+// tileset came, the first tile, the buildings, the trees and the lamps were drawn, the first view was
+// in and everything had loaded, what was downloaded (by kind, bytes as sent over the wire) and how long the main thread was busy.
 //
 //   nix develop -c node tools/startup.mjs URL --runs=3 --throttle=4g
 //   node tools/startup.mjs URL --cdp=http://localhost:9222    # the front tab of a browser running already
@@ -41,6 +41,19 @@ const PROBE = `(() => {
       m.city ??= t;
       if (sample.tileset) m.tileset ??= t;
       if (sample.preview) m.firstTile ??= t;
+      // the buildings drawn where the camera looks: a mesh of them over that point
+      if (!m.buildings) for (const { engineData: { scene } } of city.tiles.visibleTiles) scene?.traverse((o) => {
+        if (o.name !== 'city: buildings') return;
+        o.geometry.boundingBox ?? o.geometry.computeBoundingBox();
+        const { min, max } = o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld), at = bern3d.controls.target;
+        if (at.x >= min.x && at.x <= max.x && at.z >= min.z && at.z <= max.z) m.buildings = t;
+      });
+      // the first view in, which then sharpens (city.js)
+      if (city.tiles.errorTarget <= 1) m.view ??= t;
+      // the trees and lamps drawn, by the names of their meshes
+      const drawn = (layer, name) => layer?.group.children.some((o) => o.visible && o.name.startsWith(name));
+      if (drawn(city.trees, 'trees: ')) m.trees ??= t;
+      if (drawn(city.lamps, 'lamps: ')) m.lamps ??= t;
       if (!sample.loaded) calm = null;
       else if (m.tileset) calm ??= t;
       // loaded once nothing has loaded for a second
@@ -151,8 +164,8 @@ for (let run = 0; run < Number(runs) + (warm ? 1 : 0); run++) {
     protocols: [...new Set(all.map((r) => r.protocol).filter(Boolean))], errors: [...errors],
     list: all.map((r) => ({ url: r.url, status: r.status, failed: r.failed, start: (r.start - t0) * 1000, end: (r.end - t0) * 1000, bytes: r.bytes })) };
   results.push(result);
-  console.log(`run ${result.run}: city made ${s(m.city)}, tileset ${s(m.tileset)}, first tile ${s(m.firstTile)}, `
-    + `loaded ${s(m.loaded)} s; ${all.length} requests${lost.length ? ` (${lost.length} failed, the first ${lost[0].url}: ${lost[0].failed})` : ''}, ${mb(result.bytes)} MB, main thread in long tasks ${s(busy)} s`
+  console.log(`run ${result.run}: city made ${s(m.city)}, tileset ${s(m.tileset)}, first tile ${s(m.firstTile)}, buildings ${s(m.buildings)}, `
+    + `trees ${s(m.trees)}, lamps ${s(m.lamps)}, view ${s(m.view)}, loaded ${s(m.loaded)} s; ${all.length} requests${lost.length ? ` (${lost.length} failed, the first ${lost[0].url}: ${lost[0].failed})` : ''}, ${mb(result.bytes)} MB, main thread in long tasks ${s(busy)} s`
     + `${errors.length ? `; ${errors.length} errors, the first: ${errors[0].split('\n')[0]}` : ''}`);
   // the page's own marks (performance.mark), such as the steps of its start
   if (Object.keys(state?.page ?? {}).length) console.log(`  marks: ${Object.entries(state.page).map(([k, t]) => `${k} ${s(t)}`).join(', ')}`);
@@ -168,7 +181,7 @@ const median = (xs) => {
 if (results.length > 1) {
   const med = (k) => s(median(results.map((r) => r.marks[k])));
   console.log(`median of ${results.length} ${warm ? 'warm' : 'cold'} runs: `
-    + `tileset ${med('tileset')}, first tile ${med('firstTile')}, loaded ${med('loaded')} s, `
+    + `tileset ${med('tileset')}, first tile ${med('firstTile')}, buildings ${med('buildings')}, trees ${med('trees')}, lamps ${med('lamps')}, view ${med('view')}, loaded ${med('loaded')} s, `
     + `long tasks ${s(median(results.map((r) => r.longTasksMs)))} s, ${mb(median(results.map((r) => r.bytes)))} MB`);
 }
 if (json) writeFileSync(json, JSON.stringify(results, null, 1));

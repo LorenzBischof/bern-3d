@@ -41,8 +41,9 @@ export function plainPicture(colour) {
   return plain.canvas;
 }
 
-export async function loadBinary(url) {
-  const buffer = await fetchAgain(url, { priority: 'low' }, (response) => (response.ok ? response.arrayBuffer() : response));
+// `priority` 'auto' is the tiles' own.
+export async function loadBinary(url, priority = 'low') {
+  const buffer = await fetchAgain(url, { priority }, (response) => (response.ok ? response.arrayBuffer() : response));
   if (buffer instanceof Response) throw new Error(`${url}: ${buffer.status}`);
   return buffer;
 }
@@ -62,7 +63,7 @@ export function fileCount(buffer, magic, name, version = 1) {
   return view.getUint32(8, true);
 }
 
-// Tree files start directly with the JSON length.
+// models.bin starts directly with the JSON length.
 export function jsonHeader(buffer, magic, name) {
   const offset = magic ? 12 : 4;
   const length = magic ? fileCount(buffer, magic, name) : new DataView(buffer).getUint32(0, true);
