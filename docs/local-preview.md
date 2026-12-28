@@ -1,7 +1,7 @@
 # A small build to develop with
 
-The whole city takes a full build: about ten minutes on four cores, some 5 GB of memory and a
-site of some 480 MB ([development.md](development.md), "Building"). To work on how something
+The whole city takes a full build: about ten minutes on four cores and some 5 GB of memory
+([development.md](development.md), "Building"). To work on how something
 looks or behaves, a few of the city's squares of 1 km are often enough. `--area` builds only
 those, into an output of its own:
 
@@ -23,18 +23,18 @@ Aare, the bear park and the rose garden, the register's trees and the scan's, an
 squares of `tiles/made/ground/` can be given, named as its files are (`E-N`, in km of LV95); the build
 stops at a name it doesn't have.
 
-The two squares build in about a minute, in some 0.9 GB of memory, to a site of some 70 MB
+The two squares build in about a minute, in some 0.9 GB of memory
 (measured on four cores, without the tile cache):
 
 | | full build | `--area`, two squares |
 |---|---|---|
 | time, memory | 9 to 11 min, 4.8 GB | 54 s, 0.9 GB |
-| the city's tiles (250 m to 2 km) | 1795 tiles, 422 MB | 60 tiles, 18 MB |
-| the land round the city (4 to 128 km) | 403 tiles, 31 MB | 387 tiles, 31 MB |
+| the city's tiles (250 m to 2 km) | 1968 tiles, 214 MB | 60 tiles, 12 MB |
+| the land round the city (4 to 128 km) | 404 tiles, 16 MB | 387 tiles, 16 MB |
 | trees | 397 000, 4.8 MB | 6 700, 0.1 MB |
 | tracks, timetable, lamps, mountains, tree models | 13 MB | 13 MB |
 | the buildings' shadows | 10 MB | 1 MB |
-| the site with its page | 487 MB | 71 MB |
+| the site with its page | 260 MB | 45 MB |
 
 ## What it leaves out
 

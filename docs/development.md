@@ -187,7 +187,7 @@ Pictures that differ never fail: look at them and say whether the change is mean
 
 It takes about 5 minutes, 8 when something looks slower and is measured again, and 8 more for
 each state of `tiles/` and `build/` it hasn't built yet (kept in `~/.cache/bern-3d/gpu-check`,
-four of them, some 450 MB each). `--only=shots` or `--only=smoke,speed` runs a part, `--base=REF`
+four of them, some 260 MB each). `--only=shots` or `--only=smoke,speed` runs a part, `--base=REF`
 compares with another commit, and `--out=DIR` says where the pictures go. It refuses to run without a GPU
 (an agent's sandbox may hide it: start it outside). Leave the GPU alone meanwhile.
 

@@ -57,12 +57,21 @@ export function waterMesh(parts) {
   return { name: 'water', position, normal, colour, water, index, extras: { layer: 'water' } };
 }
 
-// A mesh's corners in the order its triangles first use them, its triangles (but for the
-// buildings', which stay in order, each building's after the last) in the order the GPU's vertex
-// cache takes them best: the same mesh, which the GPU draws faster and meshopt compresses better.
+// A mesh with its triangles in the order meshopt compresses best, and its corners in the order they first use
+// them: the same mesh. The buildings' triangles are ordered each building on its own, as they follow each other
+// (their corners do too, buildingsMesh). The GPU's vertex cache takes that order nearly as well as its own best, for which
+// the land's grids are ordered: they would have 20% more corners to shade, the preview's 60%, the city's ground has 5%.
 function reorder(m) {
-  const index = Uint32Array.from(m.index);
-  const [remap, vertices] = MeshoptEncoder.reorderMesh(index, m.name !== 'buildings', false);
+  const index = Uint32Array.from(m.index), remap = new Uint32Array(m.position.length / 3).fill(0xffffffff), { first = [0] } = m.extras;
+  let vertices = 0;
+  first.forEach((from, i) => {
+    const part = index.subarray(3 * from, 3 * (first[i + 1] ?? index.length / 3)), lowest = part.reduce((a, b) => Math.min(a, b), Infinity);
+    const own = part.map((v) => v - lowest);   // reorderMesh takes corners numbered from 0
+    const [order, count] = MeshoptEncoder.reorderMesh(own, true, m.name !== 'land');
+    order.forEach((to, v) => { if (to !== 0xffffffff) remap[lowest + v] = vertices + to; });
+    part.set(own.map((v) => vertices + v));
+    vertices += count;
+  });
   const out = { ...m, index };
   for (const [key, size] of [['position', 3], ['normal', 3], ['colour', 4], ['uv', 2], ['water', 3], ['window', 2], ['facade', 4], ['facade2', 4]]) {
     if (!m[key]) continue;
@@ -75,31 +84,57 @@ function reorder(m) {
   return out;
 }
 
+// Floats as whole multiples of `step`, a power of two, the way meshopt's exponential filter takes them: the
+// multiple in 24 bits and the power in 8. (Its own encodeFilterExp picks the power by the values' size.)
+function rounded(values, step) {
+  const power = (Math.log2(step) & 0xff) << 24, out = new Int32Array(values.length);
+  for (let i = 0; i < values.length; i++) {
+    const multiple = Math.round(values[i] / step);
+    if (!(Math.abs(multiple) < 2 ** 23)) throw new Error(`${values[i]} doesn't fit into 24 bits in steps of ${step}`);
+    out[i] = power | (multiple & 0xffffff);
+  }
+  return out;
+}
+
+// Normals as meshopt's octahedral filter takes them, 8 bits a part (up to 1.2° off): 10 would add 4% to a
+// tile and change its colours by one level of 255, in low sun too.
+function octahedral(normal) {
+  const count = normal.length / 3, out = new Float32Array(4 * count);
+  for (let v = 0; v < count; v++) out.set(normal.subarray(3 * v, 3 * v + 3), 4 * v);
+  return MeshoptEncoder.encodeFilterOct(out, count, 4, 8);
+}
+
+const FINE = 1 / 256;   // of a window's column or storey (_WINDOW), of a m/s (_WATER)
+
 // A binary glTF of meshes ({name, position, normal?, colour, uv?, image?, quantize?, water?, index,
 // extras}), a node and a primitive each; a mesh with an `image` (a WebP) has it as its material's colour
-// texture. With `quantize` (KHR_mesh_quantization), the positions are 16-bit steps across the mesh's box,
-// which its node scales back (a step under half a millimetre on a sculpture), the normals 8-bit and the
-// uv 16-bit. Every buffer view but the images' is compressed without loss (KHR_meshopt_compression,
-// vertex codec 1): some 44% of the bytes, decoded in the viewer's workers to exactly these values.
-// MeshoptEncoder.ready has to have resolved.
-export function glb(meshes) {
+// texture. Most of a float's bits are noise that doesn't compress, so the positions are rounded to `step` m, a
+// power of two, so that corners two squares share stay in one place, and the water's and windows' floats to
+// FINE. With `quantize`, for a mesh with uv, the positions are 16-bit steps across the mesh's box instead,
+// which its node scales back (a step under half a millimetre on a sculpture), and the uv 16-bit. Every buffer
+// view but the images' is compressed (KHR_meshopt_compression, vertex codec 1) and decoded in the viewer's
+// workers. MeshoptEncoder.ready has to have resolved.
+export function glb(meshes, step) {
   const parts = [], accessors = [], bufferViews = [];
   let length = 0, full = 0;
-  const add = (array, target, accessor, stride) => {
+  const add = (array, target, accessor, stride, filter) => {
     const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
     const count = bytes.length / stride, mode = target === 34963 ? 'TRIANGLES' : 'ATTRIBUTES';
     const packed = MeshoptEncoder.encodeGltfBuffer(bytes, count, stride, mode, 1);
     bufferViews.push({ buffer: 1, byteOffset: full, byteLength: bytes.length, ...(mode === 'ATTRIBUTES' && { byteStride: stride }), target,
-      extensions: { KHR_meshopt_compression: { buffer: 0, byteOffset: length, byteLength: packed.length, byteStride: stride, count, mode } } });
+      extensions: { KHR_meshopt_compression: { buffer: 0, byteOffset: length, byteLength: packed.length, byteStride: stride, count, mode, ...(filter && { filter }) } } });
     parts.push([length, packed]);
     length += packed.length + (-packed.length & 3);
     full += bytes.length + (-bytes.length & 3);
     accessors.push({ bufferView: bufferViews.length - 1, ...accessor });
     return accessors.length - 1;
   };
+  const floats = (array, size, to, accessor) =>
+    add(rounded(array, to), 34962, { componentType: 5126, count: array.length / size, type: `VEC${size}`, ...accessor }, 4 * size, 'EXPONENTIAL');
   // the generator names the command that builds the tiles
-  const json = { asset: { version: '2.0', generator: 'build/build.mjs' }, extensionsUsed: ['KHR_meshopt_compression'],
-    extensionsRequired: ['KHR_meshopt_compression'], scene: 0, scenes: [{ nodes: [] }], nodes: [], meshes: [] };
+  const extensions = ['KHR_meshopt_compression', ...(meshes.some((m) => m.normal) ? ['KHR_mesh_quantization'] : [])];
+  const json = { asset: { version: '2.0', generator: 'build/build.mjs' }, extensionsUsed: extensions,
+    extensionsRequired: extensions, scene: 0, scenes: [{ nodes: [] }], nodes: [], meshes: [] };
   let triangles = 0;
   for (const m of meshes.map(reorder)) {
     const vertices = m.position.length / 3, min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
@@ -110,30 +145,25 @@ export function glb(meshes) {
     const node = { name: m.name };
     const attributes = {};
     if (m.quantize) {
-      for (const name of ['KHR_mesh_quantization']) if (!json.extensionsUsed.includes(name)) json.extensionsUsed.push(name), json.extensionsRequired.push(name);
       const step = Math.max(...max.map((x, k) => x - min[k]), 1e-6) / 32767;
-      const position = new Int16Array(4 * vertices), normal = new Int8Array(4 * vertices), uv = new Uint16Array(2 * vertices);
+      const position = new Int16Array(4 * vertices), uv = new Uint16Array(2 * vertices);
       for (let v = 0; v < vertices; v++) {
-        for (let k = 0; k < 3; k++) {
-          position[4 * v + k] = Math.round((m.position[3 * v + k] - min[k]) / step);
-          normal[4 * v + k] = Math.round(m.normal[3 * v + k] * 127);
-        }
+        for (let k = 0; k < 3; k++) position[4 * v + k] = Math.round((m.position[3 * v + k] - min[k]) / step);
         for (let k = 0; k < 2; k++) uv[2 * v + k] = Math.round(Math.min(Math.max(m.uv[2 * v + k], 0), 1) * 65535);
       }
       const qmax = max.map((x, k) => Math.round((x - min[k]) / step));
       attributes.POSITION = add(position, 34962, { componentType: 5122, count: vertices, type: 'VEC3', min: [0, 0, 0], max: qmax }, 8);
-      attributes.NORMAL = add(normal, 34962, { componentType: 5120, normalized: true, count: vertices, type: 'VEC3' }, 4);
       attributes.TEXCOORD_0 = add(uv, 34962, { componentType: 5123, normalized: true, count: vertices, type: 'VEC2' }, 4);
       Object.assign(node, { translation: min, scale: [step, step, step] });
     } else {
-      attributes.POSITION = add(m.position, 34962, { componentType: 5126, count: vertices, type: 'VEC3', min, max }, 12);
-      if (m.normal) attributes.NORMAL = add(m.normal, 34962, { componentType: 5126, count: vertices, type: 'VEC3' }, 12);
-      if (m.uv) attributes.TEXCOORD_0 = add(m.uv, 34962, { componentType: 5126, count: vertices, type: 'VEC2' }, 8);
+      const near = (x) => Math.round(x / step) * step;
+      attributes.POSITION = floats(m.position, 3, step, { min: min.map(near), max: max.map(near) });
     }
+    if (m.normal) attributes.NORMAL = add(octahedral(m.normal), 34962, { componentType: 5120, normalized: true, count: vertices, type: 'VEC3' }, 4, 'OCTAHEDRAL');
     attributes.COLOR_0 = add(m.colour, 34962, { componentType: 5121, normalized: true, count: vertices, type: 'VEC4' }, 4);
-    if (m.water) attributes._WATER = add(m.water, 34962, { componentType: 5126, count: vertices, type: 'VEC3' }, 12);
+    if (m.water) attributes._WATER = floats(m.water, 3, FINE);
     if (m.window) {
-      attributes._WINDOW = add(m.window, 34962, { componentType: 5126, count: vertices, type: 'VEC2' }, 8);
+      attributes._WINDOW = floats(m.window, 2, FINE);
       attributes._FACADE = add(m.facade, 34962, { componentType: 5121, count: vertices, type: 'VEC4' }, 4);
       attributes._FACADE2 = add(m.facade2, 34962, { componentType: 5121, count: vertices, type: 'VEC4' }, 4);
     }
@@ -142,7 +172,7 @@ export function glb(meshes) {
     const primitive = { attributes, indices };
     if (m.image) {
       // the WebP as it is, in the binary chunk, outside the compression's extension
-      for (const name of ['EXT_texture_webp']) if (!json.extensionsUsed.includes(name)) json.extensionsUsed.push(name), json.extensionsRequired.push(name);
+      if (!extensions.includes('EXT_texture_webp')) extensions.push('EXT_texture_webp');
       bufferViews.push({ buffer: 0, byteOffset: length, byteLength: m.image.length });
       parts.push([length, m.image]);
       length += m.image.length + (-m.image.length & 3);
