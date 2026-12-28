@@ -2,8 +2,14 @@
 operator, the kind of line and the line, from the operators' published fleet allocations; where a line has more than one kind, the trip's hash picks one. Each is
 'model livery units', the model's name in the viewer's vehicles.js."""
 
-# BERNMOBIL's double-articulated trolleybuses (Hess lighTram 25) run on 12 and 20
-DOUBLE = {'12', '20'}
+# BERNMOBIL's buses by line, as bernmobil.ch has them for the timetable from 13 December 2026, but 11, 12 and 20 from
+# photos of 2026, 26, 30 and 160 from when the midibuses were bought (2017). 16, 31 and 32 have the Irizar only in part;
+# the other kind there is a guess. The lines not named (15, the night lines) have the articulated Volvo.
+BERNMOBIL = {'10': ['lightram-2'], '11': ['swisstrolley'], '12': ['swisstrolley'], '20': ['lightram'],
+             '17': ['lightram-19'], '19': ['irizar-18'], '21': ['irizar-18'],
+             '22': ['irizar-12'], '27': ['irizar-12'], '28': ['irizar-12'], '29': ['irizar-12'],
+             '16': ['irizar-12', 'citaro-k'], '31': ['irizar-12', 'volvo-12'], '32': ['irizar-12', 'volvo-12'],
+             '26': ['citaro-k'], '30': ['citaro-k'], '160': ['citaro-k']}
 # BLS's S-Bahn lines by unit: the double-deck MUTZ, and the single-deck MIKA and NINA
 BLS = {'S1': 'mutz', 'S3': 'mutz', 'S31': 'mutz', 'S6': 'mutz', 'S2': 'mika', 'S4': 'mika', 'S5': 'nina',
        'S44': 'nina', 'S52': 'nina', 'S51': 'mutz', 'S11': 'mutz', 'S22': 'mutz'}
@@ -31,9 +37,8 @@ def vehicle(route, trip, h):
         return ('tramlink' if h % 2 else 'combino') + ' bernmobil 1'
     if mode == 'bus':
         if op.startswith('Städtische Verkehrsbetriebe Bern'):
-            if line in DOUBLE:
-                return 'lightram bernmobil 1'
-            return 'citaro-g bernmobil 1'
+            models = BERNMOBIL.get(line, ['volvo-18'])
+            return f'{models[h % len(models)]} bernmobil 1'
         if op.startswith('PostAuto'):
             return 'citaro-g postauto 1'
         if 'RBS' in op:

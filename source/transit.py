@@ -33,12 +33,14 @@ from transit_vehicles import vehicle
 
 MAGIC, VERSION = b'CTRN', 1
 STEP = 8          # m: the most between two points of a way, for its heights
+BUS_STEP = 2      # and of a bus's, which rounded() moves: with fewer a corner stays one
 FLATTEN = 0.08    # m: points closer than this to the line between their neighbours are left out
 FAR_FLATTEN = 1.0 # m: the same in plan for those FAR_OUT m or more outside the city's squares, where
 FAR_OUT = 500     # nothing of a way is seen
 FAR_STOP = 500    # m: a stop this far off its network is beyond the OSM extract
 LANE = 3.0        # m, a lane's width: a bus keeps to the middle of the rightmost lane
 LANE_CHANGE = 30  # m: over how far a bus moves over to another lane
+ROUND = 6.0       # m of the road before and after a corner over which a bus takes it
 DECK_REACH = 20   # m: how far a bridge's deck may be from the straight line between its ends, which
                   # can be down in the valley (OSM's bridge often goes on past the deck)
 DECK_STEP = 1.5   # m: the most a deck rises or falls from one point of a way to the next
@@ -158,6 +160,27 @@ def offset(points, shifts, start=None, over=LANE_CHANGE):
     return points + right * (shift / np.maximum(cos, 0.5))[:, None], shift
 
 
+def rounded(points, along, fixed, shift):
+    """points (n × 2) at `along` m of the road, each moved to the mean of the line ROUND m before and
+    after it, or more where it is far to the side of the road (`shift` m), and less near the `fixed`
+    ones, which stay. Beside a sharp corner the line moved to its lane runs back over itself; this
+    takes the corner in a curve instead. A gentle curve gets a little tighter by it."""
+    along = along + np.arange(len(along)) * 1e-9    # rising also where two points are one
+    h = np.min([np.maximum(ROUND, 2.5 * np.abs(shift)), *(np.abs(along - along[k]) for k in (0, *fixed, -1))], axis=0)
+    total = np.vstack([[0, 0], np.cumsum((points[1:] + points[:-1]) / 2 * np.diff(along)[:, None], axis=0)])
+    slope = np.diff(points, axis=0) / np.diff(along)[:, None]
+
+    def integral(at):
+        i = np.clip(np.searchsorted(along, at, 'right') - 1, 0, len(along) - 2)
+        d = (at - along[i])[:, None]
+        return total[i] + d * (points[i] + d * slope[i] / 2)
+
+    out, wide = points.copy(), h > 0.01
+    at, h = along[wide], h[wide]
+    out[wide] = (integral(at + h) - integral(at - h)) / (2 * h)[:, None]
+    return out
+
+
 def smoothstep(x):
     w = np.clip(x, 0, 1)
     return w * w * (3 - 2 * w)
@@ -259,7 +282,7 @@ def shape(route, net, ground, decks, part, turn=None, rails=True, kerbs=None, fi
             own.append(len(pts))
         if (e0, n0) == (e1, n1):
             continue    # a stop on a node of the way
-        step = 1.5 if ways.get(w0, ({},))[0].get('railway') == 'miniature' else STEP
+        step = 1.5 if ways.get(w0, ({},))[0].get('railway') == 'miniature' else BUS_STEP if net.mode == 'bus' else STEP
         k = max(1, math.ceil(math.hypot(e1 - e0, n1 - n0) / step))
         for i in range(k):
             pts.append((e0 + (e1 - e0) * i / k, n0 + (n1 - n0) * i / k))
@@ -271,12 +294,14 @@ def shape(route, net, ground, decks, part, turn=None, rails=True, kerbs=None, fi
     pts = np.array(pts, float)
     tags = [ways[w][0] if w in ways else {} for w in flags]
     if net.mode == 'bus' and len(pts) > 1:
+        road = np.r_[0, np.cumsum(np.hypot(*np.diff(pts, axis=0).T))]
         # a bus that turned back is in its lane by the next stop
         own_length = np.hypot(*np.diff(pts[own[0]:own[-1] + 1], axis=0).T).sum()
         pts, shift = offset(pts, np.array([lane(net, t) for t in tags[:-1]]), turn, min(LANE_CHANGE, own_length))
         # at the kerb at its stops (with `kerbs`); one that turned back starts where it stood (`turn`)
         if kerbs is not None:
             pts = kerb_pull(pts, shift, own[-1:] if turn is not None else [own[0], own[-1]], kerbs)
+        pts = rounded(pts, road, [own[0], own[-1]], shift)
     lifted = np.array([t.get('bridge', 'no') != 'no' or t.get('tunnel', 'no') != 'no' or t.get('location') == 'underground' for t in tags])
     # a funicular's passage into its station isn't one: the station's walls hide what is in it
     tunnel = np.array([t.get('tunnel', 'no') != 'no' and not (t.get('railway') == 'funicular' and t['tunnel'] == 'building_passage') or t.get('location') == 'underground' or t.get('covered') == 'yes' and t.get('layer', '0').startswith('-')

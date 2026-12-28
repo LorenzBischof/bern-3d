@@ -11,8 +11,9 @@ import * as THREE from 'three';
 import { loadBinary, jsonHeader } from './layer.js';
 import { outdoors } from './city.js';
 import { createSteam } from './steam.js';
-import { vehicle, LEAF, PART, GEAR, SIGN_ASPECT } from './vehicles.js';
+import { vehicle, LEAF, PART, GEAR, SIGN_ASPECT, SIGN_NUMBER } from './vehicles.js';
 import { tripPattern, tripDuration, successors, distanceAt, phase, pointAt } from './transit-motion.js';
+import { busPoses, stopBlinker } from './bus-motion.js';
 import { slice } from './slice.js';
 
 const VERSION = '';          // set by build/page.sh, as in city.js
@@ -21,7 +22,7 @@ const STEP = 0.5;            // px a vehicle or its doors move before a new pict
                              // half the frames do, and close by it is still every one
 const LAMPS = 4;             // px a metre is large, from which blinkers and brake lights call for one
 const MAX_INSTANCES = 2000;
-export const MAX_VERTICES = 90000;  // of the models, which tools/vehicles.test.mjs counts: with one that doesn't fit there are no vehicles at all
+export const MAX_VERTICES = 145000;  // of the models, which tools/vehicles.test.mjs counts: with one that doesn't fit there are no vehicles at all
 
 // 2D world-space light grid (Forward+ in XZ) for vehicle headlights at night: a 64×64 RGBA8 grid
 // holds up to 4 headlight indices per cell (16 KB), and a 256×2 RGBA32F table holds each light's
@@ -139,7 +140,8 @@ function parse(buffer) {
 // band's colour, lit from inside at night; lamps (`lit`.y) glow in their colour, by day a little;
 // cab windscreens (`lit`.z) glow warmly at night without side pillars.
 //
-// Each instance's state is a texel of `vehicleState` (as the batch's own matrices): x how far its
+// Each instance's state is two texels of `vehicleState` (as the batch's own matrices). The second is for a bus's
+// body: how far the ones ahead and behind are turned against it, and its front wheels (busPoses). The first: x how far its
 // doors are open (0 to 1), y its blinkers (1 left, 2 right), z whether it brakes, w the row of
 // its destination in `signs` + 1 (0: none). A Gurtenbahn's car: how far its doors on the right are open, and
 // on the left, and whether it runs. A steam locomotive's: w the m it has run, which turn its wheels. The vertices' `part` (vehicles.js) say what follows it:
@@ -165,8 +167,11 @@ function material(look, extend) {
         varying vec3 vLit;
         varying float vAlong;
         varying vec3 vPart;
-        varying vec4 vState;
-        varying float vKind;`)
+        flat varying vec4 vState;   // interpolated, a 2 can come out as a little less
+        varying float vKind;
+        varying vec3 vSoft;`)
+      .replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
+        if (dot(vSoft, vSoft) > 0.2) normal = normalize(vSoft);`)
       // the pillars a pane apart, faded to their share of the band where they are under a pixel;
       // a display black but for its text, in the LEDs' colour (the vertices')
       .replace('#include <color_fragment>', `#include <color_fragment>
@@ -184,14 +189,17 @@ function material(look, extend) {
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.012) + 0.15 * led, isSign);
         if (kind == ${PART.run}.0) diffuseColor.rgb *= mix(0.12, 1.0, vState.z);   // a lamp that is out is dark glass`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-        float flash = blink * (kind == ${PART.blinkLeft}.0 ? mod(vState.y, 2.0) : kind == ${PART.blinkRight}.0 ? floor(vState.y / 2.0) : 0.0);
+        bool isLeft = kind == ${PART.blinkLeft}.0, isRight = kind == ${PART.blinkRight}.0;
+        float turning = isLeft ? mod(vState.y, 2.0) : isRight ? floor(vState.y / 2.0) : 0.0, flash = blink * turning;
+        // a headlamp's strip of light, white unless its side blinks
+        float strip = (isLeft || isRight) && vPart.y > 0.5 ? 1.0 - turning : 0.0;
         // a funicular's bands: green on the side whose doors open, red on the other; those on the shut
         // leaves (vPart.z) only there
         float ownDoors = vPart.y > 0.5 ? vState.y : vState.x, otherDoors = vPart.y > 0.5 ? vState.x : vState.y;
         vec3 bands = vPart.z > 0.5 ? vec3(1.0, 0.05, 0.03) * smoothstep(0.0, 0.2, otherDoors) * step(ownDoors, 0.0)
           : vec3(0.05, 1.0, 0.2) * smoothstep(0.0, 0.2, ownDoors);
         totalEmissiveRadiance += (pane + vLit.z) * night * inside + vLit.y * diffuseColor.rgb * (0.4 + 2.6 * night)
-          + isSign * led * (0.8 + 1.2 * night) + flash * vec3(1.0, 0.5, 0.06) * (1.6 + 1.4 * night)
+          + isSign * led * (0.8 + 1.2 * night) + strip * vec3(0.95, 0.97, 1.0) * (0.9 + 1.4 * night) + flash * vec3(1.0, 0.34, 0.02) * (1.3 + 1.4 * night)
           + (kind == ${PART.brake}.0 ? vState.z : 0.0) * diffuseColor.rgb * (1.6 + 1.0 * night)
           + (kind == ${PART.run}.0 ? vState.z : 0.0) * diffuseColor.rgb * (1.4 + 1.6 * night)
           + (kind == ${PART.strip}.0 ? max(vState.x, vState.y) : 0.0) * vec3(1.0, 0.97, 0.9) * (1.2 + 0.8 * night)
@@ -204,17 +212,29 @@ function material(look, extend) {
         varying vec3 vLit;
         varying float vAlong;
         varying vec3 vPart;
-        varying vec4 vState;
+        flat varying vec4 vState;   // interpolated, a 2 can come out as a little less
+        attribute vec3 soft;
+        varying vec3 vSoft;
         varying float vKind;`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vSoft = normalMatrix * mat3(getBatchingMatrix(getIndirectIndex(gl_DrawID))) * soft;
         vLit = lit;
         vAlong = position.x;
         vPart = part;
-        int stateId = int(getIndirectIndex(gl_DrawID)), stateWidth = textureSize(vehicleState, 0).x;
+        int stateId = 2 * int(getIndirectIndex(gl_DrawID)), stateWidth = textureSize(vehicleState, 0).x;
         vState = texelFetch(vehicleState, ivec2(stateId % stateWidth, stateId / stateWidth), 0);
         vKind = part.x * 255.0;
         float kind = floor(vKind + 0.5);
-        if (kind >= ${PART.wheel}.0) {
+        if (kind == ${PART.fold}.0 || kind == ${PART.steer}.0) {
+          // about the hinge, more the nearer to it, so that both halves of the bellows meet in the middle of the
+          // bend: shorter on its inside, longer on its outside. The front wheels each about its own middle
+          vec4 bend = texelFetch(vehicleState, ivec2(stateId % stateWidth + 1, stateId / stateWidth), 0);
+          bool folds = kind == ${PART.fold}.0;
+          vec2 about = folds ? vec2(position.x + sign(position.x) * (1.0 - part.y) * part.z, 0.0) : vec2(part.y * 16.0 - 8.0, sign(position.y) * 1.08);
+          float turn = folds ? 0.5 * part.y * (position.x > 0.0 ? bend.x : bend.y) : bend.z;
+          vec2 from = transformed.xy - about;
+          transformed.xy = about + vec2(from.x * cos(turn) - from.y * sin(turn), from.x * sin(turn) + from.y * cos(turn));
+        } else if (kind >= ${PART.wheel}.0) {
           // how far its train has run turns the wheels, the right side's cranks a quarter behind the left's
           float turned = -mod(vState.w, ${(2 * Math.PI * GEAR.wheel).toFixed(6)}) / ${GEAR.wheel.toFixed(3)} + (position.y > 0.0 ? 0.0 : 1.570796);
           vec2 crank = vec2(cos(turned), sin(turned));
@@ -236,9 +256,11 @@ function material(look, extend) {
   return m;
 }
 
-// What a display shows of a headsign: the place without the city's own name, as Bern's trams
-// and buses show it ("Bern, Bahnhof" is "Bahnhof", "Bern Wankdorf, Bahnhof" "Wankdorf Bahnhof").
-const destination = (s) => s.replace(/\s*\((Tram|Bus)\)$/, '').replace(/^Bern,\s*/, '').replace(/^Bern (?=[^,]+,)/, '').replace(/,\s*/g, ' ');
+// What a display shows of a headsign: the place without the city's own name but for its station, and another
+// station short, as Bern's trams and buses show it ("Bern, Bahnhof" is "Bern Bahnhof", "Bern Wankdorf, Bahnhof"
+// "Wankdorf Bhf"; photos).
+const destination = (s) => s.replace(/\s*\((Tram|Bus)\)$/, '').replace(/^Bern,(?!\s*Bahnhof$)\s*/, '').replace(/^Bern (?=[^,]+,)/, '')
+  .replace(/,\s*/g, ' ').replace(/(?<!^Bern) Bahnhof$/, ' Bhf');
 
 // The displays' texts, line and destination, each in a cell SIGN_W × SIGN_H of one texture (the
 // text's brightness, one byte a pixel), drawn once when the timetable comes. `texts` is a list of
@@ -250,15 +272,14 @@ function signAtlas(texts) {
   ctx.textBaseline = 'middle';
   texts.forEach(([line, headsign], i) => {
     const x = (i % SIGN_COLS) * SIGN_W, y = Math.floor(i / SIGN_COLS) * SIGN_H, to = destination(headsign);
-    ctx.font = `bold ${SIGN_H * 0.62}px sans-serif`;
-    const lw = ctx.measureText(line).width, gap = SIGN_H * 0.3;
-    ctx.font = `${SIGN_H * 0.56}px sans-serif`;
-    const tw = ctx.measureText(to).width, k = Math.min(1, (SIGN_W - 12) / (lw + gap + tw));
-    ctx.setTransform(k, 0, 0, 1, x + 6, y + SIGN_H / 2 + 1);
-    ctx.font = `bold ${SIGN_H * 0.62}px sans-serif`;
-    ctx.fillText(line, 0, 0);
-    ctx.font = `${SIGN_H * 0.56}px sans-serif`;
-    ctx.fillText(to, lw + gap, 0);
+    // the number in the middle of a column of its own, the destination after it, each narrowed to fit
+    for (const [text, font, from, room, middle] of [[line, `bold ${SIGN_H * 0.62}px sans-serif`, 8, SIGN_NUMBER * SIGN_W - 8, true],
+      [to, `${SIGN_H * 0.56}px sans-serif`, SIGN_NUMBER * SIGN_W + 10, (1 - SIGN_NUMBER) * SIGN_W - 16]]) {
+      ctx.font = font;
+      const width = ctx.measureText(text).width, k = Math.min(1, room / width);
+      ctx.setTransform(k, 0, 0, 1, x + from + (middle ? (room - k * width) / 2 : 0), y + SIGN_H / 2 + 1);
+      ctx.fillText(text, 0, 0);
+    }
   });
   // the text's coverage, as its alpha on a transparent canvas
   const rgba = ctx.getImageData(0, 0, W, H).data, data = new Uint8Array(W * H);
@@ -279,7 +300,7 @@ export function createTransit({ url, city, camera, extend }) {
   const group = new THREE.Group();
   group.name = 'transit';
   group.matrixAutoUpdate = false;
-  const stateData = new Float32Array(STATE_WIDTH * Math.ceil(MAX_INSTANCES / STATE_WIDTH) * 4);
+  const stateData = new Float32Array(STATE_WIDTH * Math.ceil(2 * MAX_INSTANCES / STATE_WIDTH) * 4);
   const stateTexture = new THREE.DataTexture(stateData, STATE_WIDTH, stateData.length / 4 / STATE_WIDTH, THREE.RGBAFormat, THREE.FloatType);
   stateTexture.needsUpdate = true;
   const look = { night: { value: 0 }, vehicleState: { value: stateTexture }, signs: { value: null }, blink: { value: 0 } };
@@ -433,8 +454,8 @@ export function createTransit({ url, city, camera, extend }) {
     }
   };
   // A tram's or bus's doors, blinkers and brake lights by what it does (`phase`): the doors open
-  // from 1.5 s after it stops, over 2.5 s, and are shut 2 s before it leaves; it blinks left from
-  // 4 s before it leaves a stop to 4 s after (a bus pulling out), or towards a turn: where the way
+  // from 1.5 s after it stops, over 2.5 s, and are shut 2 s before it leaves; it blinks
+  // towards a turn, or a bus as it pulls in and out at a stop (stopBlinker): where the way
   // 24 to 30 m ahead of its front turns more than TURN from the last 6 m.
   const TURN = Math.cos(35 * Math.PI / 180);
   const ta = new THREE.Vector3(), tb = new THREE.Vector3();
@@ -461,8 +482,8 @@ export function createTransit({ url, city, camera, extend }) {
       heading(a.path, a.front - 6, a.front, fwdNow);
       heading(a.path, a.front + 24, a.front + 30, fwdAhead);
       if (fwdNow.dot(fwdAhead) < TURN) out[1] = fwdNow.x * fwdAhead.y - fwdNow.y * fwdAhead.x > 0 ? 1 : 2;
-      else if (a.v.mode === 'bus' && (now.stand || now.since < 4)) out[1] = 1;
     }
+    if (!out[1] && a.v.mode === 'bus') out[1] = stopBlinker(now);
     return out;
   };
   // where a steam locomotive's chimney and cylinders are and were, for steam.js (one train at a time: there is one)
@@ -492,7 +513,7 @@ export function createTransit({ url, city, camera, extend }) {
       return seen;
     },
   });
-  const state = [0, 0, 0, 0];
+  const state = [0, 0, 0, 0], busBodies = [];
   const placeEntry = (a) => {
     const { v, path, front, ids } = a;
     stateOf(a, state);
@@ -500,21 +521,31 @@ export function createTransit({ url, city, camera, extend }) {
     a.lamps = 4 * state[2] + (look.blink.value ? state[1] : 0);
     let count = 0;
     a.hlOk = false;
+    const poses = v.mode === 'bus' ? busPoses(path, front, v, busBodies) : null;
     for (let j = 0; j < v.bodies.length; j++) {
       const b = v.bodies[j];
-      const seenF = pointAt(path, front - b.front, pf), seenR = pointAt(path, front - b.front - b.length, pr);
-      if (!seenF || !seenR) continue;
-      fwd.subVectors(pf, pr);
+      if (poses) {
+        const p = poses[j];
+        if (!p.seen) continue;
+        fwd.set(p.fx, p.fy, p.fz);
+        centre.set(p.x, p.y, p.z);
+        pf.copy(centre).addScaledVector(fwd, b.length / 2);
+      } else {
+        const seenF = pointAt(path, front - b.front, pf), seenR = pointAt(path, front - b.front - b.length, pr);
+        if (!seenF || !seenR) continue;
+        fwd.subVectors(pf, pr);
+        centre.addVectors(pf, pr).multiplyScalar(0.5);
+      }
       if (fwd.lengthSq() < 1e-6) continue;
       fwd.normalize();
       left.crossVectors(UP, fwd).normalize();
       upv.crossVectors(fwd, left);
-      centre.addVectors(pf, pr).multiplyScalar(0.5);
       matrix.makeBasis(fwd, left, upv).setPosition(centre);
       const id = place(b.id);
       if (id === null) continue;
       mesh.setMatrixAt(id, matrix);
-      stateData.set(state, 4 * id);
+      stateData.set(state, 8 * id);
+      if (poses) { stateData[8 * id + 4] = poses[j].ahead; stateData[8 * id + 5] = poses[j].behind; stateData[8 * id + 6] = poses[j].steer; }
       ids[count++] = id;
       if (j === 0) {
         hlPos.copy(pf).addScaledVector(upv, v.lampZ).applyMatrix4(group.matrixWorld);
