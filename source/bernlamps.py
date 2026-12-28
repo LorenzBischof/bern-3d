@@ -48,6 +48,9 @@ CLEAR = 0.3       # m from a wall to a lamp's pole
 CROWD = 25.0      # m: the lamps nearer than this share the light
 ALONE = 1.3       # what they add up to, by nearness, at most at full light
 SHED = 40.0       # m²: no wire is fixed to a smaller building
+# Over the Wankdorfplatz ewb's map has only the lights of the roundabout under it. The aerial photo (SWISSIMAGE) shows a net of
+# wires with 21 square lamps, in 5 rows of 5 without the corners: the middle one and the steps along a row and to the next, m
+NET = (2602243.8, 1201534.9), (10.18, -5.36), (-5.18, -10.21)
 KNOWN = 10.0      # m from one of OpenStreetMap's lamps to ewb's light that is the same
 
 
@@ -241,6 +244,22 @@ def places(points, numbers, streets, facing):
     print(f'{len(points)} lights of ewb: {inside} in a building, {moved} moved to the edge, {len(lamps)} lamps, '
           f'{sum(wire is not None for _, _, wire, _ in lamps)} of them hung, '
           f'{len({r for *_, r in lamps} - {None})} wires with more than one', file=sys.stderr)
+    return lamps
+
+
+def net():
+    """The lamps of the NET, as `places` has them, each row on one wire. What holds the net, four large masts away from the
+    street, is not drawn."""
+    (e, n), step, next_row = NET
+    length = math.hypot(*step)
+    way = step[0] / length, step[1] / length
+    lamps = []
+    for k in range(-2, 3):
+        end = 1 if abs(k) == 2 else 2
+        for i in range(-end, end + 1):
+            # the last one's wire ends at it, but not at 0, which is a lamp on a pole
+            ahead = length if i < end else 0.3
+            lamps.append((e + i * step[0] + k * next_row[0], n + i * step[1] + k * next_row[1], (way, (ahead, False), (0, False)), f'net {k}'))
     return lamps
 
 

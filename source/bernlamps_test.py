@@ -105,6 +105,11 @@ class Lamps(unittest.TestCase):
         houses = Streets([('Strasse_Weg', box(0, 0, 100, 5)), ('Gebaeude', box(0, 10, 50, 30)), ('Gebaeude', box(50, 10, 100, 30))])
         self.assertEqual(self.one(49.5, 20.0, streets=houses), [])
 
+    def test_the_net_over_the_wankdorfplatz(self):
+        lamps = bernlamps.net()
+        self.assertEqual([sum(row == name for *_, row in lamps) for name in dict.fromkeys(row for *_, row in lamps)], [3, 5, 5, 5, 3])
+        self.assertTrue(all(ahead[0] > 0 for _, _, (_, ahead, _), _ in lamps))
+
     def test_two_heads_are_one_lamp(self):
         self.assertEqual(merged([[0, 0], [1, 1], [2, 2], [9, 9]]).tolist(), [True, False, True, True])
 

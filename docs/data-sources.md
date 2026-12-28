@@ -7,7 +7,7 @@ Anyone who publishes the city or something made from it has to name these source
 |---|---|---|
 | Buildings | swisstopo swissBUILDINGS3D 3.0 | © swisstopo, [open geodata terms](https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices) |
 | Municipal boundary | swisstopo swissBOUNDARIES3D | © swisstopo |
-| Roof and ground colours, where the zebra crossings' stripes and the bus stops' zigzags lie | swisstopo SWISSIMAGE (WMS of geo.admin.ch) | © swisstopo |
+| Roof and ground colours, where the zebra crossings' stripes and the bus stops' zigzags lie, the lamps over the Wankdorfplatz | swisstopo SWISSIMAGE (WMS of geo.admin.ch) | © swisstopo |
 | Bridges and structures, shelters | City of Bern, [3D city model](https://map.bern.ch/geoportal/#/produkt/3D_Stadtmodell), layers Kunstbauten and Unterstände | Source: Geodaten Stadt Bern. Free use with attribution |
 | Terrain, fountain heights, trees' heights and crowns, the trees outside the register, the decks of bridges the city's model lacks, where the traffic signals' masts and arms are | swisstopo swissSURFACE3D (2023, classified point cloud) | © swisstopo |
 | Terrain under buildings, bridges and water | swisstopo swissALTI3D (2 m) | © swisstopo |

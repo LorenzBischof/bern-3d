@@ -72,6 +72,9 @@ LAMP_SOURCES = {
     'Energie Wasser Bern (street lamps)': bernlamps.SOURCE,
     'OpenStreetMap (street lamps ewb has not, and the streets)': SOURCES['OpenStreetMap (street furniture)'],
     'Cadastral survey (what holds a lamp, and the bridges)': SURVEY,
+    'SWISSIMAGE (the lamps over the Wankdorfplatz)': {
+        'url': 'https://www.swisstopo.admin.ch/en/orthoimage-swissimage-10',
+        'licence': 'swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices'},
     'swissSURFACE3D (which streets are on a bridge)': {
         'url': 'https://www.swisstopo.admin.ch/en/height-model-swisssurface3d',
         'licence': 'swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices'},
@@ -315,7 +318,7 @@ def main():
     lights, numbers = lights[~sunk], numbers[~sunk]
     streets = bernlamps.Streets(list(survey_objects(box, 'LCSF')))
     lamps += [(e, n, HUNG_HEIGHT if wire else LAMP_HEIGHT, wire, row)
-              for e, n, wire, row in bernlamps.places(lights, numbers, streets, lambda e, n: facing(e, n)[0])]
+              for e, n, wire, row in bernlamps.places(lights, numbers, streets, lambda e, n: facing(e, n)[0]) + bernlamps.net()]
     at = np.array([lamp[:2] for lamp in lamps])
     rows, over, lowered, on_wire = [], 0, 0, defaultdict(list)
     for (e, n, height, wire, row), z, share in zip(lamps, ground.heights(at), bernlamps.shares(at)):
