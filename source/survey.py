@@ -29,7 +29,8 @@ SOURCE = {'url': URL, 'licence': 'Amtliche Vermessung vereinfacht © Amt für Ge
                                  'commercial, and reproduction with the source named; whoever gets it is bound by the same terms. '
                                  'https://geofiles.be.ch/internet/geo/geodaten/agi-dv-nutzungsbedingungen-de.pdf (2026-01-20)'}
 LAYERS = {'LCSF': ('bbf', 'bbartt_bez_de'), 'SOSF': ('eof', 'eoartt_bez_de'), 'SOLI': ('eol', 'eoartt_bez_de')}
-OBJECTS = ('wichtige_Treppe', 'Brunnen', 'Pfeiler')
+OBJECTS = {'SOSF': ('wichtige_Treppe', 'Brunnen', 'Pfeiler', 'Bruecke_Passerelle', 'Tunnel_Unterfuehrung_Galerie'),
+           'SOLI': ('wichtige_Treppe', 'Brunnen', 'Pfeiler')}
 # the survey's official names where the download's differ in more than their spelling
 NAMES = {'stehendes_Gewaesser': 'Gewaesser_stehendes', 'fliessendes_Gewaesser': 'Gewaesser_fliessendes'}
 
@@ -197,7 +198,7 @@ def main():
         found = []
         for wkt, label in rows:
             kind = official(label)
-            if layer != 'LCSF' and kind not in OBJECTS:
+            if kind not in OBJECTS.get(layer, (kind,)):
                 continue
             for part in rings(wkt):
                 if area.intersects(shapely.LineString(part[0]) if layer == 'SOLI' or len(part[0]) < 4 else shapely.Polygon(part[0])):
