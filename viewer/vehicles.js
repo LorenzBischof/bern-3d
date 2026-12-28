@@ -1,21 +1,24 @@
 // The trams, buses and trains of the city (transit.js), each built from the sizes its maker or
 // operator publishes: the length over couplers, width and height, and the car bodies or modules
-// with their lengths. Seen from the street and from above, so
-// each body is a few solids: layers in the livery and of windows, a roof rounded at its edges, a
-// cab end narrowing to a sloping windscreen, doors, lamps, a bus's wheels in their arches and the
-// bellows between bodies; on trams and buses glass doors that open, blinkers, displays with the line
-// and destination, and a pantograph, trolley poles or mirrors.
+// with their lengths. Here are the buses, the funiculars and the park railway; the trams and trains are in railcars.js.
+// Seen from the street and from above, so a bus's body is a few solids: layers in the livery and of windows, a roof
+// rounded at its edges, a bowed front with its windscreen, lamps, wheels in their arches and the
+// bellows between bodies, glass doors that open, blinkers, displays with the line and destination, trolley poles and mirrors.
 //
-// A model is a list of bodies, front first, each { length, cab: front|rear|both|null, deck: 0|1|2 },
+// A model is a list of bodies, front first, each { length, cab: front|rear|both|null },
 // with the gap between two bodies (the bellows) taken out of the bodies' own lengths. In the
 // geometry x runs forward from the body's middle, y to the left, z up from the top of the rail or
-// the road. Besides its colour each vertex has `lit`: (1, 0, 0) on the side windows, which the
+// the road. Besides its colour each vertex has `lit`: (1, 0, 0) on a bus's side windows, which the
 // shader in transit.js divides into panes and lights at night, (0, 1, 0) on lamps, which glow in
-// their colour, and (0, 0, 1) on windscreens, rear windows, door glass and the inside behind the
+// their colour, and (0, 0, 1) on windscreens, rear windows, a tram's or train's windows, door glass and the inside behind the
 // doors, lit warmly at night. And `part`: what the shader moves or shows there by the vehicle's
 // state (PART), and on a display where its text goes (y, z: 0 to 1 across and up).
 import * as THREE from 'three';
-import { mergeGeometries, toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
+import { RAIL_MODELS, railGeometry } from './railcars.js';
+import { AMBER, BELLOWS, DARK, DRL, FOLD, FRAME, GLASS, HEAD, HUB, INSIDE, LEAF, LED, LED_AMBER, LED_WHITE, PART, POLE, SIGN_ASPECT, SIGN_NUMBER, SLIDE,
+  STRIP, TAIL, TYRE, bar, box, clip, disc, display, indexed, loft, lookup, merged, moving, rect, round, soften, tube } from './solids.js';
+
+export { LEAF, PART, SIGN_ASPECT, SIGN_NUMBER };
 
 // sRGB
 const LIVERY = {
@@ -23,41 +26,18 @@ const LIVERY = {
   postauto: { body: '#f6c400', lower: '#f6c400', door: '#30343a', roof: '#d8d8d4' },
   rbs: { body: '#e6e7e4', lower: '#e86a10', door: '#e86a10', roof: '#a9acae' },
   white: { body: '#e8e8e4', lower: '#e8e8e4', door: '#40454a', roof: '#b0b2b2' },
-  bls: { body: '#d8dcdc', lower: '#7ab51d', door: '#1e5aa8', roof: '#9fa3a5' },
-  sbb: { body: '#eceeee', lower: '#eceeee', door: '#d5001c', roof: '#9a9d9f' },
-  dmb: { body: '#c4231d', lower: '#c4231d', door: '#a81c17', roof: '#b4b7b9' },
   park: { body: '#1d1f21', lower: '#1d1f21', door: '#1d1f21', roof: '#1d1f21' },
   gurtenbahn: { body: '#eceeee', lower: '#b9bfc3', door: '#3a3f45', roof: '#40474e' },
-  'sbb-red': { body: '#d5001c', lower: '#d5001c', door: '#d5001c', roof: '#7e8183' },
 };
-const GLASS = '#1d2228', DARK = '#2a2c2e', TYRE = '#1a1a1a', FRAME = '#202326', INSIDE = '#3a3631', POLE = '#4a4d50';
-const HEAD = '#f4f1e8', TAIL = '#d01818', AMBER = '#c2700c';
-const BELLOWS = '#9a9da0', FOLD = '#6f7275', HUB = '#a9acae', DRL = '#f2f6ff', STRIP = '#6a6c70';
-// the colour of a display's text (photos): white LEDs on the Tramlink and the buses since 2022, amber ones on
-// BERNMOBIL's buses before, yellow on the others
-const LED = '#ffcf3a', LED_AMBER = '#ffa630', LED_WHITE = '#eef2ff';
-// a display's width to its height, as its text is drawn (transit.js), and the part of it the line's number has
-export const SIGN_ASPECT = 256 / 48, SIGN_NUMBER = 0.25;
 
-// What a vertex is, for the shader (transit.js): door leaves that open out and towards the body's
-// front or back, blinkers, displays, the rear lamps that brighten when braking, and a funicular's lamps
-// that are lit while it runs and its strips of light while its doors are open,
-// and the bands at its doors while it stands: green on the side that opens, red on the other;
-// a steam locomotive's wheels, which turn about the axle at (y * 2.55 - 1.275, z * 0.6375), the rods on their
-// cranks, and what the rods push to and fro; a bus's bellows, y how near they are to the hinge (0 at the body, 1 there)
-// and z how far that is from the body, m; its front wheels, y where their axle is ((x + 8) / 16). A blinker with y 1 is a headlamp's strip of light, white while its side
-// doesn't blink.
-export const PART = { slideFore: 1, slideAft: 2, blinkLeft: 3, blinkRight: 4, sign: 5, brake: 6, run: 7, strip: 8, band: 9, wheel: 10, rod: 11, slide: 12, fold: 13, steer: 14 };
 // A steam locomotive's driving gear (transit.js turns it): its wheels' radius and the cranks', and how high the axles are
 export const GEAR = { wheel: 0.145, crank: 0.055 };
-export const LEAF = 0.65;   // m, a door leaf's width
 
 // Each model: `geared`, a steam locomotive's wheels turn; `steam`, if it has a chimney, is that one's place, m behind the train's front and over the rails'
 // line, with its cylinders' cocks (`side` m from the middle). mode (tram, bus or rail), width, height (to the roof, without pantograph), floor (the
-// body's underside above the rail or road), gap (between bodies), roof (the radius of its edges),
-// nose (the cab end, see below), axles and doorsAt (a bus's, m from its front) and the bodies. A tram
-// or bus has `led` (its displays' text colour) and may have `lampBand` (a dark band round the
-// headlights); a body `gear` on its roof (pantograph, poles) and `tail` (a bus's back: rear window,
+// body's underside above the rail or road), gap (between bodies), roof (a bus's: the radius of its edges),
+// nose (a bus's front, see below), axles and doorsAt (a bus's, m from its front), `led` (its displays' text colour) and the bodies; a
+// body `gear` on its roof (poles) and `tail` (its back: rear window,
 // lamps, no bellows). A bus also has `band` (its side windows, from and to, m above the road), `screenTop` (its
 // windscreen's top, the display just under it), `foot` (where that begins, if below the side windows), `pillar` (the corner beside it in
 // the body's colour, not glass), `face` (what its front has, see busLamps), `plates` (whether it has number
@@ -66,49 +46,34 @@ export const LEAF = 0.65;   // m, a door leaf's width
 // blinkers higher up), and `frontLeaf` if its front door is a single leaf, half its width. Units of a train are coupled with COUPLER between them. The roofs' edges and
 // the noses are shapes from photos, within the published length and width, not measured.
 const COUPLER = 0.6;
-const even = (n, total, gap, deck = 1) => Array.from({ length: n }, (_, i) => ({
-  length: total / n - gap * (n - 1) / n, deck, cab: n === 1 ? 'both' : i === 0 ? 'front' : i === n - 1 ? 'rear' : null }));
-// The cab end: over its last `length` m the body narrows by `inset` each side, and above the
-// windscreen's foot the front leans back by up to `back` at the roof.
-const nose = (length, inset, back) => ({ length, inset, back });
 // A bus's front is bowed, at the corners `bow` m behind its middle, and `lean` is its outline from the side: [height,
 // how far back from its foremost point], straight between them and upright below the first
 const bowed = (bow, lean) => ({ length: bow + lean.at(-1)[1] + 0.05, bow, lean });
 const UPRIGHT = Math.tan(16.7 * Math.PI / 180);
-const HILL_CAR = { mode: 'rail', width: 2.46, height: 3.3, floor: 0.45, gap: 0, runLights: true, bodies: [{ length: 13.2, hill: true }] };
+const HILL_CAR = { mode: 'rail', width: 2.46, height: 3.3, floor: 0.45, runLights: true, bodies: [{ length: 13.2, hill: true }] };
 const PARK = { mode: 'rail', shape: 'park', width: 0.62, height: 1, floor: 0.16, gap: 0.14 };
 const PARK_CARS = { green: '#3f7a35', blue: '#1f86b8', yellow: '#e0c81e', red: '#c02a24', pink: '#c72d72' };
 const cars = (...colours) => colours.map((c) => ({ length: 1.7, open: 'car', colour: PARK_CARS[c] }));
-const LEVEL_CAR = { mode: 'rail', width: 1.8, height: 2.75, floor: 0.35, gap: 0, doors: 1, roof: 0.15, nose: nose(0.2, 0.05, 0.05), bareRoof: true,
-  bodies: [{ length: 4.2, deck: 1, cab: 'both' }] };
+const LEVEL_CAR = { mode: 'rail', width: 1.8, height: 2.75, floor: 0.35, section: [[0, 0.35], [0, 2.6], [0.05, 2.7], [0.15, 2.75]],
+  rows: [[2.6, '#c4231d'], [2.75, '#b4b7b9']], roof: '#b4b7b9', windows: [{ z: [1.2, 2.4], pane: 1.1, post: 0.16, band: null, near: 0.1, cab: 0.35 }],
+  door: { z: [0.4, 2.5], colour: '#a81c17', glass: [[1.2, 2.35]] },
+  nose: { bow: 0.05, plan: [[0, 0], [1, 1]], lean: [[0.35, 0], [1.2, 0], [2.75, 0.05]], rows: [[2.6, '#c4231d'], [2.75, '#b4b7b9']], sides: [],
+    face: [{ p: [[0, 1.2], [0.82, 1.2], [0.82, 2.45], [0, 2.45]], c: GLASS, lit: [0, 0, 1] }, { lamp: [0.5, 0.74, 0.09] }, { p: [[0, 2.5], [0.12, 2.5], [0.12, 2.58], [0, 2.58]], c: HEAD, lit: [0, 1, 0], front: true }] },
+  bodies: [{ length: 4.2, cab: 'both', doors: [[0, 1.3, 0]] }] };
 // what the buses of a maker share (see MODELS); `painted`: the roof in the body's colour, as the aerial photos show them
 const BUS = { mode: 'bus', width: 2.55, floor: 0.32, roof: 0.25, nose: bowed(0.24, [[1.0, 0], [2.82, 0.3], [3.1, 0.5]]), pillar: true, frontLeaf: 0.6, plates: true };
 const HESS = { ...BUS, height: 3.2, nose: bowed(0.36, [[0.9, 0], [2.54, 0.5], [2.79, 0.63], [2.95, 0.76], [3.2, 1.3]]), foot: 0.97, pillar: false, frontLeaf: 0.48, plates: false, band: [1.1, 2.36], screenTop: 2.72, face: 'hess', painted: true, led: LED_AMBER };
-const HESS_FRONT = { length: 9.64, cab: 'front', deck: 1 }, HESS_REAR = { length: 7.48, deck: 1, tail: true };
+const HESS_FRONT = { length: 9.64, cab: 'front' }, HESS_REAR = { length: 7.48, tail: true };
 const HESS_19 = { gap: 1.62, axles: [2.791, 8.636, 15.331], doorsAt: [1.34, 5.54, 12.98, 16.9],
   sideLamps: [2.12, 4.42, 6.96, 9.46, 11.85, 14.4, 16.02, 18.1], repeaters: [2.12, 11.55] };
 const LIGHTRAM = { gap: 1.62, axles: [2.791, 8.636, 15.334, 22.044], doorsAt: [1.38, 5.56, 12.24, 20.41, 23.65],
   sideLamps: [2.12, 4.4, 7.0, 9.45, 11.45, 14.4, 16.85, 18.9, 21.25, 22.82, 24.45], repeaters: [2.12, 11.45, 19.05], bodies: [
-    HESS_FRONT, { length: 5.79, deck: 1 }, { length: 6.05, deck: 1, tail: true, gear: 'poles' }] };
+    HESS_FRONT, { length: 5.79 }, { length: 6.05, tail: true, gear: 'poles' }] };
 const IRIZAR = { ...BUS, height: 3.3, nose: bowed(0.32, [[1.3, 0], [2.56, 0.1], [2.86, 0.14], [3.05, 0.22], [3.3, 0.6]]), foot: 1.2, frontLeaf: 0.48, band: [1.31, 2.8], screenTop: 2.8, face: 'strip', bareRoof: true, painted: true,
   smallMirrors: true, led: LED_WHITE };
 const VOLVO = { ...BUS, height: 3.25, nose: bowed(0.3, [[0.65, 0], [2.67, 0.11], [2.83, 0.22], [3.0, 0.4], [3.25, 0.95]]), foot: 1.2, band: [1.33, 2.6], screenTop: 2.77, face: 'volvo', bumper: true, painted: true, bareRoof: true, smallMirrors: true, led: LED_WHITE };
 export const MODELS = {
-  // Stadler Tramlink for BERNMOBIL: 42.5 m, 2.3 m, 3.62 m, seven modules read off the maker's
-  // drawing (bogies under the first, third, fifth and seventh)
-  // (its pantograph on the middle one, a guess)
-  tramlink: { mode: 'tram', width: 2.3, height: 3.62, floor: 0.32, gap: 0.4, doors: 6, roof: 0.3, nose: nose(1.4, 0.3, 0.45),
-    lampBand: true, led: LED_WHITE,
-    bodies: [7.47, 6.87, 4.69, 4.95, 4.73, 6.83, 6.96].map((length, i) => ({
-      length: length - 0.4 * (i === 0 || i === 6 ? 0.5 : 1), deck: 1, cab: i === 0 ? 'front' : i === 6 ? 'rear' : null,
-      ...(i === 3 && { gear: 'pantograph' }) })) },
-  // Siemens Combino, seven modules: 42.9 m, 2.3 m, 3.7 m (BVB's sheet for its own; Bern's are of
-  // the same build; the modules' lengths are a guess)
-  combino: { mode: 'tram', width: 2.3, height: 3.7, floor: 0.3, gap: 0.4, doors: 6, roof: 0.3, nose: nose(1.1, 0.25, 0.35),
-    led: LED,
-    bodies: [6.6, 7.6, 3.4, 7.6, 3.4, 7.6, 6.6].map((length, i) => ({
-      length: length - 0.4 * (i === 0 || i === 6 ? 0.5 : 1), deck: 1, cab: i === 0 ? 'front' : i === 6 ? 'rear' : null,
-      ...(i === 3 && { gear: 'pantograph' }) })) },
+  ...RAIL_MODELS,
   // The buses: sizes, axles, doors and bellows read off the makers' drawings in BERNMOBIL's type sheets
   // (bernmobil.ch/de/fahrzeugpark/busse), the lamps along the sides too where they show them, else off photos.
   // Hess lighTram 25 DC, double-articulated trolleybus: the first series (41-54) and the second (61-73)
@@ -121,35 +86,25 @@ export const MODELS = {
   // Irizar ie bus: 18.73 m (241-254) and 12.16 m (101-119)
   'irizar-18': { ...IRIZAR, gap: 1.62, axles: [2.805, 8.786, 15.327], doorsAt: [1.05, 7.17, 13.72, 16.87],
     sideLamps: [3.6, 5.2, 6.14, 8.08, 9.48, 11.6, 12.85, 14.6, 16.03, 18.1], repeaters: [2.05], bodies: [
-      { length: 9.74, cab: 'front', deck: 1 }, { length: 7.37, deck: 1, tail: true }] },
+      { length: 9.74, cab: 'front' }, { length: 7.37, tail: true }] },
   'irizar-12': { ...IRIZAR, axles: [2.805, 8.76], doorsAt: [1.05, 5.61, 10.27],
-    sideLamps: [3.6, 4.8, 6.55, 8.08, 9.45, 11.3], repeaters: [2.05], bodies: [{ length: 12.16, cab: 'front', deck: 1, tail: true }] },
+    sideLamps: [3.6, 4.8, 6.55, 8.08, 9.45, 11.3], repeaters: [2.05], bodies: [{ length: 12.16, cab: 'front', tail: true }] },
   // Volvo 7900 Hybrid: 18.74 m of 2022 (211-239), which stands for the series of 2016 (871-891, amber displays) too,
   // and 12.13 m (181-187; its display a guess, by the year)
   'volvo-18': { ...VOLVO, gap: 1.61, axles: [2.704, 8.649, 15.254], doorsAt: [1.11, 7.03, 12.92, 16.8],
     sideLamps: [1.9, 4.49, 7.45, 9.65, 11.61, 13.9, 16.0, 18.4], repeaters: [1.9], bodies: [
-      { length: 9.71, cab: 'front', deck: 1 }, { length: 7.42, deck: 1, tail: true }] },
+      { length: 9.71, cab: 'front' }, { length: 7.42, tail: true }] },
   'volvo-12': { ...VOLVO, axles: [2.704, 8.649], doorsAt: [1.11, 5.44, 10.2],
-    sideLamps: [1.9, 4.49, 6.4, 7.8, 9.4, 11.9], repeaters: [1.9], bodies: [{ length: 12.13, cab: 'front', deck: 1, tail: true }] },
+    sideLamps: [1.9, 4.49, 6.4, 7.8, 9.4, 11.9], repeaters: [1.9], bodies: [{ length: 12.13, cab: 'front', tail: true }] },
   // Mercedes-Benz Citaro K: 10.63 m (431-437, 441-448)
   'citaro-k': { ...BUS, height: 3.1, band: [1.15, 2.73], screenTop: 2.82, face: 'block', bumper: true, painted: true, led: LED_AMBER,
     frontLeaf: 0.46, axles: [2.805, 7.203], doorsAt: [1.0, 5.58, 8.8], sideLamps: [2.1, 4.65, 6.5, 7.9, 10.0], repeaters: [2.05],
-    bodies: [{ length: 10.63, cab: 'front', deck: 1, tail: true }] },
+    bodies: [{ length: 10.63, cab: 'front', tail: true }] },
   // Mercedes-Benz Citaro G: 18.135 m, by BERNMOBIL's sheet for its own of 2009; PostAuto's and RBS's are taken as the same
   'citaro-g': { ...BUS, height: 3.1, band: [1.25, 2.73], screenTop: 2.82, face: 'block', bumper: true, led: LED,
     gap: 1.59, axles: [2.7, 8.62, 14.65], doorsAt: [1.1, 7.0, 13.0, 16.3],
     sideLamps: [2.0, 5.0, 7.9, 9.4, 11.5, 13.95, 15.4, 17.8], repeaters: [2.0], bodies: [
-      { length: 9.66, cab: 'front', deck: 1 }, { length: 6.885, deck: 1, tail: true }] },
-  // RBS Be 4/10 «Worbla»: 60 m, 2.65 m, 3.98 m, four bodies
-  worbla: { mode: 'rail', width: 2.65, height: 3.98, floor: 0.6, gap: 0.5, doors: 2, roof: 0.4, nose: nose(2.0, 0.35, 0.9), bodies: even(4, 60, 0.5) },
-  // BLS RABe 515 «MUTZ»: 102.6 m, four double-deck cars; 2.8 m and 4.6 m from Stadler's KISS (a guess)
-  mutz: { mode: 'rail', width: 2.8, height: 4.6, floor: 0.4, gap: 0.6, doors: 2, roof: 0.5, nose: nose(2.6, 0.45, 1.4), bodies: even(4, 102.6, 0.6, 2) },
-  // BLS RABe 528 «MIKA»: 104.9 m, 2.88 m, 4.26 m, six cars
-  mika: { mode: 'rail', width: 2.88, height: 4.26, floor: 0.6, gap: 0.6, doors: 2, roof: 0.45, nose: nose(2.4, 0.4, 1.2), bodies: even(6, 104.9, 0.6) },
-  // BLS RABe 525 «NINA»: 47.74 m (three cars), 3.03 m, 4.315 m
-  nina: { mode: 'rail', width: 3.03, height: 4.315, floor: 0.4, gap: 0.6, doors: 2, roof: 0.45, nose: nose(2.2, 0.45, 1.0), bodies: even(3, 47.74, 0.6) },
-  // SBB RABe 502 «FV-Dosto»: 200.6 m, eight double-deck cars, 2.8 m, 4.59 m
-  'fv-dosto': { mode: 'rail', width: 2.8, height: 4.59, floor: 0.4, gap: 0.6, doors: 2, roof: 0.5, nose: nose(3.0, 0.45, 1.6), bodies: even(8, 200.6, 0.6, 2) },
+      { length: 9.66, cab: 'front' }, { length: 6.885, tail: true }] },
   // Gurtenbahn (2024): 13.2 m, 2.46 m, 3.3 m; it lies along its slope with its doors and ends upright, 16.7°
   // off square (its fact sheet), so a model for each way From photos: silver below the glass, white tubes along the roof's edges with
   // a lamp in each raised corner and a strip of light along them, the glazed roof sunk between; the doors' places a guess
@@ -168,155 +123,41 @@ export const MODELS = {
   'park-grey': { ...PARK, bodies: [{ length: 4.2, open: 'grey' }, ...cars('green', 'blue', 'yellow', 'blue', 'red')] },
   'park-blue': { ...PARK, bodies: [{ length: 3.9, open: 'blue' }, { length: 1.5, open: 'driver', colour: '#3d5a50' }, ...cars('green', 'pink', 'yellow', 'red', 'blue')] },
   'park-molly': { ...PARK, steam: { back: 0.45, up: 1.4, cocks: { back: 0.27, up: 0.24, side: 0.3 } }, geared: true, bodies: [{ length: 2.31, open: 'molly' }, { length: 1.81, open: 'tender' }, ...Array.from({ length: 4 }, () => ({ length: 2.75, open: 'wood' }))] },
-  // SBB IC2000: an Re 460 (18.5 m, 3.0 m, 4.3 m) and ten double-deck coaches of 26.8 m (a guess),
-  // the last a driving trailer
-  ic2000: { mode: 'rail', width: 2.8, height: 4.75, floor: 0.4, gap: 0.6, doors: 2, roof: 0.5, nose: nose(1.0, 0.2, 0.4), bodies: [
-    { length: 18.5, cab: 'both', deck: 0, livery: 'sbb-red', width: 3.0, height: 4.3, nose: nose(1.6, 0.4, 1.0) },
-    ...Array.from({ length: 10 }, (_, i) => ({ length: 26.8 - 0.6, deck: 2, cab: i === 9 ? 'rear' : null }))] },
 };
 
-// A geometry from flat lists of positions, colours (0–1), `lit` and `part` per vertex. The material shades by the
-// faces themselves, or where it isn't 0 by the normal in `soft` (soften)
-function finish(pos, col, lit, part) {
-  const g = new THREE.BufferGeometry();
-  const bytes = (list, scale) => Uint8Array.from(list, (x) => Math.round(x * scale));
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('color', new THREE.BufferAttribute(bytes(col, 255), 3, true));
-  g.setAttribute('lit', new THREE.BufferAttribute(bytes(lit, 255), 3, true));
-  g.setAttribute('part', new THREE.BufferAttribute(Uint8Array.from(part, (x, i) => (i % 3 ? Math.round(x * 255) : x)), 3, true));
-  g.setAttribute('soft', new THREE.BufferAttribute(new Int8Array(pos.length), 3, true));
-  return g;
-}
-
-// A solid between two rings of points [x, y, z] (as many in each, in the same order round),
-// with its sides in `side` and its ends in `capA` and `capB`, each if wanted. Each face is turned to
-// face away from the middle, so the solid has to be convex. `part` is what moves or shows it (PART),
-// or that and two more values for it (a door leaf's share of its width that it slides).
-function loft(geos, rings, { side = null, sideLit = [0, 0, 0], capA = null, capB = null, capLit = [0, 0, 0], part = 0 }) {
-  const pos = [], col = [], lit = [];
-  const mid = new THREE.Vector3();
-  for (const r of rings) for (const p of r) mid.add(new THREE.Vector3(...p));
-  mid.divideScalar(rings[0].length * 2);
-  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3(), e = new THREE.Vector3();
-  const tri = (p, q, r, color, l) => {
-    a.set(...p); b.set(...q); c.set(...r);
-    n.subVectors(b, a).cross(e.subVectors(c, a));
-    if (n.lengthSq() < 1e-12) return;
-    if (n.dot(e.copy(a).add(b).add(c).divideScalar(3).sub(mid)) < 0) [q, r] = [r, q];
-    pos.push(...p, ...q, ...r);
-    const k = new THREE.Color(color);
-    for (let i = 0; i < 3; i++) { col.push(k.r, k.g, k.b); lit.push(...l); }
-  };
-  const [A, B] = rings, m = A.length;
-  for (let i = 0; side && i < m; i++) {
-    const j = (i + 1) % m;
-    tri(A[i], A[j], B[j], side, sideLit);
-    tri(A[i], B[j], B[i], side, sideLit);
-  }
-  for (const [ring, color] of [[A, capA], [B, capB]]) {
-    if (color) for (let i = 1; i < m - 1; i++) tri(ring[0], ring[i], ring[i + 1], color, capLit);
-  }
-  const p = [part].flat();
-  geos.push(finish(pos, col, lit, Array.from({ length: pos.length }, (_, i) => p[i % 3] ?? 0)));
-}
-
-const rect = (x, y0, y1, z0, z1) => [[x, y0, z0], [x, y1, z0], [x, y1, z1], [x, y0, z1]];
-// a box between two x, two y and two z, each pair in either order
-const box = (geos, color, xa, xb, ya, yb, za, zb, lit = [0, 0, 0], part = 0) => {
-  const [x0, x1] = [Math.min(xa, xb), Math.max(xa, xb)], [y0, y1] = [Math.min(ya, yb), Math.max(ya, yb)], [z0, z1] = [Math.min(za, zb), Math.max(za, zb)];
-  if (x1 - x0 < 1e-3 || y1 - y0 < 1e-3 || z1 - z0 < 1e-3) return;
-  loft(geos, [rect(x0, y0, y1, z0, z1), rect(x1, y0, y1, z0, z1)], { side: color, sideLit: lit, capA: color, capB: color, capLit: lit, part });
-};
 // A bus's front in plan: how far its corners go back at these shares of its half width, as shares of its bow
 const BOW = [[0, 0], [0.3, 0.02], [0.6, 0.12], [0.82, 0.31], [0.95, 0.57], [1, 1]];
 const TAIL_BOW = 0.16;   // m, of a bus's back
-// from a table of [x, value] in rising x the value at x, straight between them and as at its ends beyond
-const lookup = (table, x) => {
-  const i = table.findIndex(([at]) => at >= x);
-  if (i === 0) return table[0][1];
-  if (i < 0) return table.at(-1)[1];
-  const [[x0, v0], [x1, v1]] = [table[i - 1], table[i]];
-  return v0 + (v1 - v0) * (x - x0) / (x1 - x0);
-};
 const bowAt = (share) => lookup(BOW, share);
 // where such a front `w` to each side bends, across it, up to `most` from its middle and there
 const bends = (w, most = w) => {
   const ys = BOW.slice(1).map(([y]) => y * w).filter((y) => y < most - 1e-6);
   return [-most, ...ys.map((y) => -y).reverse(), ...ys, most];
 };
-// the part of a convex shape of [y, z] between two y
-function between(corners, y0, y1) {
-  for (const [at, s] of [[y0, 1], [y1, -1]]) {
-    corners = corners.flatMap((p, i) => {
-      const q = corners[(i + 1) % corners.length], a = s * (p[0] - at), b = s * (q[0] - at);
-      return [...(a >= 0 ? [p] : []), ...(a * b < 0 ? [[at, p[1] + (q[1] - p[1]) * a / (a - b)]] : [])];
-    });
-  }
-  return corners;
-}
 // A flat shape (convex, corners [y, z]) on a bus's front or back, `out` m in front of it: `end` is { s: which way it
 // faces along x, x: its middle, w: half its width, bow, recede(z) }, and the shape is cut where the front bends
 function plate(geos, color, { s, x, w, bow, recede }, out, corners, lit = [0, 0, 0], part = 0) {
   const cuts = bow ? bends(w) : [-w, w];
   for (let i = 0; i + 1 < cuts.length; i++) {
-    const piece = between(corners, cuts[i], cuts[i + 1]);
+    const piece = clip(corners, 0, cuts[i], cuts[i + 1]);
     if (piece.length < 3 || Math.max(...piece.map(([y]) => y)) - Math.min(...piece.map(([y]) => y)) < 1e-4) continue;
     const ring = (d) => piece.map(([y, z]) => [x + s * (d - bow * bowAt(Math.abs(y) / w) - recede(z)), y, z]);
     loft(geos, [ring(-0.1), ring(out)], { capB: color, capLit: lit, part });
   }
 }
-const round = (y, z, r, n = 14) => Array.from({ length: n }, (_, i) => { const t = (i + 0.5) * 2 * Math.PI / n; return [y + r * Math.cos(t), z + r * Math.sin(t)]; });
-// a bar of square section t from point a to point b
-function bar(geos, color, a, b, t) {
-  const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), d = B.clone().sub(A).normalize();
-  const u = new THREE.Vector3().crossVectors(d, Math.abs(d.z) > 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1)).normalize().multiplyScalar(t / 2);
-  const v = new THREE.Vector3().crossVectors(d, u).normalize().multiplyScalar(t / 2);
-  const ring = (P) => [[1, 1], [-1, 1], [-1, -1], [1, -1]].map(([i, j]) => P.clone().addScaledVector(u, i).addScaledVector(v, j).toArray());
-  loft(geos, [ring(A), ring(B)], { side: color, capA: color, capB: color });
-}
-// A display (PART.sign): a quad from four corners counter-clockwise seen from outside, starting at
-// the bottom left of its text; it shows the text from u0 to u1 of its width.
-function display(geos, color, corners, u0 = 0, u1 = 1) {
-  const uv = [[u0, 0], [u1, 0], [u1, 1], [u0, 1]], pos = [], col = [], lit = [], part = [];
-  const k = new THREE.Color(color);
-  for (const i of [0, 1, 2, 0, 2, 3]) {
-    pos.push(...corners[i]);
-    col.push(k.r, k.g, k.b);
-    lit.push(0, 0, 0);
-    part.push(PART.sign, ...uv[i]);
-  }
-  geos.push(finish(pos, col, lit, part));
-}
-
 // a cabin turned level (`angle` about y, on a track that climbs or falls) and lifted clear of the wedge
 // between it and the track, which this adds
 const WEDGE = '#8b9194';
 function levelled(geos, model, length) {
   const angle = model.level, half = length / 2, w = model.width / 2 - 0.02, lift = half * Math.abs(Math.sin(angle));
   const m = new THREE.Matrix4().makeRotationY(angle).setPosition(0, 0, lift);
-  for (const g of geos) g.applyMatrix4(m);
+  // its shading's normals too, which applyMatrix4 doesn't know
+  const n = new THREE.Vector3();
+  for (const { attributes: { soft } } of geos.map((g) => g.applyMatrix4(m))) {
+    for (let i = 0; i < soft.count; i++) { n.fromBufferAttribute(soft, i).transformDirection(m); soft.setXYZ(i, n.x, n.y, n.z); }
+  }
   const under = (x) => new THREE.Vector3(x, 0, model.floor + 0.02).applyMatrix4(m), rear = under(-half), front = under(half);
   loft(geos, [rect(rear.x, -w, w, 0.15, rear.z), rect(front.x, -w, w, 0.15, front.z)], { side: WEDGE, capA: WEDGE, capB: WEDGE });
-}
-
-// a bar or tube with `n` sides between two points, its radius at each
-function tube(geos, color, a, b, ra, rb = ra, n = 10, lit = [0, 0, 0]) {
-  const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), d = B.clone().sub(A).normalize();
-  const u = new THREE.Vector3().crossVectors(d, Math.abs(d.z) > 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1)).normalize(), v = new THREE.Vector3().crossVectors(d, u);
-  const ring = (P, r) => Array.from({ length: n }, (_, i) => { const t = (i + 0.5) * 2 * Math.PI / n; return P.clone().addScaledVector(u, r * Math.cos(t)).addScaledVector(v, r * Math.sin(t)).toArray(); });
-  loft(geos, [ring(A, ra), ring(B, rb)], { side: color, sideLit: lit, capA: color, capB: color, capLit: lit });
-}
-
-// a wheel's outside, facing left (`side` 1) or right, and its tread
-function disc(geos, color, [x, y, z], r, side, n = 8) {
-  const ring = (at) => Array.from({ length: n }, (_, i) => { const t = (i + 0.5) * 2 * Math.PI / n; return [x + r * Math.cos(t), at, z + r * Math.sin(t)]; });
-  loft(geos, [ring(y - side * 0.03), ring(y)], { side: color, capB: color });
-}
-
-// gives a part's vertices what moves them (PART and two more values), by their x and z
-function moving(g, part) {
-  const at = g.attributes.position, p = g.attributes.part;
-  for (let i = 0; i < at.count; i++) { const [kind, y, z] = part(at.getX(i), at.getZ(i)); p.setXYZ(i, kind / 255, y, z); }
 }
 
 // One body of a park railway's train: a locomotive, what its driver sits on, or an open car with a bench.
@@ -599,21 +440,13 @@ function busLamps(geos, model, end, front, colour) {
   }
 }
 
-// Rounds a bus's shading over the edges of less than 40° (its front, roof and corners), but for what the shader turns,
-// its bellows and front wheels
-function soften(g) {
-  const normal = toCreasedNormals(g, 40 * Math.PI / 180).attributes.normal, { part, soft } = g.attributes;
-  for (let i = 0; i < soft.count; i++) {
-    if (![PART.fold, PART.steer].includes(Math.round(part.getX(i) * 255))) soft.setXYZ(i, normal.getX(i), normal.getY(i), normal.getZ(i));
-  }
-  g.deleteAttribute('normal');    // a batch's geometries all have the same attributes
-}
-
-function merged(geos) {
-  const g = mergeGeometries(geos);
-  geos.forEach((x) => x.dispose());
-  g.computeBoundingSphere();
-  return g;
+// A tram's or train's car (railcars.js), or the short funicular's, turned level on its track
+function railCar(model, body) {
+  const g = railGeometry(model, body);
+  if (!model.level) return g;
+  const geos = [g];
+  levelled(geos, model, body.length);
+  return merged(geos);
 }
 
 // One body as a geometry, its length along x. `axles` are those under this body, and `doorsAt` its
@@ -621,50 +454,29 @@ function merged(geos) {
 function bodyGeometry(model, body, liveryName, axles, doorsAt, lamps) {
   if (body.open) return openGeometry(model, body);
   if (body.hill) return hillGeometry(model, body, liveryName);
-  const l = LIVERY[body.livery ?? liveryName], geos = [];
-  const w = (body.width ?? model.width) / 2, h = body.height ?? model.height, f = model.floor, half = body.length / 2;
-  const r = model.roof, top = h - r, n = body.nose ?? model.nose;
-  // a tram or bus: destination displays, doors that open, blinkers and brake lights, and its side
-  // glazing flush, dark frames between the panes rather than the body's colour
-  const city = model.mode !== 'rail';
-  const band = city ? FRAME : l.body;
-  // the layers from the floor up: [bottom, top, colour, windows]; the windscreen from its foot (the
-  // cab's floor on a double-decker, a locomotive's high cab) up
-  const bands = body.deck === 2 ? [[f + 0.7, f + 1.7], [f + 2.45, Math.min(f + 3.4, top - 0.25)]] : body.deck === 0 ? [] : [model.band ?? [f + 0.85, f + 2.05]];
-  const foot = model.foot ?? (body.deck === 2 ? f + 1.7 : body.deck === 0 ? f + 1.8 : bands[0][0]);
-  const bus = axles.length > 0;
-  const screenTop = body.deck === 0 ? foot + 1.1 : model.screenTop ?? h;
-  // the lit cab windscreen stops below the dark header with the destination's display
-  const litScreenTop = body.deck === 0 ? screenTop : body.deck === 2 ? bands[1][1] : bus ? screenTop - 0.43 : top - 0.36;
-  const layers = [];
-  let z = f;
-  // a locomotive's windscreen is a band at its ends only
-  if (body.deck === 0) { layers.push([f, foot, l.lower, false], [foot, screenTop, l.body, false]); z = screenTop; }
-  for (const [b0, b1] of bands) {
-    layers.push([z, b0, z === f ? l.lower : l.body, false]);
-    // a bus's windows reach up beside the display, whose own part of the windscreen isn't lit
-    if (bus && litScreenTop < b1) layers.push([b0, litScreenTop, band, true], [litScreenTop, b1, band, true]);
-    else layers.push([b0, b1, band, true]);
-    z = b1;
-  }
-  if (bus) {
-    // between the windows and the roof, the body's colour, split where the windscreen ends
-    for (const at of [screenTop, top]) if (at > z + 0.01) { layers.push([z, at, l.body, false]); z = at; }
-  } else if (body.deck === 1 && litScreenTop > z + 0.02 && litScreenTop < top - 0.02) {
-    layers.push([z, litScreenTop, l.body, false], [litScreenTop, top, l.body, false]);
-  } else {
-    layers.push([z, top, z === f ? l.lower : l.body, false]);
-  }
-  const fronts = [['front', 1], ['rear', -1]].filter(([end]) => body.cab === end || body.cab === 'both');
+  if (model.section || body.kind) return railCar(model, body);
+  const l = LIVERY[liveryName], geos = [];
+  const w = model.width / 2, h = model.height, f = model.floor, half = body.length / 2;
+  const r = model.roof, top = h - r, n = model.nose;
+  // the layers from the floor up: [bottom, top, colour, windows]; the windscreen from its foot up
+  const [b0, b1] = model.band, foot = model.foot ?? b0, screenTop = model.screenTop;
+  // the lit windscreen stops below the dark header with the destination's display
+  const litScreenTop = screenTop - 0.43;
+  // the windows reach up beside the display, whose own part of the windscreen isn't lit
+  const layers = [[f, b0, l.lower, false], ...(litScreenTop < b1 ? [[b0, litScreenTop, FRAME, true], [litScreenTop, b1, FRAME, true]] : [[b0, b1, FRAME, true]])];
+  let z = b1;
+  // between the windows and the roof, the body's colour, split where the windscreen ends
+  for (const at of [screenTop, top]) if (at > z + 0.01) { layers.push([z, at, l.body, false]); z = at; }
+  const cab = body.cab === 'front';
   // how far the front leans back at height z, at the nose's tip
-  const back = (z) => (n.lean ? lookup(n.lean, z) : n.back * Math.min(1, Math.max(0, (z - foot) / (h - foot))));
-  // a bus's front bends between its layers, and its windscreen begins at one
-  const cut = bus && fronts.length ? [...n.lean.map(([at]) => at), foot] : [];
+  const back = (z) => lookup(n.lean, z);
+  // the front bends between its layers, and its windscreen begins at one
+  const cut = cab ? [...n.lean.map(([at]) => at), foot] : [];
   for (const at of cut) {
     const i = layers.findIndex(([z0, z1]) => z0 < at - 0.01 && z1 > at + 0.01);
     if (i >= 0) layers.splice(i, 1, [layers[i][0], at, ...layers[i].slice(2)], [at, ...layers[i].slice(1)]);
   }
-  const x0 = fronts.some(([, s]) => s < 0) ? -half + n.length : body.tail ? TAIL_BOW - half : -half, x1 = fronts.some(([, s]) => s > 0) ? half - n.length : half;
+  const x0 = body.tail ? TAIL_BOW - half : -half, x1 = cab ? half - n.length : half;
   // a cross-section of the body at x, y scaled to the width `wy`, receding at the nose by `recede(z)`
   const section = (profile, x, wy, recede = () => 0) => profile.map(([y, z]) => [x - recede(z), y * wy / w, z]);
   // the roof: its edges quarter circles, from the right side's top over to the left's
@@ -685,7 +497,7 @@ function bodyGeometry(model, body, liveryName, axles, doorsAt, lamps) {
     // [from, to, its cross-section at each, whether it ends at an arch]
     let spans = [[x0, x1, s.profile, s.profile]];
     const [z0, z1] = [s.profile[0][1], s.profile[2][1]];
-    if (bus && z0 < HUB_Z + ARCH && s !== solids.at(-1)) {
+    if (z0 < HUB_Z + ARCH && s !== solids.at(-1)) {
       spans = [];
       let from = x0;
       const over = (t) => Math.min(z1, Math.max(z0, HUB_Z + ARCH * Math.sin(t)));
@@ -714,133 +526,78 @@ function bodyGeometry(model, body, liveryName, axles, doorsAt, lamps) {
         loft(geos, [at(BOW[i]), at(BOW[i - 1])], { side: skin, sideLit: skinLit, ...(i === 2 && { capB: skin, capLit: skinLit }) });
       }
     }
-    // the nose: two steps, narrowing faster towards the tip, its end the windscreen above the foot
-    for (const [, sign] of fronts) {
-      if (bus) {
-        // a bus's: the side on to the corner, then round the bow, all of that the windscreen above the foot
-        const at = ([share, d]) => section(s.profile, half - n.bow * d, w * share, back), corner = BOW.length - 1;
-        loft(geos, [section(s.profile, half - n.length, w), at(BOW[corner])], { side: s.color, sideLit });
-        const skin = s.screen ? GLASS : s.color, skinLit = s.litScreen ? [0, 0, 1] : [0, 0, 0];
-        for (let i = corner; i > 1; i--) loft(geos, [at(BOW[i]), at(BOW[i - 1])], { ...(i === corner && model.pillar ? { side: s.windows ? l.body : s.color } : { side: skin, sideLit: skinLit }), ...(i === 2 && { capB: skin, capLit: skinLit }) });
-        continue;
-      }
-      const start = sign * (half - n.length);
-      const ring = (t) => section(s.profile, start + sign * t * n.length, w - n.inset * t * t,
-        (z) => sign * t * back(z));
-      loft(geos, [ring(0), ring(0.5)], { side: s.color, sideLit });
-      loft(geos, [ring(0.5), ring(1)], { side: s.color, sideLit, capB: s.screen ? GLASS : s.color, capLit: s.litScreen ? [0, 0, 1] : [0, 0, 0] });
+    // its front: the side on to the corner, then round the bow, all of that the windscreen above the foot
+    if (cab) {
+      const at = ([share, d]) => section(s.profile, half - n.bow * d, w * share, back), corner = BOW.length - 1;
+      loft(geos, [section(s.profile, half - n.length, w), at(BOW[corner])], { side: s.color, sideLit });
+      const skin = s.screen ? GLASS : s.color, skinLit = s.litScreen ? [0, 0, 1] : [0, 0, 0];
+      for (let i = corner; i > 1; i--) loft(geos, [at(BOW[i]), at(BOW[i - 1])], { ...(i === corner && model.pillar ? { side: s.windows ? l.body : s.color } : { side: skin, sideLit: skinLit }), ...(i === 2 && { capB: skin, capLit: skinLit }) });
     }
   }
-  // doors on each side, where the model has them, else evenly along the body, from the floor to
-  // above the window band. A tram's or bus's are glass in a frame, two leaves; those on the right
-  // (-y) open at a stop, out and apart (PART.slideFore, slideAft), over the dark of the inside, each
-  // as far as there is room: up to SLIDE, and not past the body's end or into the next door's leaf.
-  const doorTop = Math.min(f + 2.15, top - 0.1), doorFoot = f + 0.05, SLIDE = 0.62;
-  let at = [];
-  if (body.deck !== 0) {
-    const count = Math.max(1, Math.round(model.doors * body.length / model.bodies.reduce((s, b) => s + b.length, 0)));
-    at = (doorsAt ?? Array.from({ length: count }, (_, i) => x0 + (x1 - x0) * (i + 0.5) / count)).sort((p, q) => p - q);
-    at.forEach((x, i) => {
-      // a bus's first door is in its nose: as far as that goes at the door's top, where it leans back
-      const end = bus && fronts.length ? half - n.bow - back(doorTop) : x1;
-      const fore = Math.min(SLIDE, (i + 1 < at.length ? (at[i + 1] - x) / 2 : end - 0.05 - x) - LEAF);
-      const aft = Math.min(SLIDE, (i > 0 ? (x - at[i - 1]) / 2 : x - x0 - 0.05) - LEAF);
-      // a bus has its doors on the right only
-      for (const side of bus ? [-1] : [-1, 1]) {
-        const y = side * w;
-        if (!city) {
-          box(geos, l.door, x - LEAF, x + LEAF, y - 0.03, y + 0.03, doorFoot, doorTop);
-          continue;
-        }
-        const opens = side < 0;
-        // a single leaf slides back
-        const single = bus && fronts.length && i === at.length - 1 && model.frontLeaf, reach = single || LEAF;
-        const leaves = single ? [[x - reach, x + reach, PART.slideAft, SLIDE]] : [[x - LEAF, x, PART.slideAft, aft], [x, x + LEAF, PART.slideFore, fore]];
-        if (opens) box(geos, INSIDE, x - reach + 0.01, x + reach - 0.01, -w - 0.006, -w - 0.002, doorFoot, doorTop, [0, 0, 1]);
-        for (const [xa, xb, kind, room] of leaves) {
-          const p = opens ? [kind, Math.max(0, room) / LEAF, 0] : 0, frame = single ? DARK : l.door;    // a bus's first door is dark
-          box(geos, frame, xa, xb, y - 0.03, y + 0.03, doorFoot, doorTop, [0, 0, 0], p);
-          box(geos, GLASS, xa + 0.07, xb - 0.07, y + side * 0.03, y + side * 0.045, doorFoot + 0.3, doorTop - 0.1, [0, 0, 1], p);
-        }
-      }
-    });
-  }
-  // the ends: a cab's (narrowed, its front leaning back) or a bus's flat back
-  const ends = fronts.map(([end, s]) => ({ s, front: end === 'front', tipW: bus ? w : w - n.inset, recede: back }));
-  if (body.tail) ends.push({ s: -1, front: false, tipW: w, recede: () => 0, tail: true });
+  // The doors, on the right (-y), from the floor to above the window band: glass in a frame, two leaves, which open at a
+  // stop, out and apart (PART.slideFore, slideAft), over the dark of the inside, each as far as there is room: up to
+  // SLIDE, and not past the body's end or into the next door's leaf.
+  const doorTop = Math.min(f + 2.15, top - 0.1), doorFoot = f + 0.05;
+  const at = [...doorsAt].sort((p, q) => p - q);
+  at.forEach((x, i) => {
+    // the first door is in the nose: as far as that goes at the door's top, where it leans back
+    const end = cab ? half - n.bow - back(doorTop) : x1;
+    const fore = Math.min(SLIDE, (i + 1 < at.length ? (at[i + 1] - x) / 2 : end - 0.05 - x) - LEAF);
+    const aft = Math.min(SLIDE, (i > 0 ? (x - at[i - 1]) / 2 : x - x0 - 0.05) - LEAF);
+    // a single leaf slides back
+    const single = cab && i === at.length - 1 && model.frontLeaf, reach = single || LEAF;
+    const leaves = single ? [[x - reach, x + reach, PART.slideAft, SLIDE]] : [[x - LEAF, x, PART.slideAft, aft], [x, x + LEAF, PART.slideFore, fore]];
+    box(geos, INSIDE, x - reach + 0.01, x + reach - 0.01, -w - 0.006, -w - 0.002, doorFoot, doorTop, [0, 0, 1]);
+    for (const [xa, xb, kind, room] of leaves) {
+      const p = [kind, Math.max(0, room) / LEAF, 0], frame = single ? DARK : l.door;    // the first door is dark
+      box(geos, frame, xa, xb, -w - 0.03, -w + 0.03, doorFoot, doorTop, [0, 0, 0], p);
+      box(geos, GLASS, xa + 0.07, xb - 0.07, -w - 0.03, -w - 0.045, doorFoot + 0.3, doorTop - 0.1, [0, 0, 1], p);
+    }
+  });
+  // the ends: a cab's front, leaning back, or a flat back
+  const ends = cab ? [{ s: 1, front: true, recede: back }] : [];
+  if (body.tail) ends.push({ s: -1, front: false, recede: () => 0 });
   for (const e of ends) {
-    const { s, tipW } = e, x = s * half;
+    const { s } = e, x = s * half;
     // at the tip, at height z, moved out by `out`
     const tip = (z, out = 0) => s * (half - e.recede(z) + out);
-    const lampZ = Math.max(f + 0.3, 0.55), lampH = 0.18;
-    const face = { s, x, w, bow: e.tail ? TAIL_BOW : n.bow, recede: e.recede };
-    if (bus) busLamps(geos, model, face, e.front, l.body);
-    // white lamps at the vehicle's front, red at its back, those brighter when it brakes
-    else for (const side of [-1, 1]) {
-      box(geos, e.front ? HEAD : TAIL, x, x + s * 0.03, side > 0 ? tipW - 0.5 : -tipW + 0.2, side > 0 ? tipW - 0.2 : -tipW + 0.5,
-        lampZ, lampZ + lampH, [0, 1, 0], e.front || !city ? 0 : PART.brake);
+    const face = { s, x, w, bow: e.front ? n.bow : TAIL_BOW, recede: e.recede };
+    busLamps(geos, model, face, e.front, l.body);
+    if (model.bumper) plate(geos, DARK, face, 0.03, [[-w, 0.32], [w, 0.32], [w, 0.57], [-w, 0.57]]);
+    // the destination's display over the windscreen, or the line's number alone at the top of the back; the text
+    // left to right seen from outside (+y on the front, -y on the back), no wider than its text
+    const edge = e.front ? screenTop : b1, z0 = e.front ? litScreenTop + 0.04 : edge - 0.34, z1 = edge - (e.front ? 0.03 : 0.06);
+    if (!e.front) {
+      const Y = (z1 - z0) * SIGN_ASPECT * SIGN_NUMBER / 2;
+      display(geos, model.led, [[x - 0.02, Y, z0], [x - 0.02, -Y, z0], [x - 0.02, -Y, z1], [x - 0.02, Y, z1]], 0, SIGN_NUMBER);
+      continue;
     }
-    if (city) {
-      // a tram's blinkers at the corners, outside the lamps
-      if (!bus) for (const side of [-1, 1]) {
-        box(geos, AMBER, x, x + s * 0.03, side > 0 ? tipW - 0.17 : -tipW + 0.03, side > 0 ? tipW - 0.03 : -tipW + 0.17,
-          lampZ + lampH - 0.14, lampZ + lampH, [0, 0, 0], side > 0 ? PART.blinkLeft : PART.blinkRight);
-      }
-      // a dark band round the lamps (the Tramlink), a bus's bumper
-      if (model.lampBand) box(geos, DARK, x, x + s * 0.015, -tipW + 0.01, tipW - 0.01, lampZ - 0.08, lampZ + 0.26);
-      if (model.bumper) plate(geos, DARK, face, 0.03, [[-w, 0.32], [w, 0.32], [w, 0.57], [-w, 0.57]]);
-      // the destination's display over the windscreen, or at the top of a bus's back; its text
-      // left to right seen from outside (+y on the front, -y on the back), no wider than its text
-      const edge = !bus ? top : e.tail ? bands[0][1] : screenTop;
-      const z0 = e.tail ? edge - 0.34 : litScreenTop + 0.04, z1 = edge - (e.tail ? 0.06 : 0.03);
-      if (bus && e.tail) {
-        // the line's number alone
-        const Y = (z1 - z0) * SIGN_ASPECT * SIGN_NUMBER / 2;
-        display(geos, model.led, [[x - 0.02, Y, z0], [x - 0.02, -Y, z0], [x - 0.02, -Y, z1], [x - 0.02, Y, z1]], 0, SIGN_NUMBER);
-        continue;
-      }
-      const Y = Math.min(tipW - 0.1, (z1 - z0) * SIGN_ASPECT / 2);
-      // on a bowed front in pieces, as it bends, and clear of where the windscreen bends between its foot and its top
-      const clear = bus ? Math.max(0, ...n.lean.filter(([z]) => z > z0 && z < z1).map(([z, b]) => back(z0) + (back(z1) - back(z0)) * (z - z0) / (z1 - z0) - b)) : 0;
-      const cuts = bus ? bends(w, Y) : [-Y, Y];
-      for (let i = 0; i + 1 < cuts.length; i++) {
-        const [a, b] = [cuts[i], cuts[i + 1]].map((y) => ({ y: s * y, u: (y + Y) / (2 * Y), out: bus ? 0.04 + clear - n.bow * bowAt(Math.abs(y) / w) : 0.02 }));
-        display(geos, model.led, [[tip(z0, a.out), a.y, z0], [tip(z0, b.out), b.y, z0], [tip(z1, b.out), b.y, z1], [tip(z1, a.out), a.y, z1]], a.u, b.u);
-      }
-    } else if (e.front) {
-      // the Swiss third headlight, at the top of a train's windscreen
-      const zs = Math.min(litScreenTop + 0.06, top - 0.24);
-      box(geos, HEAD, tip(zs + 0.14), tip(zs + 0.14, 0.03), -0.14, 0.14, zs, zs + 0.16, [0, 1, 0]);
+    const Y = Math.min(w - 0.1, (z1 - z0) * SIGN_ASPECT / 2);
+    // in pieces, as the front bends, and clear of where the windscreen bends between its foot and its top
+    const clear = Math.max(0, ...n.lean.filter(([z]) => z > z0 && z < z1).map(([z, b]) => back(z0) + (back(z1) - back(z0)) * (z - z0) / (z1 - z0) - b));
+    const cuts = bends(w, Y);
+    for (let i = 0; i + 1 < cuts.length; i++) {
+      const [a, b] = [cuts[i], cuts[i + 1]].map((y) => ({ y: s * y, u: (y + Y) / (2 * Y), out: 0.04 + clear - n.bow * bowAt(Math.abs(y) / w) }));
+      display(geos, model.led, [[tip(z0, a.out), a.y, z0], [tip(z0, b.out), b.y, z0], [tip(z1, b.out), b.y, z1], [tip(z1, a.out), a.y, z1]], a.u, b.u);
     }
   }
-  if (city && (fronts.length || bus)) {
-    // a display on each side of a cab's body (a bus's on the right only, on each body with room), at the top of the window band: in the gap between
-    // the open doors nearest the cab end that is long enough for it, else narrower in the longest
-    const zt = bands[0][1] - 0.03, zb = zt - 0.27;
-    const stops = [x0 + 0.1, ...at.flatMap((d) => [d - LEAF - SLIDE, d + LEAF + SLIDE]), x1 - 0.1];
-    const gaps = [];
-    for (let i = 0; i + 1 < stops.length; i += 2) if (stops[i + 1] - stops[i] >= 1) gaps.push([stops[i], stops[i + 1]]);
-    const s = fronts[0]?.[1] ?? 1, full = (zt - zb) * SIGN_ASPECT + 0.1;
-    const roomy = gaps.filter(([a, b]) => b - a >= full);
-    const gap = roomy.length ? roomy.at(s > 0 ? -1 : 0) : gaps.sort(([a, b], [c, d]) => (d - c) - (b - a))[0];
-    if (gap) {
-      const L = Math.min(full, gap[1] - gap[0]) - 0.1, xc = s > 0 ? gap[1] - L / 2 - 0.05 : gap[0] + L / 2 + 0.05;
-      for (const side of bus ? [-1] : [-1, 1]) {
-        // seen from outside the text runs towards -x on the left side (+y), towards +x on the right
-        const y = side * (w + 0.02), a = xc + side * L / 2, b = xc - side * L / 2;
-        display(geos, model.led, [[a, y, zb], [b, y, zb], [b, y, zt], [a, y, zt]]);
-      }
-    }
+  // a display on the right of each body with room, at the top of the window band: in the gap between the open doors
+  // nearest the front that is long enough for it, else narrower in the longest
+  const zt = b1 - 0.03, zb = zt - 0.27;
+  const stops = [x0 + 0.1, ...at.flatMap((d) => [d - LEAF - SLIDE, d + LEAF + SLIDE]), x1 - 0.1];
+  const gaps = [];
+  for (let i = 0; i + 1 < stops.length; i += 2) if (stops[i + 1] - stops[i] >= 1) gaps.push([stops[i], stops[i + 1]]);
+  const full = (zt - zb) * SIGN_ASPECT + 0.1;
+  const gap = gaps.filter(([a, b]) => b - a >= full).at(-1) ?? gaps.sort(([a, b], [c, d]) => (d - c) - (b - a))[0];
+  if (gap) {
+    const L = Math.min(full, gap[1] - gap[0]) - 0.1, a = gap[1] - 0.05 - L, b = gap[1] - 0.05, y = -w - 0.02;
+    display(geos, model.led, [[a, y, zb], [b, y, zb], [b, y, zt], [a, y, zt]]);
   }
   // the bellows to the next body, half its gap from each side
   for (const sign of [1, -1]) {
-    if (fronts.some(([, s]) => s === sign) || (body.tail && sign < 0)) continue;
+    if (sign > 0 ? cab : body.tail) continue;
     const x = sign * half;
-    if (!bus) {
-      box(geos, DARK, x, x + sign * model.gap / 2, -w + 0.12, w - 0.12, f + 0.1, top - 0.05);
-      continue;
-    }
-    // a bus's are light grey and nearly as wide and high as its body, in folds
+    // light grey and nearly as wide and high as its body, in folds
     const folds = 5, step = model.gap / 2 / folds;
     for (let i = 0; i < folds; i++) {
       const a = x + sign * i * step, inset = i % 2 ? 0.07 : 0.03;
@@ -857,17 +614,16 @@ function bodyGeometry(model, body, liveryName, axles, doorsAt, lamps) {
     const ring = (y) => [[lx - 0.06, y, lz], [lx + 0.06, y, lz], [lx + 0.06, y, lz + 0.06], [lx - 0.06, y, lz + 0.06]];
     loft(geos, [ring(0), ring(side * (w + 0.015))], { capB: AMBER, capLit: [0, 0.3, 0], part: side > 0 ? PART.blinkLeft : PART.blinkRight });
   }
-  // under a tram or train, its running gear behind a skirt set in a little; a bus's wheels
-  if (!axles.length) box(geos, DARK, -half + 0.3, half - 0.3, -w + 0.12, w - 0.12, Math.max(0.05, f - 0.25), f);
+  // the wheels
   for (const a of axles) {
     const first = geos.length;
     const x = a, R = 0.52, rim = (y) => round(x, R, R, 18).map(([a, b]) => [a, y, b]);
     for (const side of [-1, 1]) loft(geos, [rim(side * (w - 0.05)), rim(side * (w - 0.35))], { side: TYRE, capA: TYRE });
     for (const side of [-1, 1]) loft(geos, [0, w - 0.035].map((y) => round(x, R, 0.27).map(([a, b]) => [a, side * y, b])), { capB: HUB });
-    if (fronts.length && a === Math.max(...axles)) for (const g of geos.slice(first)) moving(g, () => [PART.steer, (a + 8) / 16, 0]);
+    if (cab && a === Math.max(...axles)) for (const g of geos.slice(first)) moving(g, () => [PART.steer, (a + 8) / 16, 0]);
   }
   // a bus's mirrors, on arms from the front's top corners forward and down
-  if (bus && fronts.some(([end]) => end === 'front')) {
+  if (cab) {
     for (const side of [-1, 1]) {
       // newer ones have small ones, or cameras, beside the windscreen's top
       if (model.smallMirrors) {
@@ -880,37 +636,25 @@ function bodyGeometry(model, body, liveryName, axles, doorsAt, lamps) {
       box(geos, DARK, at - 0.06, at + 0.06, side * (w + 0.01), side * (w + 0.23), 2.0, 2.55);
     }
   }
-  // equipment on the roof of the middle of a tram or bus, the pantograph's base on a train
-  const roof = h + 0.3;
-  if (bus) {
-    // on a bus towards its back, but where the poles are
-    if (!model.bareRoof && body.gear !== 'poles') box(geos, l.roof, 0.3 - half, Math.min(4 - half, half - 0.3), -w + 0.5, w - 0.5, h - 0.02, h + 0.25);
-  } else if (body.deck !== 0 && !model.bareRoof) box(geos, l.roof, -Math.min(half, 2) + 0.2, Math.min(half, 2) - 0.2, -w + 0.4, w - 0.4, h - 0.02, roof);
-  // a tram's pantograph, raised (its head at about 5.5 m, the contact wire's usual height); a
-  // trolleybus's two poles back up to the two wires 0.6 m apart
-  if (body.gear === 'pantograph') {
-    box(geos, POLE, -0.5, 0.5, -0.45, 0.45, roof, roof + 0.1);
-    for (const y of [-0.2, 0.2]) bar(geos, POLE, [0.55, y, roof + 0.08], [-0.55, 0, roof + 0.85], 0.06);
-    bar(geos, POLE, [-0.55, 0, roof + 0.85], [0.45, 0, 5.45], 0.05);
-    box(geos, POLE, 0.38, 0.52, -0.85, 0.85, 5.45, 5.52);
-  } else if (body.gear === 'poles') {
+  // equipment on the roof towards the back, but where the poles are: a trolleybus's two back up to the two wires 0.6 m apart
+  if (!model.bareRoof && body.gear !== 'poles') box(geos, l.roof, 0.3 - half, Math.min(4 - half, half - 0.3), -w + 0.5, w - 0.5, h - 0.02, h + 0.25);
+  if (body.gear === 'poles') {
     const x = half - 0.5;
     box(geos, POLE, x - 0.4, x + 0.4, -0.55, 0.55, h - 0.02, h + 0.2);
     for (const y of [-0.3, 0.3]) bar(geos, POLE, [x, y, h + 0.18], [x - 5.6, y, 5.6], 0.07);
   }
-  if (model.level) levelled(geos, model, body.length);
   const g = merged(geos);
-  if (bus) soften(g);
+  soften(g);
   return g;
 }
 
-// 'model livery units' → { mode, length, gap, lampZ, bodies: [{ id, length, front, axles }] }: the bodies of every
+// 'model livery units' → { mode, length, gap, lampZ, bodies: [{ id, length, front, axles, pivots, unit }] }: the bodies of every
 // unit, each with what `addGeometry(key, make)` gives for its geometry and the distance from the
-// vehicle's front to its own. Bodies alike have the same key.
+// vehicle's front to its own; where a tram's or train's is carried (railcars.js), if it is. Bodies alike have the same key.
 export function vehicle(type, addGeometry) {
   const [name, livery, units] = type.split(' ');
   const model = MODELS[name];
-  if (!model || !LIVERY[livery]) throw new Error(`unknown vehicle ${type}`);
+  if (!model || !(LIVERY[livery] || model.mode === 'rail')) throw new Error(`unknown vehicle ${type}`);
   const bodies = [];
   let at = 0;
   for (let u = 0; u < Number(units); u++) {
@@ -920,8 +664,8 @@ export function vehicle(type, addGeometry) {
       const axles = here(model.axles) ?? [], doorsAt = here(model.doorsAt);
       const lamps = [...(here(model.sideLamps) ?? []).map((x) => [x, 0.44]), ...(here(model.repeaters) ?? []).map((x) => [x, 1.0])];
       const key = `${model.shape ?? name}/${livery}/${JSON.stringify(b)}/${axles}/${doorsAt}`;
-      const id = addGeometry(key, () => bodyGeometry(model, b, livery, axles, doorsAt, lamps));
-      bodies.push({ id, length: b.length, front: at, axles: model.axles?.filter((a) => a > front && a < front + b.length) });
+      const id = addGeometry(key, () => indexed(bodyGeometry(model, b, livery, axles, doorsAt, lamps)));
+      bodies.push({ id, length: b.length, front: at, axles: model.axles?.filter((a) => a > front && a < front + b.length), pivots: b.pivots, unit: u });
       const step = b.length + (i < model.bodies.length - 1 ? model.gap : 0);
       at += step;
       front += step;

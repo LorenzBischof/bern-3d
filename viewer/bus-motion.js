@@ -5,12 +5,12 @@ import { pointAt } from './transit-motion.js';
 export const MAX_BEND = 52 * Math.PI / 180;    // between two bodies (Volvo's data sheet; Hübner's joints 52 to 53.5°)
 const MAX_STEER = 40 * Math.PI / 180;          // the front wheels, a guess
 
-class Point { set(x, y, z) { this.x = x; this.y = y; this.z = z; } }
+export class Point { set(x, y, z) { this.x = x; this.y = y; this.z = z; } }
 const A = new Point(), B = new Point(), C = new Point(), D = new Point(), hinge = new Point();
 const limit = (angle, most) => Math.max(-most, Math.min(most, angle));
 const smooth = (x) => { const w = Math.max(0, Math.min(1, x)); return w * w * (3 - 2 * w); };
 // from direction a to b seen from above, to the left positive
-const yaw = (ax, ay, bx, by) => Math.atan2(ax * by - ay * bx, ax * bx + ay * by);
+export const yaw = (ax, ay, bx, by) => Math.atan2(ax * by - ay * bx, ax * bx + ay * by);
 
 // Whether a bus can follow its way: 1 where that goes straight or round a corner, down to 0 where within WINDOW m it
 // turns back beside itself, from a little ahead of the bus's front to behind its back. How far on the way gets in
@@ -30,7 +30,7 @@ function gainOf(path) {
   }
   return gain;
 }
-function followable(path, front, length) {
+export function followable(path, front, length) {
   const gain = gainOf(path), last = gain.length - 1;
   const at = (d) => { const x = Math.max(0, Math.min(last, d)), i = Math.min(last - 1, Math.floor(x)); return gain[i] + (gain[i + 1] - gain[i]) * (x - i); };
   const from = front - length - 2, to = front + 3 + WINDOW / 2;
@@ -74,7 +74,11 @@ export function busPoses(path, front, { bodies, gap, length: whole }, out) {
     hinge.set(p.x - fx * on, p.y - fy * on, p.z - fz * on);
     last = p;
   });
-  // A way that turns back on the spot no bus can follow: there each body goes along it on its own, between its ends
+  return loosened(path, front, bodies, firm, out);
+}
+
+// A way that turns back on the spot nothing can follow: there (`firm` less than 1) each body goes along it on its own, between its ends
+export function loosened(path, front, bodies, firm, out) {
   if (firm < 1) {
     bodies.forEach(({ length, front: at }, j) => {
       const p = out[j];

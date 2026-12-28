@@ -14,6 +14,7 @@ import { createSteam } from './steam.js';
 import { vehicle, LEAF, PART, GEAR, SIGN_ASPECT, SIGN_NUMBER } from './vehicles.js';
 import { tripPattern, tripDuration, successors, distanceAt, phase, pointAt } from './transit-motion.js';
 import { busPoses, stopBlinker } from './bus-motion.js';
+import { railPoses } from './rail-motion.js';
 import { slice } from './slice.js';
 
 const VERSION = '';          // set by build/page.sh, as in city.js
@@ -22,7 +23,8 @@ const STEP = 0.5;            // px a vehicle or its doors move before a new pict
                              // half the frames do, and close by it is still every one
 const LAMPS = 4;             // px a metre is large, from which blinkers and brake lights call for one
 const MAX_INSTANCES = 2000;
-export const MAX_VERTICES = 145000;  // of the models, which tools/vehicles.test.mjs counts: with one that doesn't fit there are no vehicles at all
+// of the models, and their triangles' corners, which tools/vehicles.test.mjs counts: with one that doesn't fit there are no vehicles at all
+export const MAX_VERTICES = 160000, MAX_INDICES = 465000;
 
 // 2D world-space light grid (Forward+ in XZ) for vehicle headlights at night: a 64×64 RGBA8 grid
 // holds up to 4 headlight indices per cell (16 KB), and a 256×2 RGBA32F table holds each light's
@@ -305,7 +307,7 @@ export function createTransit({ url, city, camera, extend }) {
   stateTexture.needsUpdate = true;
   const look = { night: { value: 0 }, vehicleState: { value: stateTexture }, signs: { value: null }, blink: { value: 0 } };
   const night = look.night;
-  const mesh = new THREE.BatchedMesh(MAX_INSTANCES, MAX_VERTICES, 0, material(look, extend));
+  const mesh = new THREE.BatchedMesh(MAX_INSTANCES, MAX_VERTICES, MAX_INDICES, material(look, extend));
   mesh.name = 'transit: vehicles';
   mesh.userData.outside = true;
   mesh.sortObjects = false;
@@ -513,7 +515,7 @@ export function createTransit({ url, city, camera, extend }) {
       return seen;
     },
   });
-  const state = [0, 0, 0, 0], busBodies = [];
+  const state = [0, 0, 0, 0], bodyPoses = [];
   const placeEntry = (a) => {
     const { v, path, front, ids } = a;
     stateOf(a, state);
@@ -521,7 +523,7 @@ export function createTransit({ url, city, camera, extend }) {
     a.lamps = 4 * state[2] + (look.blink.value ? state[1] : 0);
     let count = 0;
     a.hlOk = false;
-    const poses = v.mode === 'bus' ? busPoses(path, front, v, busBodies) : null;
+    const poses = v.mode === 'bus' ? busPoses(path, front, v, bodyPoses) : v.bodies[0].pivots ? railPoses(path, front, v, bodyPoses) : null;
     for (let j = 0; j < v.bodies.length; j++) {
       const b = v.bodies[j];
       if (poses) {
