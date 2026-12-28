@@ -3,12 +3,15 @@
     nix develop -c python3 -m unittest discover -s source -p '*_test.py'"""
 import importlib.util
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 NEED = all(importlib.util.find_spec(m) for m in ('numpy', 'scipy', 'shapely'))
 if NEED:
     import numpy as np
     import shapely
     import bernmarkings as bm
+    import swisscrossings as sc
 
 
 class FakePhoto:
@@ -59,68 +62,126 @@ class LaneLayout(unittest.TestCase):
 
 @unittest.skipUnless(NEED, 'needs numpy, scipy and shapely')
 class ApproachMarkings(unittest.TestCase):
-    def _street_box(self):
-        # Straight east-west road from x=0..100, y=-4..+4 (width 8 m)
-        room = shapely.box(0, -4, 100, 4)
-        clear = shapely.buffer(room, -0.1)
-        box = shapely.box(-10, -10, 110, 10)
-        line = shapely.LineString([(0, 0), (100, 0)])
-        return room, clear, box, line
+    def setUp(self):
+        self.room = shapely.box(0, -4, 100, 4)
+        self.clear = self.room.buffer(-.1)
+        self.box = shapely.box(-10, -10, 110, 10)
+        self.line = shapely.LineString([(0, 0), (100, 0)])
+        self.ap = {'kind': 'give_way', 'point': (50., 0.), 'line': self.line, 's': 50., 'sign': 1,
+                   'tags': {'oneway': 'yes'}, 'is_cycle': False, 'wid': 1}
+        self.image = SimpleNamespace(e0=40, top=10, rgb=np.full((200, 200, 3), 105.),
+                                     paint=np.zeros((200, 200), bool))
+        y, x = np.indices(self.image.paint.shape)
+        self.x, self.y = 40 + (x + .5) * bm.PX, 10 - (y + .5) * bm.PX
 
-    def test_two_way_give_way_right_half_and_divider(self):
-        room, clear, box, line = self._street_box()
-        ap = {'kind': 'give_way', 'point': (60.0, 0.0), 'line': line, 's': 60.0, 'sign': 1,
-              'tags': {'highway': 'secondary', 'lanes': '2'}, 'cross_dir': None, 'is_cycle': False}
-        marks = bm.approach_markings([ap], room, clear, box)
-        yields = [p for k, c, p in marks if k == 'yield' and c == 'white']
-        divs = [p for k, c, p in marks if k == 'lane' and c == 'white']
-        # Approaching east: right half is y in [-4, 0] -> ~5 triangles (50cm + 25cm gap)
-        self.assertGreaterEqual(len(yields), 4)
-        self.assertTrue(all(p.bounds[3] <= 0.01 for p in yields), 'two-way yield stays on right half')
-        # Triangle tips point backward (west, smaller x than base)
-        for tri in yields:
-            xs = [pt[0] for pt in tri.exterior.coords[:-1]]
-            self.assertAlmostEqual(max(xs) - min(xs), bm.YIELD_HEIGHT, places=2)
-        # 5 m solid divider on road >= 4 m wide
-        self.assertEqual(len(divs), 1)
-        self.assertAlmostEqual(divs[0].bounds[2] - divs[0].bounds[0], bm.APPROACH_DIVIDER, delta=0.2)
+    def markings(self, *aps, red=None):
+        with patch.object(bm, '_MarkingPhoto', return_value=self.image):
+            return bm.approach_markings(aps, self.clear, self.box, FakePhoto(red))
 
-    def test_oneway_stop_full_width_no_divider(self):
-        room, clear, box, line = self._street_box()
-        ap = {'kind': 'stop', 'point': (50.0, 0.0), 'line': line, 's': 50.0, 'sign': 1,
-              'tags': {'highway': 'residential', 'oneway': 'yes', 'lanes': '2'}, 'cross_dir': None, 'is_cycle': False}
-        marks = bm.approach_markings([ap], room, clear, box)
-        stops = [p for k, c, p in marks if k == 'stop' and c == 'white']
-        divs = [p for k, c, p in marks if k == 'lane']
-        self.assertEqual(len(stops), 1)
-        # Full width (~8 m - 0.3 m margins)
-        self.assertGreater(stops[0].bounds[3] - stops[0].bounds[1], 7.0)
-        self.assertEqual(len(divs), 0)
+    def test_blank_road_and_dashes_are_not_a_row(self):
+        for kind in ('give_way', 'roundabout_yield', 'stop', 'signal_stop', 'asl'):
+            self.assertEqual(self.markings(dict(self.ap, kind=kind)), ([], []))
+        for y in np.arange(-1.5, 2, .75):
+            self.image.rgb[(abs(self.x - 50) < .18) & (abs(self.y - y) < .2)] = 230
+        self.assertEqual(self.markings(self.ap), ([], []))
 
-    def test_oneway_dual_carriageway_clamps_to_own_side(self):
-        # Wide 12 m shared survey polygon where a 1-lane one-way road runs at y=+3 (3 m from top kerb, 9 m from bottom)
-        room = shapely.box(0, -6, 100, 6)
-        clear = shapely.buffer(room, -0.1)
-        box = shapely.box(-10, -10, 110, 10)
-        line = shapely.LineString([(0, 3), (100, 3)])
-        ap = {'kind': 'stop', 'point': (50.0, 3.0), 'line': line, 's': 50.0, 'sign': 1,
-              'tags': {'highway': 'secondary', 'oneway': 'yes', 'lanes': '1'}, 'cross_dir': None, 'is_cycle': False}
-        marks = bm.approach_markings([ap], room, clear, box)
-        stops = [p for k, c, p in marks if k == 'stop' and c == 'white']
-        self.assertEqual(len(stops), 1)
-        self.assertLess(stops[0].bounds[3] - stops[0].bounds[1], 4.0)
-        self.assertGreater(stops[0].bounds[1], 0.5)
+    def test_oblique_yield_snaps_once_and_points_upstream(self):
+        u = np.array([.28, .96])
+        for t in np.arange(-2, 3) * .75:
+            m = np.array([51., 0]) + t * u
+            tri = shapely.Polygon([m - .25 * u, m + .25 * u, m - [.6, 0]])
+            self.image.rgb[shapely.contains_xy(tri, self.x, self.y)] = 235
+        other = dict(self.ap, kind='roundabout_yield', wid=2, point=(51., 0.), s=51.)
+        marks, avoid = self.markings(self.ap, other)
+        self.assertEqual(len(avoid), 1)
+        self.assertEqual(len(marks), 5)
+        for (kind, colour, tri), t in zip(marks, np.arange(-2, 3) * .75):
+            self.assertEqual((kind, colour), ('yield', 'white'))
+            a, b, tip, _ = np.asarray(tri.exterior.coords)
+            np.testing.assert_allclose((a + b) / 2, [51., 0] + t * u, atol=.1)
+            np.testing.assert_allclose(tip - (a + b) / 2, [-.6, 0], atol=1e-8)
 
-    def test_asl_bike_box_with_red_fill(self):
-        room, clear, box, line = self._street_box()
-        ap = {'kind': 'asl', 'point': (50.0, 0.0), 'line': line, 's': 50.0, 'sign': 1,
-              'tags': {'highway': 'secondary', 'oneway': 'yes', 'lanes': '2'}, 'cross_dir': None, 'is_cycle': False}
-        photo = FakePhoto(red_zone=shapely.box(44, -4, 51, 4))
-        marks = bm.approach_markings([ap], room, clear, box, photo=photo)
-        kinds = [(k, c) for k, c, _ in marks]
-        self.assertIn(('bike box', 'yellow'), kinds)
-        self.assertIn(('stop', 'white'), kinds)
-        self.assertIn(('red lane', 'red'), kinds)
+    def test_nearly_parallel_teeth_follow_crossing_without_flattening_skew_entry(self):
+        tree = shapely.STRtree([shapely.box(44, y, 48, y + .5) for y in (-2, -1, 0, 1)])
+        for dx in (.04, .3):
+            axis = np.array([dx, np.sqrt(1 - dx ** 2)])
+            marks = []
+            for t in np.arange(-2, 3) * .75:
+                p = [50, 0] + axis * t
+                marks.append(('yield', 'white', shapely.Polygon(
+                    [p - .25 * axis, p + .25 * axis, p - [.6, 0]])))
+            aligned = bm._align_row(marks, tree, self.clear)
+            if dx > .1:
+                self.assertEqual(aligned, marks)
+            else:
+                bases = np.array([np.asarray(g.exterior.coords)[:2] for _, _, g in aligned])
+                np.testing.assert_allclose(bases[:, :, 0], 50)
+                np.testing.assert_allclose(np.diff(bases.mean(1)[:, 1]), .75)
+
+    def test_local_lane_widths(self):
+        for tags, width in [({'lanes': '2', 'cycleway:right': 'lane'}, .15),
+                            ({'lanes': '2', 'oneway': 'yes', 'bus:lanes': 'yes|designated'}, .20)]:
+            lanes = bm.lane_lines([(self.line, bm.layout(tags))], self.room, self.clear, self.box, self.box)
+            lane = next(g for _, colour, g in lanes if colour == 'yellow')
+            self.assertAlmostEqual(lane.bounds[3] - lane.bounds[1], width)
+
+    def test_measured_stop_extent_and_neighbour_avoidance(self):
+        self.image.rgb[(abs(self.x - 49) < .25) & (abs(self.y + 1) < 1.5)] = 235
+        ap = dict(self.ap, kind='signal_stop')
+        marks, avoid = self.markings(ap)
+        self.assertEqual(len(marks), 1)
+        self.assertEqual(marks[0][:2], ('stop', 'white'))
+        np.testing.assert_allclose(avoid[0].bounds, [48.75, -2.5, 49.25, .5], atol=.1)
+        self.box = shapely.box(50, -10, 100, 10)
+        marks, avoid = self.markings(ap)
+        self.assertEqual(marks, [])
+        self.assertEqual(len(avoid), 1)
+
+    def test_lone_rear_stop_is_kept_without_inventing_a_box(self):
+        self.image.rgb[(abs(self.x - 46) < .25) & (abs(self.y) < 2)] = 235
+        marks, avoid = self.markings(dict(self.ap, kind='asl'))
+        self.assertEqual([k for k, _, _ in marks], ['stop'])
+        self.assertAlmostEqual(avoid[0].centroid.x, 46, delta=.1)
+
+    def test_box_requires_both_bars_and_protects_interior(self):
+        self.image.paint[:] = (abs(self.x - 51) < .25) & (abs(self.y) < 3)
+        ap = dict(self.ap, kind='asl')
+        self.assertEqual(self.markings(ap), ([], []))
+        self.image.rgb[(abs(self.x - 47) < .25) & (abs(self.y) < 2)] = 235
+        marks, avoid = self.markings(ap, red=self.room)
+        self.assertEqual([k for k, _, _ in marks], ['stop', 'bike box', 'red lane'])
+        self.assertTrue(avoid[0].covers(shapely.Point(49, 0)))
+        bus = bm.layout({'lanes': '2', 'oneway': 'yes', 'bus:lanes': 'yes|designated'})
+        lanes = bm.lane_lines([(self.line, bus)], self.room, self.clear, self.box, self.box, avoid=avoid)
+        self.assertTrue(lanes)
+        self.assertTrue(all(g.disjoint(avoid[0]) for _, _, g in lanes))
+
+    def test_lane_border_stays_out_of_bus_zigzag(self):
+        field = shapely.LineString(bm.zigzag(16, 4) + [20, -4]).buffer(.075)
+        road = bm.layout({'lanes': '2', 'cycleway:right': 'lane'})
+        lanes = bm.lane_lines([(self.line, road)], self.room, self.clear, self.box, self.box,
+                              avoid=[field.convex_hull])
+        yellow = [g for _, c, g in lanes if c == 'yellow']
+        self.assertTrue(yellow)
+        self.assertTrue(all(g.disjoint(field.convex_hull) for g in yellow))
+
+    def test_refuge_island_sections_cannot_repeat_stripes(self):
+        stripes = [shapely.box(x, -2, x + .5, 2) for x in (1, 2, 3, 2.01, 3.02)]
+        with (patch.object(sc, 'street_room', return_value=self.room),
+              patch.object(sc, 'Photo'), patch.object(sc, 'place', return_value=(stripes, True))):
+            rows = sc.build_square((0, 0), [('way/1', [(1, 0), (4, 0)], [], None)])
+        self.assertEqual(len(rows[0]['stripes']), 3)
+
+    def test_bare_fallback_colliding_with_a_photographed_row_is_omitted(self):
+        stripes = lambda dx: [shapely.box(x + dx, -2, x + .5 + dx, 2) for x in (1, 2, 3)]
+        candidates = [(name, [(1, 0), (4, 0)], [], None) for name in ('a', 'b', 'c')]
+        with (patch.object(sc, 'street_room', return_value=self.room),
+              patch.object(sc, 'Photo') as image,
+              patch.object(sc, 'place', side_effect=[(stripes(0), False), (stripes(.45), True),
+                                                    (stripes(10), False)])):
+            image.return_value.is_bare.return_value = True
+            rows = sc.build_square((0, 0), candidates)
+        self.assertEqual([r['osm'] for r in rows], ['b', 'c'])
 
     def test_roundabout_deduplicates_against_give_way(self):
         # Roundabout node at (50, 0), entry arm from (0, 0) to (50, 0) with explicit give_way at (44, 0)
@@ -136,6 +197,15 @@ class ApproachMarkings(unittest.TestCase):
 
 @unittest.skipUnless(NEED, 'needs numpy, scipy and shapely')
 class RedStrips(unittest.TestCase):
+    def test_car_gap_and_red_at_way_ends(self):
+        at = np.arange(0, 20, 1.)
+        edge = np.column_stack((at, np.zeros_like(at)))
+        box = shapely.box(-1, -1, 21, 3)
+        red = box.difference(shapely.box(7, -1, 12, 3))
+        strips = bm.red_strips(at, edge, edge + [0, 1.6], FakePhoto(red), box, box)
+        self.assertEqual(len(strips), 1)
+        self.assertEqual(strips[0].bounds[::2], (0., 19.))
+
     def test_min_run_filters_short_red_car(self):
         at = np.arange(0, 30, 1.0)
         ea = np.column_stack([at, np.zeros_like(at)])

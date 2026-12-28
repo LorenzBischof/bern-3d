@@ -17,7 +17,8 @@ The same rules for every crossing in the city, from the Swiss signal ordinance (
    striped too here), as a footway across the street or as a point on the road alone. Not the
    unmarked ones, nor other markings.
 2. Two of OpenStreetMap's crossings on one painted crossing are one: a stripe that overlaps one
-   already placed is left out, and a crossing left with fewer than two stripes.
+   already placed is left out, and a crossing left with fewer than two stripes. Where two rows
+   collide, discard a guessed row if the photo shows bare road over almost every stripe.
 3. Yellow stripes 50 cm wide, usually 50 cm apart, so one every metre; some crossings have wider
    gaps, up to one stripe every 1.6 m: the photo's rhythm.
 4. The stripes run with the road the crossing crosses, not square to OpenStreetMap's line.
@@ -470,6 +471,7 @@ def build_square(square, found):
     room = street_room((e * 1000 - MARGIN, n * 1000 - MARGIN, e * 1000 + 1000 + MARGIN, n * 1000 + 1000 + MARGIN))
     shapely.prepare(room)
     out, placed = [], []
+    rows = []
     candidates = {}
     for c in found:
         candidates.setdefault(c[0], []).append(c)
@@ -477,7 +479,8 @@ def build_square(square, found):
         results = []
         for _, line, roads, point in these:
             local = shapely.intersection(room, shapely.LineString(line).envelope.buffer(25))
-            if result := place(line, roads, local, Photo(line), point):
+            image = Photo(line)
+            if result := place(line, roads, local, image, point):
                 results.append(result)
         if len(these) > 1:
             # a point on a junction: across the road the photo shows it on, else unknown
@@ -485,8 +488,24 @@ def build_square(square, found):
         if not results:
             continue
         stripes, photo = results[0]
+        # Only single candidates can reach here without photographic evidence.
+        # Check for bare road before deduplication, so that a guessed row
+        # cannot suppress one seen in the photo. A lone mapped crossing may
+        # postdate the imagery.
+        bare = not photo and sum(image.is_bare(g) for g in stripes) >= .9 * len(stripes)
+        rows.append((name, stripes, photo, bare))
+    footprints = [shapely.union_all(stripes) for _, stripes, _, _ in rows]
+    tree = shapely.STRtree(footprints)
+    for i, (name, stripes, photo, bare) in enumerate(rows):
+        if bare and len(tree.query(footprints[i], predicate='intersects')) > 1:
+            continue
         # rule 2: a stripe over one already placed is a second way on the same crossing
-        keep = [s for s in stripes if not any(s.intersection(q).area > 0.2 * s.area for q in placed if q.intersects(s))]
+        # A refuge island can split a single way into sections that both
+        # extend the last few slots onto the same piece of carriageway.
+        keep = []
+        for stripe in stripes:
+            if not any(stripe.intersection(q).area > .2 * stripe.area for q in placed + keep if q.intersects(stripe)):
+                keep.append(stripe)
         if len(keep) < 2:
             continue   # what is left beside another crossing's stripes: no crossing of its own
         placed += keep
