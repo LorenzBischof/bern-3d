@@ -278,24 +278,26 @@ function patches(raw, tris, cover, water) {
 // squares of 1 km, a skirt of SKIRT m: two squares are triangulated each on its own, so their
 // corners along the edge between them differ, and the skirt fills the cracks between them, and
 // those to the land round the city, which is coarser.
+// It is made simpler as `simplified` says, a coarse square's first by thinAway and welded.
 // The colours' edges are seams (corners of their own), which meshoptimizer keeps as lines and moves
 // only along, within the error. The normals count too, so that the shading doesn't change: weighed
 // against the positions scaled down to the part's size, so 1 held them all but fixed (74% of the
 // leaves' triangles kept), and 0.1 let coarse squares shade differently.
 export const SKIRT = 3;
 const NORMAL_WEIGHT = 0.3;
+const NEAR = 0.1;   // m of error up to which a square is drawn from close by
 export function groundPart(g, list, error) {
   let index = new Uint32Array(3 * list.length);
   list.forEach((t, i) => index.set(g.index.subarray(3 * t, 3 * t + 3), 3 * i));
   let mesh = g;
   if (error > 0) {
-    mesh = thinAway(g, list, index, error) ?? g;
-    if (mesh !== g) index = mesh.index;
-    const w = NORMAL_WEIGHT, lock = new Uint8Array(mesh.colour.length / 4);
-    // a crossing's corners stay: its rhythm is in them (crossingPhases)
-    for (let v = 0; v < lock.length; v++) lock[v] = mesh.colour[4 * v + 3] >= PAINT_ALPHA[0] && mesh.colour[4 * v + 3] <= PAINT_ALPHA[1] ? 1 : 0;
-    [index] = MeshoptSimplifier.simplifyWithAttributes(index, mesh.position, 3, mesh.normal, 3,
-      [w, w, w], lock, 0, error, ['ErrorAbsolute', 'LockBorder', 'Sparse']);
+    // the nearest squares keep each line and step
+    if (error > NEAR) {
+      mesh = thinAway(g, list, index, error) ?? g;
+      mesh = welded(mesh, mesh === g ? index : mesh.index, fixedPlaces(g, list), Math.min(error, STEP));
+      index = mesh.index;
+    }
+    index = simplified(mesh, index, error);
   }
   const part = compact(mesh, index);
   // the skirt: under each edge on the line between two squares that only one triangle has
@@ -319,7 +321,7 @@ function thinAway(g, list, index, error) {
     while (q >= 0 && g.width[q] < 2 * error && g.around[q] >= 0) q = g.around[q];
     return q;
   };
-  const ids = new Map(), position = [], normal = [], colour = [], out = index.slice();
+  const ids = new Map(), position = [], normal = [], colour = [], side = [], out = index.slice();
   let next = g.position.length / 3;
   for (let i = 0; i < list.length; i++) {
     const t = list[i];
@@ -333,12 +335,140 @@ function thinAway(g, list, index, error) {
         position.push(g.position[3 * v], g.position[3 * v + 1], g.position[3 * v + 2]);
         normal.push(g.normal[3 * v], g.normal[3 * v + 1], g.normal[3 * v + 2]);
         colour.push(...g.colour.subarray(4 * g.index[3 * q], 4 * g.index[3 * q] + 3), 255);
+        side.push(g.side[v]);
       }
       out[3 * i + k] = ids.get(key);
     }
   }
   if (!ids.size) return null;
-  return { position: joined(Float32Array, g.position, position), normal: joined(Float32Array, g.normal, normal), colour: joined(Uint8Array, g.colour, colour), index: out };
+  return { position: joined(Float32Array, g.position, position), normal: joined(Float32Array, g.normal, normal), colour: joined(Uint8Array, g.colour, colour),
+    side: joined(Uint8Array, g.side, side), index: out };
+}
+
+// The triangles of a mesh of ground, simplified to within `error` m, without those meshoptimizer folds over their
+// neighbours (a sliver over a small step can turn past the vertical without turning far): two faces at one height
+// flicker through each other, and took bites out of the crossings' stripes. There were some 3000 a km² in a coarse
+// square. Where it folds one, the corners there are locked, a little more of them each time, and it is
+// simplified anew. Simplified on a plane with the heights as an attribute nothing folds, but to be as true to the
+// heights it needs as many triangles, and it was metres off in places.
+const FOLD = 1e-4;       // m2 turned over, seen from above
+const FOLD_TRIES = 12;
+function simplified({ position, normal, colour }, index, error) {
+  const w = NORMAL_WEIGHT, lock = new Uint8Array(colour.length / 4);
+  // a crossing's corners stay: its rhythm is in them (crossingPhases)
+  for (let v = 0; v < lock.length; v++) lock[v] = colour[4 * v + 3] >= PAINT_ALPHA[0] && colour[4 * v + 3] <= PAINT_ALPHA[1] ? 1 : 0;
+  const CELL = 2, cells = new Map(), cell = (x) => Math.floor(x / CELL);
+  for (let tries = 0; tries < FOLD_TRIES; tries++) {
+    const [out] = MeshoptSimplifier.simplifyWithAttributes(index, position, 3, normal, 3, [w, w, w], lock, 0, error, ['ErrorAbsolute', 'LockBorder', 'Sparse']);
+    const folded = [];
+    for (let t = 0; t < out.length; t += 3) {
+      const [a, b, c] = [3 * out[t], 3 * out[t + 1], 3 * out[t + 2]];
+      const area = ((position[b + 2] - position[a + 2]) * (position[c] - position[a]) - (position[b] - position[a]) * (position[c + 2] - position[a + 2])) / 2;
+      if (area < -FOLD) folded.push(t);
+    }
+    if (!folded.length) return out;
+    if (!cells.size) {
+      for (const v of new Set(index)) {
+        const key = `${cell(position[3 * v])},${cell(position[3 * v + 2])}`;
+        (cells.get(key) ?? cells.set(key, []).get(key)).push(v);
+      }
+    }
+    const reach = error * 2 ** (tries - 3);
+    for (const t of folded) {
+      const [x, z] = [0, 2].map((k) => [0, 1, 2].map((i) => position[3 * out[t + i] + k])).map((v) => [Math.min(...v) - reach, Math.max(...v) + reach]);
+      for (let i = cell(x[0]); i <= cell(x[1]); i++) for (let j = cell(z[0]); j <= cell(z[1]); j++) {
+        for (const v of cells.get(`${i},${j}`) ?? []) {
+          if (position[3 * v] >= x[0] && position[3 * v] <= x[1] && position[3 * v + 2] >= z[0] && position[3 * v + 2] <= z[1]) lock[v] = 1;
+        }
+      }
+    }
+  }
+  return index;   // as it was made
+}
+
+// The places (x, z) at which a part (`list`) meets what is made apart from it, whose corners don't move: the edges
+// between squares of 1 km, any triangle of the square outside the part (another tile's, the water's), and the ground
+// under a bridge's end, which must stay below the deck.
+const placeOf = (p, v) => `${p[3 * v]},${p[3 * v + 2]}`;
+function fixedPlaces(g, list) {
+  const own = new Uint8Array(g.index.length / 3), places = new Set();
+  for (const t of list) own[t] = 1;
+  for (let t = 0; t < own.length; t++) {
+    if (own[t] && g.side[g.index[3 * t]] !== 2) continue;
+    for (let k = 0; k < 3; k++) places.add(placeOf(g.position, g.index[3 * t + k]));
+  }
+  const onEdge = (mm) => mm < 2 || mm > 1e6 - 2;
+  for (const t of list) {
+    for (let k = 0; k < 3; k++) {
+      const c = 3 * g.tris[3 * t + k];
+      if (onEdge(g.raw[c]) || onEdge(g.raw[c + 1])) places.add(placeOf(g.position, g.index[3 * t + k]));
+    }
+  }
+  return places;
+}
+
+// A part without its small steps and the colours nobody can tell apart, for a coarse square. A kerb's two sides aren't
+// joined, nor a step's of a stair: the simplifier takes such open edges for the part's border, which it keeps as it
+// is, and so every kerb stayed in full detail in every square (a fifth of the corners). Corners above each other
+// within `step` m come together at their mean height, but for those at the places `fixed`; the faces between them
+// go. Corners at one place are one, with their mean normal, when their colours are within ALIKE of each other: a road's and
+// a pavement's differ by 1 of 255, and the line between them would stay too.
+const STEP = 0.2;   // m: a kerb is up to 16 cm high
+const ALIKE = 4;    // of 255, in each of red, green and blue
+function welded({ position, normal, colour, side }, index, fixed, step) {
+  const used = new Set(index), columns = new Map(), shades = new Map();
+  for (const v of used) {
+    const key = placeOf(position, v), shade = colour.subarray(4 * v, 4 * v + 4).join();
+    (columns.get(key) ?? columns.set(key, []).get(key)).push(v);
+    shades.set(shade, (shades.get(shade) ?? 0) + 1);
+  }
+  // each colour as the commonest one like it; a crossing's alpha is its rhythm, and stays
+  const kept = [], shadeOf = new Map();
+  for (const [shade] of [...shades].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))) {
+    const c = shade.split(',').map(Number);
+    const like = c[3] === 255 ? kept.find((k) => [0, 1, 2].every((i) => Math.abs(k[i] - c[i]) <= ALIKE)) : null;
+    if (!like && c[3] === 255) kept.push(c);
+    shadeOf.set(shade, like ?? c);
+  }
+  const height = new Map(), place = new Map();   // corner -> its height, and the number of its place
+  let places = 0;
+  for (const [key, column] of columns) {
+    const up = [...new Set(column.map((v) => position[3 * v + 1]))].sort((a, b) => a - b), at = new Map();
+    for (let from = 0, to; from < up.length; from = to) {
+      for (to = from + 1; !fixed.has(key) && to < up.length && up[to] - up[from] <= step;) to++;
+      const near = up.slice(from, to), mean = to === from + 1 ? up[from] : near.reduce((a, b) => a + b, 0) / near.length;
+      for (const y of near) at.set(y, [mean, places]);
+      places++;
+    }
+    for (const v of column) {
+      const [y, n] = at.get(position[3 * v + 1]);
+      height.set(v, y);
+      place.set(v, n);
+    }
+  }
+  const ids = new Map(), corner = new Map(), p = [], n = [], c = [], out = [];
+  for (const v of used) {
+    // the ground under a bridge's end is shaded apart from what leads up to it (finishGround)
+    const shade = shadeOf.get(colour.subarray(4 * v, 4 * v + 4).join()), key = `${place.get(v)},${shade},${side[v] === 2}`;
+    if (!ids.has(key)) {
+      ids.set(key, ids.size);
+      p.push(position[3 * v], height.get(v), position[3 * v + 2]);
+      n.push(0, 0, 0);
+      c.push(...shade);
+    }
+    const id = ids.get(key);
+    corner.set(v, id);
+    for (let k = 0; k < 3; k++) n[3 * id + k] += normal[3 * v + k];
+  }
+  for (let i = 0; i < n.length; i += 3) {
+    const l = Math.hypot(n[i], n[i + 1], n[i + 2]) || 1;
+    for (let k = 0; k < 3; k++) n[i + k] /= l;
+  }
+  for (let t = 0; t < index.length; t += 3) {
+    const [a, b, d] = [0, 1, 2].map((k) => place.get(index[t + k]));
+    if (a !== b && b !== d && d !== a) out.push(corner.get(index[t]), corner.get(index[t + 1]), corner.get(index[t + 2]));
+  }
+  return { position: new Float32Array(p), normal: new Float32Array(n), colour: new Uint8Array(c), index: new Uint32Array(out) };
 }
 
 // a typed array `A` of `own` and then `more`

@@ -5,7 +5,7 @@
 //
 // The sky is three.js's physically modelled one (Preetham), with one pass over it for the night,
 // stars, clouds and what is below the horizon. It is drawn into a cube map when the sun moves, so
-// that a frame costs one lookup a pixel; the water and the wet streets reflect the same cube.
+// that a frame costs one lookup a pixel; the water reflects the same cube.
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { skyColor, smoothstep, daylight } from './sky.js';
@@ -146,7 +146,7 @@ export function createAtmosphere(renderer, { northAngle = 0, type = THREE.HalfFl
 
   const grey = new THREE.Color(), ambientSky = new THREE.Color(), ambientGround = new THREE.Color();
   return {
-    // the sky's cube: for scene.background, and for what reflects it (city.js's `sky`, rainLook.rainSky)
+    // the sky's cube: for scene.background, for the water, which reflects it (city.js's `sky`), and the rain's veil (rainLook.rainSky)
     sky: cube.texture,
     // the hills and mountains on the horizon, to be added to the scene
     mountains: makeMountainBackdrop(hills),

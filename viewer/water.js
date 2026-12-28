@@ -37,6 +37,9 @@ const REFLECTION = 0.5;
 // triangles, as they are far apart. It makes the Aare nearly opaque and a
 // pool, far clearer, show its floor.
 const DEPTH = 1.5;
+// m from the camera: it moves at its speed up to, and stands still from there on, asking for no frames, as the
+// steam (steam.js). From some 300 m next to no pixel of a phone changes as it moves.
+const MOVES = [85, 130];
 
 // The share of the mean discharge on a date: between the monthly means, by the middle of each month.
 function flowShare(ms) {
@@ -164,20 +167,28 @@ export function createWater({ sky, shade, extend }) {
     extend?.(shader, 'water');
   };
 
-  let drawn = false, still = false, start = performance.now();
+  // the share of its speed the nearest water drawn since the last frame moves at
+  let share = 0, still = false, last = performance.now();
+  const box = new THREE.Box3(), eye = new THREE.Vector3();
+  const shareOf = (mesh, camera) => {
+    if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+    const away = box.copy(mesh.geometry.boundingBox).applyMatrix4(mesh.matrixWorld).distanceToPoint(eye.setFromMatrixPosition(camera.matrixWorld));
+    return 1 - THREE.MathUtils.smoothstep(away, ...MOVES);
+  };
 
   return {
     material,
-    // a mesh of water from a tile; drawn in the main view or another camera's, its ripples move
+    // a mesh of water from a tile; drawn close by in the main view or another camera's, its ripples move
     add(mesh) {
-      mesh.onBeforeRender = () => { drawn = true; };
+      mesh.onBeforeRender = (renderer, scene, camera) => { share = Math.max(share, shareOf(mesh, camera)); };
     },
-    // Before a frame: the clock. True while water was drawn in the last frame and moves, so that
+    // Before a frame: the clock. True while water was drawn close by in the last frame and moves, so that
     // frames keep coming.
     update() {
-      if (!still) uniforms.waterTime.value = (performance.now() - start) / 1000;
-      const moving = drawn && !still;
-      drawn = false;
+      const now = performance.now(), moving = share > 0 && !still;
+      if (moving) uniforms.waterTime.value += share * (now - last) / 1000;
+      last = now;
+      share = 0;
       return moving;
     },
     setDate(ms) { uniforms.waterFlowShare.value = flowShare(ms); },
@@ -185,7 +196,6 @@ export function createWater({ sky, shade, extend }) {
     hold(seconds) {
       still = seconds !== null;
       if (still) uniforms.waterTime.value = seconds;
-      else start = performance.now() - uniforms.waterTime.value * 1000;
     },
   };
 }

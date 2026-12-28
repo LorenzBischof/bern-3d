@@ -88,6 +88,13 @@ moves.
   differ as much as the two versions do, there is no result.
 - Phones are usually limited by JavaScript, computers by pixels. Measure on both,
   with the page in the foreground.
+- Heat slows a phone down more than most changes speed it up. Measure the power with
+  tools/power.mjs (docs/development.md, "Power and heat on a phone"), first with the
+  thing left out: that is the most a change to it can save. What draws nothing new
+  needs no frame (the vehicles' STEP in viewer/transit.js), and what moves alone is drawn
+  over the finished picture of the rest (viewer/still.js).
+- Judge a simplified mesh by its triangles and by how far it is off, measured. Pictures
+  hid a ground that was metres off in places.
 
 ## Lighting
 

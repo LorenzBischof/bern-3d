@@ -137,6 +137,27 @@ nix develop -c node tools/startup.mjs 'http://localhost:8000/#time=12:00&weather
 nix develop -c node tools/filmstrip.mjs 'http://localhost:8000/#time=12:00&transit=off' film --at=3,6,10,20 --throttle=4g --gpu
 ```
 
+### Power and heat on a phone
+
+A phone that gets hot lowers its clocks: on a Pixel 9a the same frame took 20 to 30% longer after some minutes.
+`tools/power.mjs` reads the phone's own meters for the CPU, the GPU and the memory over USB, without root
+(a Pixel has them), and compares variants of the page by turns in one load:
+
+```sh
+nix-shell -p android-tools --run 'node tools/power.mjs --serve=public --hash="time=12:00&weather=rain" \
+  "no drops=(() => { const { rain } = bern3d, draw = rain.draw; rain.draw = () => {}; return () => { rain.draw = draw; }; })()"'
+```
+
+A variant is JavaScript that changes the page and returns a function that changes it back. So what an idea could
+save at most is known before it is built: leave the thing out and look. `--redraw` draws the city in every
+frame, as while the view moves; without it the numbers are for a view held still. `--browser=app.vanadium.browser` is for
+GrapheneOS. Start with a cool phone and keep runs short, with the variants in question only: once it is warm, everything
+takes less power, for fewer frames. Compare `mJ/picture` too, and with the spread of the `as is` lines.
+
+On somebody's own phone, never load the map again and again in a tab: the browser keeps each page for its back
+button, some 360 MB, and Android then closes the other apps. The tool loads it once, in a tab of its own, and stops
+when memory gets low.
+
 Each picture in the README links to its view on the map, and is made from that link, with the clock
 stopped and the page's buttons and texts hidden:
 

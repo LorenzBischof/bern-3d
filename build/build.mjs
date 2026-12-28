@@ -46,6 +46,9 @@ import { addWindows } from './facades.mjs';
 import { readSculptures, sculptureMesh, sculpturePart, standsFor } from './sculptures.mjs';
 
 const LEAF = 250, COARSEST = 1000;
+// m the leaves' ground may be off the survey's: where it is flat, a quarter fewer triangles. 2 or 3 pixels of a phone from
+// the closest the viewer goes (20 m); the lines of paint, some 10 cm wide, must stay (thinAway in ground.mjs)
+const LEAF_GROUND = 0.03;
 // the largest square of the land round the city with content of its own
 const LAND_COARSEST = 64000;
 // the error of a square's content in m, by its size: twice the size, twice the error; above
@@ -254,7 +257,7 @@ async function build(tilesDir, out, cache, layers) {
         const wet = [...water].map(([g, list]) => waterParts(g, list, error));
         const carved = size === LEAF ? [] : sculptures.map((sc) => sculpturePart(sc, error)).filter(Boolean);
         if (ground.size || wet.length || carved.length) {
-          meshes.push(groundMesh([...[...ground].map(([g, list]) => groundPart(g, list, error)), ...wet.map((w) => w.bed), ...carved]));
+          meshes.push(groundMesh([...[...ground].map(([g, list]) => groundPart(g, list, error || LEAF_GROUND)), ...wet.map((w) => w.bed), ...carved]));
         }
         if (wet.length) meshes.push(waterMesh(wet.map((w) => w.surface)));
         if (size === LEAF) meshes.push(...sculptures.map(sculptureMesh));
