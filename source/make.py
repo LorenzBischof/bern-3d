@@ -125,11 +125,12 @@ def main():
     def complete(name):
         entries = index()
         for path in LAYERS[name][3]:
+            ending = '.json' if path == 'facades' else '.bin'   # as build/build.mjs checks them
             squares = entries.get(Path(path).stem, {}).get('squares', {})
-            if not squares or ('all' not in squares and len(list((MADE / path).glob('*.bin'))) != len(squares)):
+            if not squares or ('all' not in squares and len(list((MADE / path).glob(f'*{ending}'))) != len(squares)):
                 return False
             for square, info in squares.items():
-                file = MADE / path if square == 'all' else MADE / path / f'{square}.bin'
+                file = MADE / path if square == 'all' else MADE / path / f'{square}{ending}'
                 if not file.is_file() or file.stat().st_size != info['bytes']:
                     return False
         return True
