@@ -90,6 +90,7 @@ class Decks:
     """The faces of the city's structures (tiles/made/structures) that look up: the bridges' decks."""
 
     CELL = 8   # m
+    LEVEL = 3  # m: no street has less room under a deck
 
     def __init__(self, folder):
         faces = []
@@ -122,6 +123,17 @@ class Decks:
         z = w0 * a[:, 2] + w1 * b[:, 2] + w2 * c[:, 2]
         z = z[(w0 >= -1e-6) & (w1 >= -1e-6) & (w2 >= -1e-6) & (np.abs(z - near) <= reach)]
         return z.max() if len(z) else math.nan
+
+    def levels(self, e, n, ground, reach):
+        """The heights of the decks one over the other over (e, n) within `reach` of the `ground`, the lowest first: of
+        faces less than LEVEL apart, such as a deck's beams, the highest."""
+        found = []
+        while math.isfinite(z := self.height(e, n, ground, reach)) and z > ground:
+            found.insert(0, z)
+            reach = z - ground - self.LEVEL
+            if reach <= 0:
+                break
+        return found
 
 
 def lane(net, tags):

@@ -34,6 +34,7 @@ const ROUND = 4.6;        // and all round, without a street
 const LAMP_POWER = 0.8;   // irradiance at a pole's foot (directDiffuse; the sun's is some 0.7 by day)
 const WALL = 0.6;         // the share a wall takes of what the lamp's optics would give it
 const BOUNCE = 0.3;       // the light the lit street gives back, and the houses to each other: more than asphalt's own share (some 0.1)
+const BELOW = 2;          // m under a lamp's foot from where its light fades, to none at twice that
 const NEAR = 6;           // m², the square of the distance within which 1 / d² is eased
 const LAMP_LIGHT = new THREE.Color('#ffd49a');   // as the heads: warm white LED, some 3000 K
 const LIST_WIDTH = 4096;
@@ -91,6 +92,9 @@ const LIGHT_GLSL = /* glsl */`
       vec4 street = texelFetch(lampList, ivec2(j % ${LIST_WIDTH} + 1, j / ${LIST_WIDTH}), 0);
       float pole = lamp.w, share = abs(street.w);
       vec3 d = lamp.xyz - p;
+      // what lies well below its foot is under the bridge it stands on, or behind the edge of a wall
+      share *= 1.0 - smoothstep(${f(BELOW)}, ${f(2 * BELOW)}, d.z - pole);
+      if (share <= 0.0) continue;
       float h2 = pole * pole, d2 = dot(d, d), inv = inversesqrt(d2 + 1e-4), c = d.z * inv, nd = dot(n, d) * inv;
       // 1 / d², eased within a few metres, where the head is no point (and a wall beside it would
       // burn out): the same at a pole's foot

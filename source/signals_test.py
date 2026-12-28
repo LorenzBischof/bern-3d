@@ -40,7 +40,7 @@ class Stands(unittest.TestCase):
             def heights(self, at): return np.array([math.nan if n else 10.0 if e else 15.2 for e, n in at])
 
         class Decks:
-            def height(self, e, n, near, reach): return 15.0 if e and not n else math.nan
+            def levels(self, e, n, ground, reach): return [15.0] if e and not n else []
         masts = [{'at': (e, 0), 'junction': j} for e, j in ((0, 1), (1, 1), (1, 2))] + [{'at': (1, 0), 'junction': 3, 'deck': True}]
         self.assertEqual(signals.stands(masts, Ground(), Decks()), [15.2, 15, 10, 15])
         # one beyond the ground tells nothing about its junction
