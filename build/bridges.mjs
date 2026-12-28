@@ -18,7 +18,7 @@
 // keeps street-side vertex normals flat across the abutment seam.
 
 const APPROACH_COVERS = ['Strasse_Weg', 'Trottoir', 'Verkehrsinsel', 'Bahn', 'uebrige_befestigte', 'Fussgaengerstreifen',
-  'Markierung_weiss', 'Markierung_blau', 'Markierung_gelb'];
+  'Markierung_weiss', 'Markierung_blau', 'Markierung_gelb', 'Markierung_rot'];
 const WATER_COVERS = ['Gewaesser_fliessendes', 'Gewaesser_stehendes', 'Wasserbecken'];
 
 const DECK_NY = 0.85;       // |ny|/|n| for horizontal/gently-sloping deck faces
