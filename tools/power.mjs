@@ -17,14 +17,15 @@
 // It opens one tab, loads the page once and closes the tab: each further load in a tab keeps the page before
 // for the back button, some 360 MB, until Android closes the phone's other apps. It stops when memory gets
 // low or the phone too hot.
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { connect, serve, sleep } from './chrome.mjs';
 import { options } from './options.mjs';
 import { meanPower } from './perfetto.mjs';
 import { waitLoaded } from './readiness.mjs';
 
 const SETTLE = 6000;                    // ms after a change
-const MEMORY = 900, SWAP = 400;         // MB that must stay free
+const MEMORY = 900, SWAP = 400;         // MB that must stay free: with little swap left, as on a phone up for days,
+const MEMORY_ALONE = 1100;              // more of the memory itself, as Android closes apps when both run low
 const TOO_HOT = 3;                      // Android's thermal status "severe", from which nothing is measured
 const DEVTOOLS = 9333, SITE = 8123;     // ports, here and on the phone
 const TRACE = '/data/misc/perfetto-traces/bern3d.pftrace';
@@ -63,7 +64,7 @@ const stop = async (code, why) => {
 };
 const check = async () => {
   const now = phone();
-  if (now.memory < MEMORY || now.swap < SWAP) await stop(1, `stopped: ${now.memory} MB of memory and ${now.swap} MB of swap left on the phone`);
+  if (now.memory < (now.swap < SWAP ? MEMORY_ALONE : MEMORY)) await stop(1, `stopped: ${now.memory} MB of memory and ${now.swap} MB of swap left on the phone`);
   if (now.thermal >= TOO_HOT) await stop(1, `stopped: the phone is too hot (thermal status ${now.thermal}, battery ${now.battery} °C)`);
   return now;
 };
@@ -86,7 +87,7 @@ try {
   await evaluate(`(async () => {
     window.screenOn = await navigator.wakeLock?.request('screen').catch(() => null);
     const { renderer, camera, invalidate } = bern3d, render = renderer.render, seen = window.seen = { frames: 0, pictures: 0 };
-    renderer.render = function (scene, eye) { if (eye === camera && scene.isScene) seen.pictures++; return render.call(this, scene, eye); };
+    renderer.render = function (scene, eye) { if (eye === camera && scene.isScene && eye.layers.isEnabled(0)) seen.pictures++; return render.call(this, scene, eye); };
     const frame = () => { seen.frames++; if (${!!redraw}) invalidate(); requestAnimationFrame(frame); };
     frame();
   })()`);
@@ -99,8 +100,17 @@ try {
     await evaluate(`window.endVariant = (${variants.get(name)}), bern3d.invalidate(), 0`);
     await sleep(SETTLE);
     const from = await state();
-    const traced = spawnSync('adb', ['shell', `perfetto -c - --txt -o ${TRACE}`], { input: config, encoding: 'utf8' });
-    if (traced.status) throw new Error(`perfetto: ${traced.stderr}`);
+    // looked after meanwhile
+    let tracing = true;
+    const traced = new Promise((done, fail) => {
+      const run = execFile('adb', ['shell', `perfetto -c - --txt -o ${TRACE}`], (e, out, err) => { tracing = false; if (e) fail(new Error(`perfetto: ${err}`)); else done(); });
+      run.stdin.end(config);
+    });
+    while (tracing) {
+      await Promise.race([traced, sleep(4000)]);
+      if (tracing) await check();
+    }
+    await traced;
     const to = await state(), s = (to.ms - from.ms) / 1000;
     if (from.hidden || to.hidden) throw new Error('the page went to the background');
     await evaluate('endVariant?.(), 0');

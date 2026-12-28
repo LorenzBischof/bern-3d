@@ -177,40 +177,26 @@ export function createRain(depthTexture, { dry = new THREE.Box3(new THREE.Vector
   };
 }
 
-// The city in the rain (its `extend`, city.js), before the haze: the ground and the roofs wet,
-// darker and reflecting the sky, the more the flatter they lie and the lower they are seen (wet
-// asphalt shines at a glance, not from above); and a veil of rain over the distance, into the sky
-// at the horizon: 1 - exp(-d / range) of it, `veil` of that. A few lines in materials there
-// anyway, no pass of their own. `rainLook.rainSky` is the sky's cube map. Water (`wets` false) gets
-// only the veil: it is wet already. Leaves (`shines` false) get darker but reflect nothing: their normals are
-// the crown's, which at its edge point away from the eye, and there they mirrored the sky in full, white.
-export const rainLook = { rainWet: { value: 0 }, rainVeil: { value: 0 }, rainRange: { value: 3000 }, rainSky: { value: null } };
-// How wet the city is and how thick the veil, for what falls ('rain', 'snow' or null) at `amount`
-// (as in set()): denser in snow.
+// The city in the rain and the snow (its `extend`, city.js), before the haze: a veil over the distance, into
+// the sky at the horizon: 1 - exp(-d / range) of it, `veil` of that. A few lines in materials there
+// anyway, no pass of their own. `rainLook.rainSky` is the sky's cube map. The ground and the roofs don't look wet.
+export const rainLook = { rainVeil: { value: 0 }, rainRange: { value: 3000 }, rainSky: { value: null } };
+// How thick the veil is, for what falls ('rain', 'snow' or null) at `amount` (as in set()): denser in snow.
 export function setRainLook(what, amount) {
-  const strength = what ? strengthOf(what, amount) : 0;
-  rainLook.rainWet.value = what === 'rain' ? 0.5 + 0.5 * strength : 0;
-  rainLook.rainVeil.value = what ? 0.5 + 0.5 * strength : 0;
+  rainLook.rainVeil.value = what ? 0.5 + 0.5 * strengthOf(what, amount) : 0;
   rainLook.rainRange.value = what === 'snow' ? 1200 : 3000;
 }
-export function wetCity(shader, { wets = true, shines = true } = {}) {
+export function rainVeil(shader) {
   Object.assign(shader.uniforms, rainLook);
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', `#include <common>
       uniform samplerCube rainSky;
-      uniform float rainWet, rainVeil, rainRange;`)
+      uniform float rainVeil, rainRange;`)
     .replace('#include <opaque_fragment>', `
-      if (rainWet + rainVeil > 0.0) {
+      if (rainVeil > 0.0) {
         vec3 toPoint = (vec4(-vViewPosition, 0.0) * viewMatrix).xyz;
-        vec3 view = normalize(toPoint);
-        vec3 up = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
-        float wet = ${wets ? 'rainWet' : '0.0'} * smoothstep(0.5, 0.9, up.y);
-        if (wet > 0.0) {
-          outgoingLight *= 1.0 - 0.5 * wet;
-          ${shines ? `float fresnel = 0.02 + 0.98 * pow(1.0 - max(dot(-view, up), 0.0), 5.0);
-          outgoingLight += wet * 0.4 * fresnel * textureCube(rainSky, reflect(view, up)).rgb;` : ''}
-        }
-        vec3 level = normalize(vec3(view.x, max(view.y, 0.02), view.z));
+        vec3 level = normalize(toPoint);
+        level = normalize(vec3(level.x, max(level.y, 0.02), level.z));
         outgoingLight = mix(outgoingLight, textureCube(rainSky, level).rgb, rainVeil * (1.0 - exp(-length(toPoint) / rainRange)));
       }
       #include <opaque_fragment>`);

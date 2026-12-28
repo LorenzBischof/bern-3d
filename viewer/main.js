@@ -7,9 +7,10 @@ import { createTransit, vehicleHeadlights } from './transit.js';
 import { SITE, sunDirection, streetLighting, daylight, skyColor } from './sky.js';
 import { createAtmosphere, untoneMapAgX, outdoorExposure, outdoorFlat, outdoorSun } from './atmosphere.js';
 import { createWeather, falling, PRESETS } from './weather.js';
-import { createRain, wetCity, rainLook, setRainLook } from './rain.js';
+import { createStill } from './still.js';
+import { createRain, rainVeil, rainLook, setRainLook } from './rain.js';
 
-const renderer = new THREE.WebGLRenderer();
+const renderer = new THREE.WebGLRenderer({ antialias: true });   // for the vehicles over a still city (still.js)
 renderer.toneMapping = THREE.AgXToneMapping;
 document.body.prepend(renderer.domElement);
 
@@ -38,7 +39,10 @@ const opened = Date.now(), hold = options.has('hold');
 const shift = startTime(opened, options.get('time'), options.get('date')) - opened;
 const now = () => new Date((hold ? opened : Date.now()) + shift);
 
-let dirty = false, pending = false;
+// ms between two frames at least on a phone or tablet, which with a screen of 120 Hz would draw twice as
+// many as at 60 and be hot, and slower, within minutes (90 Hz stays)
+const SHORTEST = matchMedia('(pointer: coarse)').matches ? 10 : 0;
+let dirty = false, pending = false, lastFrame = -Infinity;
 function requestFrame() {
   if (!pending && !document.hidden) {
     pending = true;
@@ -85,11 +89,10 @@ const weather = createWeather(SITE, light);
 const fixed = options.get('weather');
 const fixedWeather = Object.hasOwn(PRESETS, fixed ?? '') ? PRESETS[fixed] : null;
 
-// lit by the vehicles' headlights at night, wet in the rain, under the veil in rain and snow (water
-// is wet already), and fading into the haze
+// lit by the vehicles' headlights at night, under the veil in rain and snow, and fading into the haze
 const extend = (shader, layer) => {
   if (layer !== 'water') vehicleHeadlights(shader);
-  wetCity(shader, { wets: layer !== 'water', shines: layer !== 'trees' });
+  rainVeil(shader);
   atmosphere.haze(shader);
 };
 const city = createCity({ url: new URL('tileset.json', location.href).href, tileset: window.tilesetIn,
@@ -103,6 +106,10 @@ if (transit) {
   scene.add(transit.group);
   transit.loaded.then(invalidate);
 }
+// the city's picture without the vehicles, for the frames in which only they move; whether `picture` is that
+const still = transit && createStill({ renderer, scene, camera, picture, group: transit.group, light: sun });
+let bare = false;
+transit?.loaded.then(() => still.compile()).then(invalidate);
 
 const windTo = new THREE.Vector3();
 let lightPending = false;
@@ -185,27 +192,38 @@ document.addEventListener('visibilitychange', () => {
   invalidate();
 });
 
-function draw() {
+function draw(time) {
   pending = false;
   if (document.hidden) return;
+  if (time - lastFrame < SHORTEST) {
+    requestFrame();
+    return;
+  }
+  lastFrame = time;
   controls.update();
   camera.updateMatrixWorld();
   const revealing = city.update();
   const moving = transit?.update(clock(), renderer.domElement.height);
-  // while only the rain moves, the last picture again with the rain over it
-  const changed = dirty || revealing || moving || city.waterMoving, raining = rain.visible();
+  // while only the rain and the vehicles move, the last picture again with them over it
+  const over = !(dirty || revealing || city.waterMoving) && still?.ready && transit.apart;
+  const changed = !over && (dirty || revealing || moving || city.waterMoving), raining = rain.visible();
   // A draw can expose moving water. Check again next frame. Live traffic
   // can enter the view even when no vehicle is currently visible.
-  if (changed || raining || city.loading || (transit && !hold)) requestFrame();
-  if (!(changed || raining)) return;
+  if (changed || moving || raining || city.loading || (transit && !hold)) requestFrame();
+  if (!(changed || moving || raining)) return;
   dirty = false;
   if (changed) {
     // Only precipitation samples the resolved depth. Keep MSAA for colour.
     picture.resolveDepthBuffer = raining;
     renderer.setRenderTarget(picture);
     renderer.render(scene, camera);
+    bare = false;
+  } else if (over && moving && !bare) {
+    still.take();
+    bare = true;
   }
   output.render(renderer, null, picture);
+  if (bare) still.over();
   if (raining) rain.draw(renderer, camera, performance.now(), controls.target);
   if (!status.hidden && city.tiles.visibleTiles.size) {
     status.hidden = true;

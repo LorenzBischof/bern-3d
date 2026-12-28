@@ -642,6 +642,8 @@ export function createTransit({ url, city, camera, extend }) {
     group,
     get loading() { return !ready && !failed; },
     get shown() { return shown; },
+    // whether the vehicles change nothing but themselves: no headlights on the ground, and no steam to blend
+    get apart() { return !(headlightLook.hlStrength.value > 0) && !steam.shown; },
     // how dark it is, 0 by day to 1 at night: the windows and headlights light up
     setNight(amount) {
       if ((night.value > 0) !== (amount > 0)) lightsDirty = true;
