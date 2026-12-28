@@ -104,22 +104,41 @@ export function structure(egid, _roof, corners, tris) {
   return { egid, position, solid: new Uint32Array(solid), sheet: new Uint32Array(sheet), min, max };
 }
 
+// The part of a triangle's normal that is up (-1 to 1; 0 for one without an area).
+function upward(p, a, b, c) {
+  const u = [0, 1, 2].map((k) => p[3 * b + k] - p[3 * a + k]), w = [0, 1, 2].map((k) => p[3 * c + k] - p[3 * a + k]);
+  const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+  return n[1] / (Math.hypot(...n) || 1);
+}
+
 // The structure simplified to within `error` m and coloured, cut into the squares of `size` m
 // (counted from GRID) that its triangles' middles are in: {"i,j": piece}, each piece as a
 // building is (position, colour, index, min, max). Sheets and the rest are simplified each on its
-// own and a sheet is drawn both ways; where they meet they may part by the error, which a square
+// own, and of each what faces up, what faces down and the sides. Many of the decks are a sheet whose two sides are
+// cut into triangles differently, so that it isn't found as one: joined at its edge and without a thickness, it can be
+// drawn in to nothing without an error, which made holes in the bridges. A side of its own has an open border, which the
+// simplifier holds. A sheet is drawn both ways; where the parts meet they may part by the error, which a square
 // is only drawn at when it is less than a pixel (holding their borders kept twice the triangles).
 export function structurePieces(s, error, size) {
-  const shape = (index) => (index.length ? MeshoptSimplifier.simplify(index, s.position, 3, 0, error, ['ErrorAbsolute', 'Prune'])[0] : index);
-  const sheet = shape(s.sheet), tris = [...shape(s.solid)];
+  const p = s.position;
+  // what faces up, what faces down and the sides, by the part of the normal that is up
+  const facing = (index) => {
+    const parts = [[], [], []];
+    for (let t = 0; t < index.length; t += 3) {
+      const corners = index.subarray(t, t + 3), up = upward(p, ...corners);
+      parts[up > UP ? 0 : up < -UP ? 1 : 2].push(...corners);
+    }
+    return parts;
+  };
+  const shape = (index) => facing(index).flatMap((part) => (part.length
+    ? [...MeshoptSimplifier.simplify(new Uint32Array(part), p, 3, 0, error, ['ErrorAbsolute', 'Prune'])[0]] : []));
+  const sheet = shape(s.sheet), tris = shape(s.solid);
   for (let t = 0; t < sheet.length; t += 3) tris.push(sheet[t], sheet[t + 1], sheet[t + 2], sheet[t], sheet[t + 2], sheet[t + 1]);
-  const p = s.position, pieces = new Map();
+  const pieces = new Map();
   for (let t = 0; t < tris.length; t += 3) {
     const [a, b, c] = [tris[t], tris[t + 1], tris[t + 2]];
     const v = (i, k) => p[3 * i + k];
-    const u = [0, 1, 2].map((k) => v(b, k) - v(a, k)), w = [0, 1, 2].map((k) => v(c, k) - v(a, k));
-    const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
-    const up = Math.abs(n[1]) > UP * Math.hypot(...n);
+    const up = Math.abs(upward(p, a, b, c)) > UP;
     // the square of the triangle's middle (east, north from the scene's x and z)
     const e = (v(a, 0) + v(b, 0) + v(c, 0)) / 3, north = -(v(a, 2) + v(b, 2) + v(c, 2)) / 3;
     const square = `${Math.floor((e + ORIGIN[0] - GRID[0]) / size)},${Math.floor((north + ORIGIN[1] - GRID[1]) / size)}`;
