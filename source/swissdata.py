@@ -221,7 +221,7 @@ def union(polys):
 TILES = Path(__file__).resolve().parent.parent / 'tiles'
 # what source/make.py makes, which isn't in the repository, with an index of its own
 MADE = TILES / 'made'
-MADE_LAYERS = {'buildings', 'ground', 'structures', 'rails', 'furniture', 'lamps', 'signals', 'doors', 'transit-network', 'transit'}
+MADE_LAYERS = {'buildings', 'ground', 'structures', 'rails', 'furniture', 'lamps', 'signals', 'doors', 'transit-network', 'transit', 'facades'}
 
 
 def read_index():

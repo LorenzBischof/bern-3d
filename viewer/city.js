@@ -23,6 +23,7 @@ import { createRails } from './rails.js';
 import { createLamps, streetLight } from './lamps.js';
 import { createSignals } from './signals.js';
 import { createSunShadows, sunShadow } from './sun.js';
+import { drawWindows } from './windows.js';
 
 // The scene's origin unless `frame` says otherwise: the Swiss grid's own (LV95 2 600 000 /
 // 1 200 000, in Bern), 540 m above the sea; x east, y up, z south.
@@ -82,6 +83,8 @@ function buildingsMaterial(reveal, extend) {
   material.customProgramCacheKey = () => 'city-buildings';
   material.onBeforeCompile = (shader) => {
     dissolveIn(shader, reveal);
+    // first, so that the windows come after the walls' colour
+    drawWindows(shader);
     shader.uniforms.cityWall = { value: new THREE.Color(WALL) };
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nuniform vec3 cityWall;')

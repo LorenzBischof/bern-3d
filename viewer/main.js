@@ -6,6 +6,7 @@ import { createControls } from './controls.js';
 import { createPick } from './pick.js';
 import { createTransit, vehicleHeadlights } from './transit.js';
 import { SITE, sunDirection, streetLighting, daylight, skyColor } from './sky.js';
+import { setWindowTime } from './windows.js';
 import { createAtmosphere, untoneMapAgX, outdoorExposure, outdoorFlat, outdoorSun } from './atmosphere.js';
 import { createWeather, falling, PRESETS } from './weather.js';
 import { createRain, wetCity, rainLook, setRainLook } from './rain.js';
@@ -132,6 +133,7 @@ function light() {
   transit?.setNight(1 - day);
   city.lamps.setNight(streetLighting(deg));
   city.signals.setNight(1 - day);
+  setWindowTime(bern(new Date(ms)).seconds / 3600, streetLighting(deg));
   city.setSun(dir, deg);
   city.water.setDate(ms);
   invalidate();
