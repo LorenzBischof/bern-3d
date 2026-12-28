@@ -378,21 +378,31 @@ def place(line, roads, room, photo, point):
         part, mid, w, road, found = section
         if found:
             stripes, through, course, period = found
-            u, v = axes(mean_direction([s[1] for s in stripes]))
-            # parts of stripes give the direction and the rhythm; only whole ones (2 m and more)
-            # the length and where the crossing lies along them
+            # parts of stripes give the rhythm; only near-full stripes (not cut by a car, tree or
+            # kerb) give the direction, course and where the crossing lies along the road
             whole = [s for s in stripes if s[2] >= 2]
             length = length_of(whole) if whole else LENGTH
-            if whole:
+            full = [s for s in whole if s[2] >= 0.8 * length]
+            u, v = axes(mean_direction([s[1] for s in (full or whole or stripes)]))
+            if full:
+                through = np.mean([s[0] for s in full], 0)
+            elif whole:
                 through = np.mean([s[0] for s in whole], 0)
             # where along the crossing the stripes' middles lie, from its middle, as an angle
             across = 2 * math.pi * ((np.array([s[0] for s in stripes]) - mid) @ u) / period
             phase = math.atan2(np.sin(across).sum(), np.cos(across).sum()) / (2 * math.pi) * period
-            if len(stripes) >= 4:   # the course through the row
-                w = course
-            if whole:   # through the row (with two or three only shifted: OpenStreetMap's course)
+            if len(full) >= 4:   # the course through unclipped stripes only
+                mids = np.array([s[0] for s in full])
+                fx = (mids - through) @ u
+                if fx.max() - fx.min() >= 2.5:
+                    slope = float(np.polyfit(fx, (mids - through) @ v, 1)[0])
+                    course = u + slope * v
+                    w = course / np.linalg.norm(course)
+            if whole:   # through the row (with fewer than four full stripes only shifted: OSM's course)
                 cross = lambda p, q: p[0] * q[1] - p[1] * q[0]
-                mid = mid + cross(through - mid, w) / cross(v, w) * v
+                if abs(cross(v, w)) > 1e-6:
+                    mid = mid + cross(through - mid, w) / cross(v, w) * v
+            full_count = len(full)
         else:
             if road is not None:
                 u, v = axes(road)
@@ -400,59 +410,92 @@ def place(line, roads, room, photo, point):
                 u, v = axes(mean_direction([s[1] for s in max(rows, key=lambda r: len(r[0]))[0]]))
             else:
                 u, v = w, np.array([-w[1], w[0]])
-            length, phase, period = LENGTH, 0.0, 2 * STRIPE
+            length, phase, period, full_count = LENGTH, 0.0, 2 * STRIPE, 0
         if abs(w @ u) < 0.3:
             continue   # a row along its own stripes: not a crossing
-        placed.append((part, mid, w, u, v, length, phase, period, found))
+        placed.append((part, mid, w, u, v, length, phase, period, found, full_count))
     if not placed:
         return None
-    # rule 5: the best-seen section sets both edges, for all
+    # rule 5: sections of one straight crossing across refuge islands share both edges, set by the
+    # best-seen section; sections across a differently angled road (slip lane, fork) or staggered /
+    # bent across an island keep their own band
     seen_in = lambda s: len(s[8][0]) if s[8] else 0
-    _, edge_mid, edge_dir, _, edge_v, edge_length, *_ = max(placed, key=lambda s: (seen_in(s), s[0].length))
-    edge_normal = np.array([-edge_dir[1], edge_dir[0]])
-    half = abs(edge_v @ edge_normal) * edge_length / 2
-    for part, mid, w, u, v, _, phase, period, found in placed:
-        if abs(v @ edge_normal) < 0.3:
-            continue   # these marks run across the shared band, not along the road
-        mid = mid - ((mid - edge_mid) @ edge_normal) / (v @ edge_normal) * v
-        w = edge_dir
-        span = shapely.intersection(shapely.LineString([mid - 40 * w, mid + 40 * w]), room)
-        pieces = [p for p in shapely.get_parts(span) if p.length > 0]
-        if not pieces:
+    dir_of = lambda vec: math.degrees(math.atan2(vec[1], vec[0])) % 180
+    order = sorted(range(len(placed)), key=lambda i: (placed[i][9], seen_in(placed[i]), placed[i][0].length), reverse=True)
+    used, bands = set(), []
+    for i in order:
+        if i in used:
             continue
-        piece = min(pieces, key=lambda p: p.distance(part))
-        ends = sorted((np.array(piece.coords[k]) - mid) @ u for k in (0, -1))
-        # no further than 2 m past OpenStreetMap's line, which ends at the kerbs: across a square
-        # the street goes on where the paint doesn't
-        mapped = sorted((np.array(part.coords[k]) - mid) @ u for k in (0, -1))
-        ends = [max(ends[0], mapped[0] - 2), min(ends[1], mapped[1] + 2)]
-        # rule 6: every slot from kerb to kerb. Along u the stripes' middles lie a whole number of
-        # periods plus `phase` from the middle; the last either side may reach onto the sidewalk
-        first = phase + math.ceil((ends[0] - STRIPE - phase) / period) * period
-        side = w * (STRIPE / 2) / (w @ u)
-        tip = v * half / abs(v @ edge_normal)
-        # another crossing's stripes, seen: patches of another direction than the row's own
-        direction = math.degrees(math.atan2(v[1], v[0])) % 180
-        others = [rectangle(s) for s in seen if not same(s[1], direction, 20) and not (found and any(s is t for t in found[0]))]
-        slots = [parallelogram(mid + s / (w @ u) * w, side, tip) for s in np.arange(first, ends[1] + STRIPE, period)]
-        if found:
-            # where a row is seen, the crossing ends where the photo shows bare asphalt past its
-            # outermost stripe (the street goes on into a junction or a square); within it, paint
-            # worn away is no gap
-            seen_at = [k for k, slot in enumerate(slots) if any(slot.contains(shapely.Point(s[0])) for s in found[0])]
-            if seen_at:
-                lo, hi = min(seen_at), max(seen_at)
-                while lo > 0 and not photo.is_bare(slots[lo - 1]):
-                    lo -= 1
-                while hi < len(slots) - 1 and not photo.is_bare(slots[hi + 1]):
-                    hi += 1
-                slots = slots[lo:hi + 1]
-        for stripe in slots:
-            if any(stripe.intersects(o) for o in others):
+        leader = placed[i]
+        _, edge_mid, edge_dir, _, edge_v, edge_length, *_ = leader
+        edge_normal = np.array([-edge_dir[1], edge_dir[0]])
+        edge_vdir = dir_of(edge_v)
+        group = [leader]
+        used.add(i)
+        for j in order:
+            if j in used:
                 continue
-            painted = shapely.intersection(stripe, room)
-            if painted.area > 0.1:
-                out.append(painted)
+            sec = placed[j]
+            _, smid, sw, _, sv, _, _, _, sfound, sfull = sec
+            if not same(dir_of(sv), edge_vdir, 15) or abs(sv @ edge_normal) < 0.3:
+                continue
+            off = abs(float((smid - edge_mid) @ edge_normal))
+            ang_w = math.degrees(math.acos(min(abs(float(sw @ edge_dir)), 1.0)))
+            if sfound:
+                if off >= 1.0 or ang_w >= (15 if sfull >= 4 else 22):
+                    continue
+            else:
+                if off >= 1.5 or ang_w >= 25:
+                    continue
+            group.append(sec)
+            used.add(j)
+        bands.append((leader, group))
+    for leader, group in bands:
+        _, edge_mid, edge_dir, _, edge_v, edge_length, *_ = leader
+        edge_normal = np.array([-edge_dir[1], edge_dir[0]])
+        half = abs(edge_v @ edge_normal) * edge_length / 2
+        for part, mid, w, u, v, _, phase, period, found, _ in group:
+            if abs(v @ edge_normal) < 0.3:
+                continue   # these marks run across the shared band, not along the road
+            mid = mid - ((mid - edge_mid) @ edge_normal) / (v @ edge_normal) * v
+            w = edge_dir
+            span = shapely.intersection(shapely.LineString([mid - 40 * w, mid + 40 * w]), room)
+            pieces = [p for p in shapely.get_parts(span) if p.length > 0]
+            if not pieces:
+                continue
+            piece = min(pieces, key=lambda p: p.distance(part))
+            ends = sorted((np.array(piece.coords[k]) - mid) @ u for k in (0, -1))
+            # no further than 2 m past OpenStreetMap's line, which ends at the kerbs: across a square
+            # the street goes on where the paint doesn't
+            mapped = sorted((np.array(part.coords[k]) - mid) @ u for k in (0, -1))
+            ends = [max(ends[0], mapped[0] - 2), min(ends[1], mapped[1] + 2)]
+            # rule 6: every slot from kerb to kerb. Along u the stripes' middles lie a whole number of
+            # periods plus `phase` from the middle; the last either side may reach onto the sidewalk
+            first = phase + math.ceil((ends[0] - STRIPE - phase) / period) * period
+            side = w * (STRIPE / 2) / (w @ u)
+            tip = v * half / abs(v @ edge_normal)
+            # another crossing's stripes, seen: patches of another direction than the row's own
+            direction = math.degrees(math.atan2(v[1], v[0])) % 180
+            others = [rectangle(s) for s in seen if not same(s[1], direction, 20) and not (found and any(s is t for t in found[0]))]
+            slots = [parallelogram(mid + s / (w @ u) * w, side, tip) for s in np.arange(first, ends[1] + STRIPE, period)]
+            if found:
+                # where a row is seen, the crossing ends where the photo shows bare asphalt past its
+                # outermost stripe (the street goes on into a junction or a square); within it, paint
+                # worn away is no gap
+                seen_at = [k for k, slot in enumerate(slots) if any(slot.contains(shapely.Point(s[0])) for s in found[0])]
+                if seen_at:
+                    lo, hi = min(seen_at), max(seen_at)
+                    while lo > 0 and not photo.is_bare(slots[lo - 1]):
+                        lo -= 1
+                    while hi < len(slots) - 1 and not photo.is_bare(slots[hi + 1]):
+                        hi += 1
+                    slots = slots[lo:hi + 1]
+            for stripe in slots:
+                if any(stripe.intersects(o) for o in others):
+                    continue
+                painted = shapely.intersection(stripe, room)
+                if painted.area > 0.1:
+                    out.append(painted)
     return (out, any(seen_in(s) for s in placed)) if out else None
 
 
