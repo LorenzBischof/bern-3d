@@ -375,6 +375,7 @@ async function build(tilesDir, out, cache, layers) {
     copyFileSync(transitFile, join(out, 'transit.bin'));
   }
   copyFileSync(join(tilesDir, 'made', 'lamps.bin'), join(out, 'lamps.bin'));
+  copyFileSync(join(tilesDir, 'made', 'signals.bin'), join(out, 'signals.bin'));
   // what the buildings keep the sun from; those a structure stands for too
   writeShadows(out, buildings, ORIGIN);
   // the hills and mountains on the horizon (source/mountain_relief.py), as they are
@@ -406,7 +407,7 @@ function incomplete(file) {
 const manifest = join(madeDir, 'index.json');
 if (!existsSync(manifest)) incomplete(manifest);
 const layers = JSON.parse(readFileSync(manifest, 'utf8'));
-for (const layer of ['ground', 'buildings', 'structures', 'doors', 'furniture', 'lamps', 'rails', 'transit']) {
+for (const layer of ['ground', 'buildings', 'structures', 'doors', 'furniture', 'lamps', 'signals', 'rails', 'transit']) {
   const squares = Object.entries(layers[layer]?.squares ?? {});
   if (!squares.length) incomplete(join(madeDir, layer));
   if (!layers[layer].squares.all) {

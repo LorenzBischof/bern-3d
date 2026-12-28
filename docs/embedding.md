@@ -56,11 +56,13 @@ atmosphere.light(city, sun.intensity, outdoorFlat(day));
 atmosphere.draw(renderer.toneMappingExposure);
 scene.background = atmosphere.sky;
 city.lamps.setNight(streetLighting(deg));
+city.signals.setNight(1 - day);
 city.setSun(new THREE.Vector3(...dir), deg);    // the buildings' shadows
 
 renderer.setAnimationLoop(() => {
   camera.updateMatrixWorld();
   city.update();
+  city.signals.setTime(Date.now() / 1000);   // the traffic signals' lights; true when one near the camera may have changed
   renderer.render(scene, camera);
 });
 </script>

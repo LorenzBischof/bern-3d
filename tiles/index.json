@@ -787,6 +787,29 @@
    "2603-1201": {"shelters": 5, "triangles": 152, "bytes": 3100, "sha256": "fc6c6fe18af1ce510d87e8fce6c1abe31a708e4e1794edf618786233697dbb0c", "sources": {"3D-Stadtmodell der Stadt Bern, Unterstände": "https://gisapp.bern.ch/server/rest/services/Hosted/StadtBern_Unterstaende_2023/SceneServer/layers/0, version 59868F5B-5988-47A8-9C4B-E2BB3996EAE3", "SWISSIMAGE (roof colours)": "WMS of geo.admin.ch, the current image"}}
   }
  },
+ "signal-masts": {
+  "sources": {
+   "OpenStreetMap (which crossings and stops have lights)": {
+    "url": "https://download.geofabrik.de/europe/switzerland-latest.osm.pbf",
+    "licence": "© OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright"
+   },
+   "swissSURFACE3D (where the masts and arms are)": {
+    "url": "https://www.swisstopo.admin.ch/en/height-model-swisssurface3d",
+    "licence": "© swisstopo"
+   },
+   "Cadastral survey, land cover (the kerbs and islands)": {
+    "url": "https://geofiles.be.ch/geoportal/pub/download/MOPUBE/mopube.gpkg.zip",
+    "licence": "Amtliche Vermessung vereinfacht © Amt für Geoinformation des Kantons Bern. Free use, private and commercial, and reproduction with the source named; whoever gets it is bound by the same terms. https://geofiles.be.ch/internet/geo/geodaten/agi-dv-nutzungsbedingungen-de.pdf (2026-01-20)"
+   },
+   "City of Bern, Handbuch Lichtsignalanlagen V 2.1 (where a mast belongs)": {
+    "url": "https://www.bern.ch/themen/planen-und-bauen/bern-baut/arbeitshilfen/handbuch-lichtsignalanlagen",
+    "licence": "Rules and sizes only"
+   }
+  },
+  "squares": {
+   "all": {"masts": 1007, "seen": 422, "arms": 62, "heads": 1511}
+  }
+ },
  "trees": {
   "sources": {
    "Baumkataster der Stadt Bern": {
