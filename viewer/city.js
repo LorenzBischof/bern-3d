@@ -21,7 +21,9 @@ import { createWater } from './water.js';
 import { createTrees } from './trees.js';
 import { createRails } from './rails.js';
 import { createLamps, streetLight } from './lamps.js';
+import { createSignals } from './signals.js';
 import { createSunShadows, sunShadow } from './sun.js';
+import { drawWindows } from './windows.js';
 
 // The scene's origin unless `frame` says otherwise: the Swiss grid's own (LV95 2 600 000 /
 // 1 200 000, in Bern), 540 m above the sea; x east, y up, z south.
@@ -81,6 +83,8 @@ function buildingsMaterial(reveal, extend) {
   material.customProgramCacheKey = () => 'city-buildings';
   material.onBeforeCompile = (shader) => {
     dissolveIn(shader, reveal);
+    // first, so that the windows come after the walls' colour
+    drawWindows(shader);
     shader.uniforms.cityWall = { value: new THREE.Color(WALL) };
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nuniform vec3 cityWall;')
@@ -281,10 +285,13 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
     shade: outdoorsLit, after: firstView });
   rails.loaded.catch((e) => console.warn(`no rails: ${e.message}`));
   // the street lamps, lit and curved as the rest (lamps.js)
-  const lamps = createLamps({ url: new URL('lamps.bin', base).href, shadowsUrl: new URL('shadows/lamps.bin.gz', base).href,
-    query: VERSION || base.search, frame, extend, invalidate,
+  const lamps = createLamps({ url: new URL('lamps.bin', base).href, query: VERSION || base.search, frame, extend, invalidate,
     shade: outdoors, after: firstView });
   lamps.loaded.catch((e) => console.warn(`no lamps: ${e.message}`));
+  // the traffic signals, lit and curved as the rest (signals.js)
+  const signals = createSignals({ url: new URL('signals.bin', base).href, query: VERSION || base.search, frame, extend, invalidate,
+    shade: outdoorsLit, after: firstView });
+  signals.loaded.catch((e) => console.warn(`no signals: ${e.message}`));
   // the buildings' shadows by day (sun.js)
   const sunShadows = createSunShadows({ url: new URL('shadows/', base).href, query: VERSION || base.search, frame, renderer,
     invalidate, after: firstView });
@@ -358,7 +365,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   // before the tileset itself has come)
   const tilesLoading = () => !tiles.root || tiles.loadProgress < 1 || (revealStart !== null && reveal.value < 1);
   let extrasIn = false, sharpened = false;
-  Promise.allSettled([trees.loaded, rails.loaded, lamps.loaded]).then(() => { extrasIn = true; invalidate(); });
+  Promise.allSettled([trees.loaded, rails.loaded, lamps.loaded, signals.loaded]).then(() => { extrasIn = true; invalidate(); });
   const seen = new THREE.Matrix4(), seenProjection = new THREE.Matrix4(), size = new THREE.Vector2(), seenSize = new THREE.Vector2();
   const viewChanged = () => {
     renderer.getDrawingBufferSize(size);
@@ -386,7 +393,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   const treesHolder = new THREE.Group();
   treesHolder.matrixAutoUpdate = false;
   treesHolder.matrix.copy(frame).invert();
-  treesHolder.add(trees.group, rails.group, lamps.group);
+  treesHolder.add(trees.group, rails.group, lamps.group, signals.group);
   tiles.group.add(treesHolder);
   return {
     group: tiles.group,
@@ -411,6 +418,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
       this.waterMoving = water.update();
       rails.update(camera, renderer);
       lamps.update(camera);
+      signals.update(camera);
       sunShadows.update(camera);
       const treesRevealing = trees.update(camera);
       if (revealStart === null || reveal.value >= 1) return treesRevealing;
@@ -418,9 +426,9 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
       if (reveal.value >= 1) startTrees();
       return true;
     },
-    // the tileset, tiles for the view as it is, the trees, the tracks, the lamps or the shadows still
+    // the tileset, tiles for the view as it is, the trees, the tracks or the shadows still
     // to load or dissolve in; not what has failed for good
-    get loading() { return tilesLoading() || failed.pending || !sharpened || !extrasIn || trees.loading || lamps.loading || sunShadows.loading; },
+    get loading() { return tilesLoading() || failed.pending || !sharpened || !extrasIn || trees.loading || sunShadows.loading; },
     // when the first view's tiles are in (or FIRST_VIEW_WAIT has passed)
     firstView,
     tiles,
@@ -428,6 +436,8 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
     trees,
     rails,
     lamps,
+    // their lights follow the time of day (setTime) and glow at night (setNight)
+    signals,
     sunShadows,
     // whether the water was drawn in the last frame and moves, so that another frame should follow;
     // a frame for it alone doesn't keep the view from counting as settled

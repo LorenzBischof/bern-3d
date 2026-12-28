@@ -1,10 +1,12 @@
 import { bern, startTime } from './clock.js';
 import * as THREE from 'three';
-import { MapControls } from 'three/addons/controls/MapControls.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { createCity } from './city.js';
+import { createControls } from './controls.js';
+import { createPick } from './pick.js';
 import { createTransit, vehicleHeadlights } from './transit.js';
 import { SITE, sunDirection, streetLighting, daylight, skyColor } from './sky.js';
+import { setWindowTime } from './windows.js';
 import { createAtmosphere, untoneMapAgX, outdoorExposure, outdoorFlat, outdoorSun } from './atmosphere.js';
 import { createWeather, falling, PRESETS } from './weather.js';
 import { createStill } from './still.js';
@@ -18,12 +20,8 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 5, 60000);
 // from above the Rosengarten, looking over the old town
 camera.position.set(1900, 360, -700);
-const controls = new MapControls(camera, renderer.domElement);
+const controls = createControls(camera, renderer.domElement, (ndc, found) => pick.at(ndc, found));
 controls.target.set(650, -15, 300);
-controls.maxPolarAngle = Math.PI * 0.48;
-controls.minDistance = 20;
-controls.maxDistance = 30000;
-controls.enableDamping = true;
 // or the eye and the point looked at from a link, in the scene's metres (#cam=x,y,z,x,y,z)
 const options = new URLSearchParams(location.hash.slice(1));
 const cam = options.get('cam')?.split(',').map(Number);
@@ -42,7 +40,7 @@ const now = () => new Date((hold ? opened : Date.now()) + shift);
 // ms between two frames at least on a phone or tablet, which with a screen of 120 Hz would draw twice as
 // many as at 60 and be hot, and slower, within minutes (90 Hz stays)
 const SHORTEST = matchMedia('(pointer: coarse)').matches ? 10 : 0;
-let dirty = false, pending = false, lastFrame = -Infinity;
+let dirty = false, pending = false, lastFrame = -Infinity, tick;
 function requestFrame() {
   if (!pending && !document.hidden) {
     pending = true;
@@ -72,6 +70,7 @@ const picture = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, s
 const output = new OutputPass();
 output.renderToScreen = true;
 const rain = createRain(picture.depthTexture);
+const pick = createPick(renderer, camera, picture.depthTexture);
 rainLook.rainSky.value = atmosphere.sky;
 function resize() {
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));   // the browser's zoom changes it
@@ -122,6 +121,8 @@ function light() {
   // rain or snow: the wind blows from windDir, degrees clockwise from north (-z)
   const w = fixedWeather ?? weather.at(ms), [what, amount] = w ? falling(w) : [null, 0];
   setRainLook(what, amount);
+  // Open-Meteo is named while its rain or snow falls, not a link's fixed weather
+  document.getElementById('weather-credit').hidden = !what || Boolean(fixedWeather);
   if (what) {
     const bearing = (w.windDir + 180) * Math.PI / 180;
     windTo.set(Math.sin(bearing), 0, -Math.cos(bearing)).multiplyScalar(w.wind / 3.6);
@@ -138,6 +139,8 @@ function light() {
   if (atmosphere.draw(renderer.toneMappingExposure)) scene.background = atmosphere.sky;
   transit?.setNight(1 - day);
   city.lamps.setNight(streetLighting(deg));
+  city.signals.setNight(1 - day);
+  setWindowTime(bern(new Date(ms)).seconds / 3600, streetLighting(deg));
   // while anything falls the sun is too weak for its shadows to be seen: they are left out, as at night
   city.setSun(dir, what ? 0 : deg);
   city.water.setDate(ms);
@@ -167,11 +170,13 @@ share.onclick = async () => {
   const link = new URL(location.href);
   link.search = '';
   const position = [...camera.position.toArray(), ...controls.target.toArray()];
-  const params = new URLSearchParams();
-  for (const key of ['date', 'time', 'hold', 'weather', 'transit']) {
+  // the time shown, which has gone on since the link that opened the map
+  const { date, seconds } = bern(now());
+  const params = new URLSearchParams({ date, time: new Date(seconds * 1000).toISOString().slice(11, 19) });
+  for (const key of ['hold', 'weather', 'transit']) {
     if (options.has(key)) params.set(key, options.get(key));
   }
-  link.hash = [`cam=${position.map(n => n.toFixed(2)).join(',')}`, params.toString()].filter(Boolean).join('&');
+  link.hash = `cam=${position.map(n => n.toFixed(2)).join(',')}&${params}`;
   try {
     await navigator.clipboard.writeText(link.href);
     showCopied(true);
@@ -203,22 +208,28 @@ function draw(time) {
   controls.update();
   camera.updateMatrixWorld();
   const revealing = city.update();
-  const moving = transit?.update(clock(), renderer.domElement.height);
+  const at = clock(), moving = transit?.update(at, renderer.domElement.height), switched = city.signals.setTime(at.seconds);
   // while only the rain and the vehicles move, the last picture again with them over it
-  const over = !(dirty || revealing || city.waterMoving) && still?.ready && transit.apart;
-  const changed = !over && (dirty || revealing || moving || city.waterMoving), raining = rain.visible();
+  const over = !(dirty || revealing || city.waterMoving || pick.pending) && still?.ready && transit.apart;
+  const changed = !over && (dirty || revealing || moving || switched || city.waterMoving || pick.pending), raining = rain.visible();
   // A draw can expose moving water. Check again next frame. Live traffic
   // can enter the view even when no vehicle is currently visible.
   if (changed || moving || raining || city.loading || (transit && !hold)) requestFrame();
-  if (!(changed || moving || raining)) return;
+  // without it, the traffic signals in view need only a look each second
+  else if (!hold && city.signals.inView) {
+    clearTimeout(tick);
+    tick = setTimeout(requestFrame, 1000 - now().getMilliseconds());
+  }
+  if (!(changed || moving || switched || raining)) return;
   dirty = false;
   if (changed) {
-    // Only precipitation samples the resolved depth. Keep MSAA for colour.
-    picture.resolveDepthBuffer = raining;
+    // Only precipitation and picking sample the resolved depth. Keep MSAA for colour.
+    picture.resolveDepthBuffer = raining || pick.pending;
     renderer.setRenderTarget(picture);
     renderer.render(scene, camera);
+    if (pick.pending) pick.read();
     bare = false;
-  } else if (over && moving && !bare) {
+  } else if (over && (switched || (moving && !bare))) {
     still.take();
     bare = true;
   }
@@ -227,6 +238,7 @@ function draw(time) {
   if (raining) rain.draw(renderer, camera, performance.now(), controls.target);
   if (!status.hidden && city.tiles.visibleTiles.size) {
     status.hidden = true;
+    pick.at(new THREE.Vector2(), () => {});   // compiles its shader before the first touch
     share.hidden = false;
     // a build of a few squares (docs/local-preview.md)
     document.getElementById('preview').hidden = !city.tiles.root.extras?.area;

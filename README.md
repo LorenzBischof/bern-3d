@@ -14,6 +14,15 @@ trains follow the current timetable, and the sun and the weather are those in Be
 
 Click a picture to open its view. You can also [link to a place, a time of day or a kind of weather](docs/links.md) yourself.
 
+Zooming, turning and tilting go about the point you touch:
+
+| | Touch | Mouse | Touchpad |
+|---|---|---|---|
+| Move | drag with one finger | drag | click and drag |
+| Zoom | pinch or double tap | wheel or double click | scroll or pinch |
+| Turn | slide two fingers sideways, or twist them | drag with the right button | drag with Ctrl or Shift |
+| Tilt | slide two fingers up or down | the same, up or down | the same, up or down |
+
 ## Development
 
 To run it on your own computer, clone the repository and follow [docs/development.md](docs/development.md).
@@ -28,8 +37,8 @@ Contributions are welcome, and so are reports of things that look wrong in the m
 
 ## Data sources
 
-The data comes mainly from swisstopo, the City and Canton of Bern, © OpenStreetMap contributors and
-opentransportdata.swiss. [All sources and their terms](docs/data-sources.md) are listed separately.
+The data comes mainly from swisstopo, the City and Canton of Bern, Energie Wasser Bern, © OpenStreetMap
+contributors and opentransportdata.swiss. [All sources and their terms](docs/data-sources.md) are listed separately.
 
 ## License
 

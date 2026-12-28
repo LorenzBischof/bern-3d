@@ -1,6 +1,6 @@
 // Checks that the built site (docs/development.md, "Building") comes up in headless Chrome: it starts, tiles
 // arrive and are shown at the start and at a few spots around the city, the trams and buses run,
-// the trees, tracks and lamps load, the buildings throw shadows by day and at night, rain and snow
+// the trees, tracks, lamps and signals load, the buildings throw shadows by day, the lamps are lit at night, rain and snow
 // fall, a copied link opens the same view, and nothing logs an error. It doesn't wait for every tile
 // of a view, only for new ones to come: that is what a broken build or viewer stops.
 // The weather is answered here (rain), so an outage at Open-Meteo fails nothing.
@@ -62,12 +62,14 @@ const copyLink = () => page(`(async () => {
 })()`);
 const camera = () => page('[...bern3d.camera.position.toArray(), ...bern3d.controls.target.toArray()].map(n => n.toFixed(2)).join()');
 const link = await copyLink();
-check('the view link includes the camera and keeps the time', link === `${url}#cam=${await camera()}&time=12:00`, link);
+const [linkView, linkTime] = link.split('&date=');
+check('the view link includes the camera, the date and the time shown', linkView === `${url}#cam=${await camera()}`
+  && /^\d{4}-\d\d-\d\d&time=12:\d\d:\d\d$/.test(linkTime), link);
 check('the timetable loads and vehicles run', await until('!bern3d.transit.loading && bern3d.transit.shown > 0'),
   await page('JSON.stringify({ loading: bern3d.transit.loading, shown: bern3d.transit.shown })').catch((e) => e.message));
 check('it rains with the weather', await until("bern3d.rain.visible() && bern3d.rain.falling === 'rain'"));
 // without them the page goes on with only a warning
-for (const what of ['trees', 'rails', 'lamps']) {
+for (const what of ['trees', 'rails', 'lamps', 'signals']) {
   const problem = await page(`Promise.race([bern3d.city.${what}.loaded.then(() => ''),
     new Promise((done) => setTimeout(done, ${TIMEOUT}, 'still loading'))])`).catch((e) => e.message);
   check(`the ${what} load`, !problem, problem);
@@ -105,16 +107,17 @@ await send('Page.navigate', { url: `${url}#time=12:00&weather=snow` });
 check('it snows when the link says so', await until("window.bern3d?.rain.visible() && bern3d.rain.falling === 'snow'"));
 await send('Page.navigate', { url: 'about:blank' });
 await send('Page.navigate', { url: `${url}#time=23:00&weather=none` });
-check('the buildings throw shadows in the street light', await until('window.bern3d?.city.lamps.shadowed'));
+check('the street lamps are lit at night', await until('window.bern3d?.city.lamps.lit'));
 // a link with every option, as the button copies it (`hold=`)
 const view = 'cam=1700.00,110.00,600.00,1370.00,-20.00,330.00';
+const rest = 'date=2026-12-25&time=12:00:00&hold=&weather=none&transit=off';
 await send('Page.navigate', { url: 'about:blank' });
-await send('Page.navigate', { url: `${url}#${view}&time=12:00&hold=&weather=none&transit=off` });
+await send('Page.navigate', { url: `${url}#${view}&${rest}` });
 check('a link opens its view', await until(`${state}.preview`) && `cam=${await camera()}` === view, await stats());
 check('the buildings throw shadows in the sun', await until('bern3d.city.sunShadows.shown'));
 check('without the vehicles', await page('bern3d.transit === null'));
 const again = await copyLink();
-check('and is copied as it was', again === `${url}#${view}&time=12:00&hold=&weather=none&transit=off`, again);
+check('and is copied as it was', again === `${url}#${view}&${rest}`, again);
 check('no errors', errors.length === 0, [...new Set(errors)].join('\n     ').slice(0, 2000));
 
 console.log(failed ? `${failed} failed` : 'all ok');
