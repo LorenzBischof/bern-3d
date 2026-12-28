@@ -62,9 +62,9 @@ KINDS = ['', 'Gebaeude', 'Strasse_Weg', 'Trottoir', 'Verkehrsinsel', 'Bahn', 'Fl
          'Stufenkante',
          # the stripes of a zebra crossing (swisscrossings.py), on the street
          'Fussgaengerstreifen',
-         # the other paint on the street (bernmarkings.py): white, blue and yellow
-         'Markierung_weiss', 'Markierung_blau', 'Markierung_gelb']
-MARKING = dict(zip(PAINTS, ('Markierung_weiss', 'Markierung_blau', 'Markierung_gelb')))
+         # the other paint on the street (bernmarkings.py): white, blue, yellow and red
+         'Markierung_weiss', 'Markierung_blau', 'Markierung_gelb', 'Markierung_rot']
+MARKING = dict(zip(PAINTS, ('Markierung_weiss', 'Markierung_blau', 'Markierung_gelb', 'Markierung_rot')))
 # what the cover is for the ground's shape: streets (smoothed) and sidewalks (raised on kerbs)
 STREET, SIDEWALK = ('Strasse_Weg',), ('Trottoir', 'Verkehrsinsel')
 SHAPED_COVER = {*STREET, *SIDEWALK}
@@ -213,7 +213,8 @@ def build_square(square, items):
         cover[shapely.contains_xy(covers[kind], middles[:, 0], middles[:, 1])] = KINDS.index(kind)
     street = cover == KINDS.index('Strasse_Weg')
     paved = np.isin(cover, [KINDS.index(k) for k in PAVED])
-    for kind in MARKING.values():
+    # red surfaces under white, blue and yellow lines where they meet
+    for kind in ('Markierung_rot', 'Markierung_weiss', 'Markierung_blau', 'Markierung_gelb'):
         cover[paved & shapely.contains_xy(covers[kind], middles[:, 0], middles[:, 1])] = KINDS.index(kind)
     cover[street & shapely.contains_xy(covers['Fussgaengerstreifen'], middles[:, 0], middles[:, 1])] = KINDS.index('Fussgaengerstreifen')
     cover[kerb] = KINDS.index('Randstein')

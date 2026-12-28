@@ -7,7 +7,7 @@ from pathlib import Path
 import shapely
 
 TILES = Path(__file__).resolve().parent.parent / 'tiles'
-PAINTS = ('white', 'blue', 'yellow')
+PAINTS = ('white', 'blue', 'yellow', 'red')
 PAVED = ('Strasse_Weg', 'uebrige_befestigte')   # the survey's covers parking spaces are painted on
 
 
