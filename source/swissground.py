@@ -15,7 +15,7 @@ median of each square metre's (scan_ground in scan.py). swissALTI3D, the 2 m ter
 the same scan, is bare earth: it agrees with them within a few cm on streets, but leaves out
 what people and traffic stand on that is built (a bridge's abutments, a deck over tracks, a ramp
 over a garage), and its 2 m smooth every wall over 2 to 4 m. It fills in where the scan sees no
-ground (under buildings, bridges and on water), and where it is two years newer than the scan and
+ground (under buildings and on water; under_bridges.py says what is done under bridges), and where it is two years newer than the scan and
 the ground has been raised since (RAISED). The heights are smoothed on the streets
 (ground_streets.py); the triangles follow the edges of every kind of cover in the cadastral survey, and the sidewalks stand
 on kerbs above the street (ground_tin.py). Each square is triangulated from the data of a margin
@@ -28,19 +28,21 @@ wall's foot, a basin's) are edges, so that the ground steps there instead of the
 make reaching out through them."""
 import argparse, hashlib, os, struct, sys, warnings
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from itertools import repeat
 
 import numpy as np
 import shapely
 from scipy.ndimage import gaussian_filter, label, median_filter
 from scipy.spatial import cKDTree
 
-from scan import STEP, scan_ground
+from scan import BRIDGE, GROUND, STEP, scan_ground
 from survey import SOURCE as SURVEY, objects as survey_objects
 from swissdata import MADE, TILES, Grid, alti_items, fetch, squares_asked, union, write_index
 from street_paint import PAINTS, PAVED, read_crossings, read_markings
 from ground_streets import smooth_streets
 from ground_tin import Tin
 from sculpture_file import read_ground as scanned_ground
+import under_bridges
 
 MARGIN = 40    # m of data round a square
 OWN_REACH = 0.25   # m from a cell of a scan's own ground (sculpture_file.py) that its height holds
@@ -85,22 +87,27 @@ SOURCES = {
 MAGIC, VERSION = b'CGND', 1
 
 
-def ground_grid(bare, reach):
+def ground_grid(bare, reach, covers):
     """The ground on STEP cells over the box `reach`, as a swissdata.Grid: the scan's, and where it
     sees none swissALTI3D (`bare`) moved by how far the scan is off it round there (so that a hole in a deck
-    the scan calls ground isn't a pit down to the bare earth under it); the scan's items used."""
+    the scan calls ground isn't a pit down to the bare earth under it), and under bridges by the `covers` ({kind: area})
+    that go through (under_bridges.py); the scan's items used."""
     e0, n0, e1, n1 = reach
     w, h = round((e1 - e0) / STEP), round((n1 - n0) / STEP)
-    z, items = np.full((h, w), np.nan), []
-    for se in range(e0 // 1000, (e1 - 1) // 1000 + 1):
-        for sn in range(n0 // 1000, (n1 - 1) // 1000 + 1):
-            item, sheet = scan_ground((se, sn))
-            items.append(item)
-            # the sheet's cells within the box, and where they go in it
-            i0, j0 = round((se * 1000 - e0) / STEP), round((sn * 1000 - n0) / STEP)
-            a, b = max(i0, 0), min(i0 + sheet.shape[1], w)
-            c, d = max(j0, 0), min(j0 + sheet.shape[0], h)
-            z[c:d, a:b] = sheet[c - j0:d - j0, a - i0:b - i0]
+
+    def scanned(kind):
+        z, items = np.full((h, w), np.nan), []
+        for se in range(e0 // 1000, (e1 - 1) // 1000 + 1):
+            for sn in range(n0 // 1000, (n1 - 1) // 1000 + 1):
+                item, sheet = scan_ground((se, sn), kind)
+                items.append(item)
+                # the sheet's cells within the box, and where they go in it
+                i0, j0 = round((se * 1000 - e0) / STEP), round((sn * 1000 - n0) / STEP)
+                a, b = max(i0, 0), min(i0 + sheet.shape[1], w)
+                c, d = max(j0, 0), min(j0 + sheet.shape[0], h)
+                z[c:d, a:b] = sheet[c - j0:d - j0, a - i0:b - i0]
+        return z, items
+    z, items = scanned(GROUND)
     jj, ii = np.mgrid[0:h, 0:w]
     centres = np.stack([e0 + (ii.ravel() + 0.5) * STEP, n0 + (jj.ravel() + 0.5) * STEP], 1)
     alti = bare.at_many(centres).reshape(h, w)
@@ -125,7 +132,11 @@ def ground_grid(bare, reach):
         if new.any():
             off[new] = gaussian_filter(seen, sigma / STEP, mode='constant')[new] / weight[new]
             filled |= new
-    return Grid.of(e0 + STEP / 2, n0 + STEP / 2, STEP, median_filter(alti + off, 3)), items
+    z = alti + off
+    if bridges := under_bridges.outlines(reach, under_bridges.BRIDGE):
+        z, _ = under_bridges.fill(z, known, scanned(BRIDGE)[0], centres.reshape(h, w, 2), covers, bridges,
+                                  under_bridges.outlines(reach, under_bridges.TUNNEL))
+    return Grid.of(e0 + STEP / 2, n0 + STEP / 2, STEP, median_filter(z, 3)), items
 
 
 def land_cover(box):
@@ -165,8 +176,9 @@ def build_square(square, items):
     bare = Grid([fetch(items[t][1], f'{items[t][0]}.xyz.zip') for t in tiles], reach, 2)
     if not np.isfinite(bare.z).all():
         raise ValueError(f'{e}-{n}: gaps in the elevation grid')
-    ground, scans = ground_grid(bare, reach)
     survey = land_cover(reach)
+    through = {k: union(survey[k]) for kinds in under_bridges.THROUGH for k in kinds if k in survey}
+    ground, scans = ground_grid(bare, reach, through)
     steps = [rings for kind, rings in survey_objects(reach, 'SOSF') if kind == 'wichtige_Treppe']
     treads = [shapely.LineString(line) for kind, lines in survey_objects(reach, 'SOLI')
               if kind == 'wichtige_Treppe' for line in lines if len(line) >= 2]
@@ -270,7 +282,8 @@ def main():
               for e in range((se * 1000 - MARGIN) // 1000, (se * 1000 + 1000 + MARGIN - 1) // 1000 + 1)
               for n in range((sn * 1000 - MARGIN) // 1000, (sn * 1000 + 1000 + MARGIN - 1) // 1000 + 1)}
     with ProcessPoolExecutor(args.jobs) as pool:
-        list(pool.map(scan_ground, sorted(sheets)))
+        for kind in (GROUND, BRIDGE):
+            list(pool.map(scan_ground, sorted(sheets), repeat(kind)))
     if whole:
         for old in (MADE / 'ground').glob('*.bin'):
             if tuple(map(int, old.stem.split('-'))) not in chosen:
