@@ -11,8 +11,10 @@ LAYERS = {
     'low': (('low.py',), (), ('data',), ('low',)),
     'high': (('high.py',), ('low',), (), ('high.bin',)),
     'other': (('other.py',), (), (), ('other.bin',)),
+    'facades': (('facades.py',), (), (), ('facades',)),
 }
-CODE = {'low.py': 'import shared\n', 'high.py': 'print(1)\n', 'other.py': 'print(2)\n', 'shared.py': 'SIZE = 1\n'}
+CODE = {'low.py': 'import shared\n', 'high.py': 'print(1)\n', 'other.py': 'print(2)\n', 'facades.py': 'print(3)\n',
+        'shared.py': 'SIZE = 1\n'}
 
 
 class Stale(unittest.TestCase):
@@ -23,18 +25,18 @@ class Stale(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = root = Path(folder.name)
         self.source, self.made = root / 'source', root / 'tiles' / 'made'
-        for path in (self.source, self.made / 'low', root / 'data'):
+        for path in (self.source, self.made / 'low', self.made / 'facades', root / 'data'):
             path.mkdir(parents=True)
         for name, text in {**CODE, '../flake.lock': '{}', '../data/input.txt': 'a'}.items():
             (self.source / name).write_text(text)
-        for name in ('low/1-1.bin', 'high.bin', 'other.bin'):
+        for name in ('low/1-1.bin', 'high.bin', 'other.bin', 'facades/1-1.json'):
             (self.made / name).write_bytes(b'made')
         patch = mock.patch.multiple(make, ROOT=root, SOURCE=self.source, MADE=self.made, INDEX=self.made / 'index.json', LAYERS=LAYERS)
         patch.start()
         self.addCleanup(patch.stop)
         make.code.cache_clear()
         self.addCleanup(make.code.cache_clear)
-        squares = {'low': '1-1', 'high': 'all', 'other': 'all'}
+        squares = {'low': '1-1', 'high': 'all', 'other': 'all', 'facades': '1-1'}
         make.INDEX.write_text(json.dumps({name: {'squares': {square: {'bytes': 4}}, 'from': make.made_from(name)}
                                           for name, square in squares.items()}))
 
@@ -53,7 +55,7 @@ class Stale(unittest.TestCase):
 
     def test_what_makes_it(self):
         for name, stale in {'source/high.py': 'high', 'source/shared.py': 'low high', 'data/input.txt': 'low high',
-                            'flake.lock': 'low high other'}.items():
+                            'flake.lock': 'low high other facades'}.items():
             with self.subTest(name):
                 path = self.root / name
                 before = path.read_text()
@@ -68,6 +70,8 @@ class Stale(unittest.TestCase):
         self.assertEqual(self.stale(), 'other')
         (self.made / 'low' / '2-1.bin').write_bytes(b'from before')
         self.assertEqual(self.stale(), 'low high other')
+        (self.made / 'facades' / '1-1.json').write_bytes(b'cut')
+        self.assertEqual(self.stale(), 'low high other facades')
 
 
 if __name__ == '__main__':
