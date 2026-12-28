@@ -29,6 +29,7 @@ OFF = 0.24         # m from the mast's middle to a head's
 OFF_BOX = 0.11     # and to a request box's
 ASIDE = 0.4       # m between two heads side by side
 DECK = 60.0        # m from the ground up to a bridge's deck, at most
+BESIDE = 1.0       # m from a mast to the deck it stands at the edge of
 OVER_ARM = 0.1     # m a mast goes on above its arm
 
 
@@ -66,22 +67,24 @@ def parts(mast):
 
 def stands(masts, ground, decks):
     """The height each mast stands at, NaN where nothing is drawn. Where a deck is over the ground, a mast is on it or
-    under it: at the height nearest that of its junction's masts that have only one, else on it where OpenStreetMap
-    has a bridge."""
+    under it: at the height nearest that of its junction's masts that have only one, else on it where
+    OpenStreetMap has a bridge, on the lower of two (a motorway goes over the other)."""
     at = np.array([m['at'] for m in masts])
     low = ground.heights(at)
-    high = np.array([decks.height(*p, z, DECK) for p, z in zip(at, low)])
+    high = [decks.levels(*p, z, DECK) for p, z in zip(at, low)]
     known = defaultdict(list)
     for m, a, b in zip(masts, low, high):
-        if math.isfinite(a) and not math.isfinite(b):
+        if math.isfinite(a) and not b:
             known[m['junction']].append(a)
     out = []
     for m, a, b in zip(masts, low, high):
         if near := known[m['junction']]:
-            up = abs(b - np.median(near)) < abs(a - np.median(near))
+            # at a deck's edge the point can be just beside it
+            beside = b or [z for e, n in ((BESIDE, 0), (0, BESIDE), (-BESIDE, 0), (0, -BESIDE))
+                           for z in decks.levels(m['at'][0] + e, m['at'][1] + n, a, DECK)]
+            out.append(min([a, *beside], key=lambda z: abs(z - np.median(near))))
         else:
-            up = m.get('deck', False)
-        out.append(b if math.isfinite(b) and up else a)
+            out.append(b[0] if b and m.get('deck', False) else a)
     return out
 
 

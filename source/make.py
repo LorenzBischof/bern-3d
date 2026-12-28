@@ -35,7 +35,7 @@ LAYERS = {
     'facades': (('facades.py',), ('buildings',), ('source/survey',), ('facades',)),
     'transit': (('transit.py',), ('ground', 'structures', 'transit-network'), (), ('transit.bin',)),
 }
-SCANNED = {'ground', 'structures'}   # made from the laser scan
+SCANNED = {'ground', 'structures', 'furniture'}   # made from the laser scan
 
 
 @functools.cache
