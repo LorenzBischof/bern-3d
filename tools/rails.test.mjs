@@ -28,6 +28,10 @@ test('nothing under a track comes through its bed', async () => {
   assert.deepEqual([ground.raw[2], ground.raw[5], ground.raw[8]], [10040, 10550, 10200]);
   assert.equal(bedsOverGround([ground], rails(3)), 1);   // a small railway's cutting
   assert.deepEqual([ground.raw[5], ground.raw[8]], [10040, 10200]);
+  // under a tram's rails in the street, but not a kerb beside them
+  const street = { e0: 0, n0: 0, raw: Int32Array.from([10000, 500, 10100, 10000, 1200, 10100, 10000, 500, 9950]) };
+  assert.equal(bedsOverGround([street], rails(2)), 1);
+  assert.deepEqual([street.raw[2], street.raw[5], street.raw[8]], [10000, 10100, 9950]);
   const deck = { position: Float32Array.from([10, 10.25, -0.5]) };
   assert.equal(bedsOverDecks([deck], rails(0)), 0);
   assert.equal(bedsOverDecks([deck], rails(4)), 1);
