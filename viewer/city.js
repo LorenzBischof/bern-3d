@@ -54,17 +54,27 @@ function soon(run) {
 // The download queue makes a queue for each server as the first tile from it is asked for (and anew
 // once it is idle), and schedules that tile's run at once: so each gets soon() as it is stored.
 // `_schedulingCallback` and `originQueues` are 3DTilesRendererJS 0.5.4's own (pinned in
-// package.json). The queues are the library's, shared by every tiles renderer: set once.
+// package.json). The queues for parsing are the library's, shared by every tiles renderer.
 class SoonQueues extends Map {
   set(origin, queue) {
     queue._schedulingCallback = soon;
     return super.set(origin, queue);
   }
 }
+const DOWNLOADS = 6;
 function loadSoon(tiles) {
-  if (tiles.downloadQueue.originQueues instanceof SoonQueues) return;
   tiles.parseQueue._schedulingCallback = tiles.processNodeQueue._schedulingCallback = soon;
-  tiles.downloadQueue.originQueues = new SoonQueues(tiles.downloadQueue.originQueues);
+  // a queue of the city's own, as its order isn't for another tiles renderer in the scene
+  const { priorityCallback, constructor: DownloadQueue } = tiles.downloadQueue, queue = new DownloadQueue();
+  queue.originQueues = new SoonQueues();
+  // A square gives way to its four finer ones only once all of them are in. So the finer ones of the
+  // square with the largest error in the view come together, and few at once: with the library's 25,
+  // each sorted by itself, the buildings near the camera (the largest files) shared the line with
+  // far squares and came last. The others in the order of the library.
+  const error = ({ parent }) => parent?.traversal.error ?? Infinity;
+  queue.priorityCallback = (a, b) => error(a) - error(b) || priorityCallback(a, b);
+  queue.maxJobsPerOrigin = DOWNLOADS;
+  tiles.downloadQueue = queue;
 }
 
 // The first tiles dissolve in.
@@ -427,8 +437,8 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
       if (reveal.value >= 1) firstTilesIn();
       return true;
     },
-    // the tileset, tiles for the view as it is, the trees, the tracks or the shadows still
-    // to load or dissolve in; not what has failed for good
+    // the tileset, tiles for the view as it is, the trees, the tracks, the shadows or the lamps'
+    // light still to load or come up; not what has failed for good
     get loading() { return tilesLoading() || failed.pending || !sharpened || !extrasIn || trees.loading || lamps.loading || sunShadows.loading; },
     // when the first view's tiles are in (or FIRST_VIEW_WAIT has passed)
     firstView,
