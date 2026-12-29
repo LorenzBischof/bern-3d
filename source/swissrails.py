@@ -29,10 +29,9 @@ from swissdata import MADE, write_index
 from rail_heights import fitted, in_street
 from city_ground import ORIGIN
 from funicular_frame import on_frame
-import park_railway
-from transit import FINE, FLATTEN, RAIL_TOP, city_heights, shape, simplify, track_heights
+from transit import RAIL_TOP, city_heights, near_line, shape, simplify, track_heights
 from osm import URL as OSM_URL
-from transit_network import read
+from tram_tracks import network
 
 MAGIC, VERSION = b'CRAL', 1
 GAUGES = [1435, 1000, 800, 200]
@@ -56,8 +55,7 @@ def main():
     args = parser.parse_args()
 
     ground, decks = city_heights()
-    nodes, ways, *_ = read()
-    park_railway.smooth(nodes, ways)
+    nodes, ways, *_ = network()
     tracks = track_heights(nodes, ways, ground, decks)
     rail_ways = tracks.ways
 
@@ -69,7 +67,7 @@ def main():
         tags = rail_ways[wid][0]
         if fitted(tags):
             found = tracks.profile(wid)
-            xyz, vis = simplify(*found, near=FINE if tags.get('railway') == 'miniature' else FLATTEN) if found else (None, None)
+            xyz, vis = simplify(*found, near=near_line([tags])) if found else (None, None)
         else:
             route, part = tracks.route(wid)
             xyz, vis = shape(route, tracks.net, ground, decks, part, rails=False, tracks=tracks) if route else (None, None)

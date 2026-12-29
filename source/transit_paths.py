@@ -23,13 +23,17 @@ ROAD_COST = {'motorway': 1.5, 'trunk': 1.5, 'primary': 1.5, 'secondary': 1.5, 't
              'bus_guideway': 1.2, 'unclassified': 2.5, 'residential': 3, 'living_street': 5, 'service': 5,
              'pedestrian': 8, 'road': 5}
 # the sharpest turn at a node, in degrees from straight on
-TURN = {'rail': 45, 'funicular': 45, 'miniature': 45, 'tram': 65, 'bus': 150}
+TURN = {'rail': 45, 'funicular': 45, 'miniature': 45, 'tram': 45, 'bus': 150}
 SNAP = {'rail': 60, 'funicular': 60, 'miniature': 10, 'tram': 40, 'bus': 40}   # m from a stop to its track or road
 # Swiss trains keep left on double track: a track with a parallel one on its left only (beside it,
 # TRACK_GAP m off) is the right-hand one going that way, and costs this much more a metre
 LEFT_HAND = 1.5
 TRACK_GAP = (2.5, 6.0)
 TRACK_NEAR = 15   # m: the track the timetable names wins over a nearer one this close to the stop
+
+
+def is_tram(tags):
+    return tags.get('railway') == 'tram'
 
 
 def read_osm(place=to_lv95):

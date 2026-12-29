@@ -1,4 +1,4 @@
-// The ground under the railway tracks, for build.mjs: kept under their ballast beds. The tracks'
+// The ground under the railway tracks, for build.mjs: kept under their ballast beds, and under the rails in the street. The tracks'
 // heights are the scan's ground along their lines (source/swissrails.py), and the beds' tops stand
 // BALLAST over them (viewer/rails.js), but across a bed the ground is up to 20 cm higher in places,
 // and shows through it. Ground more than OVER over a track is something else (a platform, 0.55 m, a
@@ -18,6 +18,8 @@ export const PARK = 3;
 const PARK_HALF = 0.32;   // a park's small railway (PARK_BED in viewer/rails.js)
 const PARK_OVER = 1.5;          // m: as OVER, for it: it runs through a cutting in front of its tunnel's mound
 const STREET = 2;               // the rank of a track in the street (source/swissrails.py)
+// m from its middle: a tram's rails lie in the street, which is no higher from one rail to the other than their line
+const STREET_REACH = 1;
 
 // rails.bin (source/swissrails.py says its format) as its parts, and each line as [east, north,
 // height in m, seen] (`tracks`).
@@ -42,12 +44,12 @@ function underBeds(rails, ranks) {
   const cells = new Map();
   for (let l = 0; l < head.lines; l++) {
     const rank = meta[2 * l + 1];
-    if (rank === STREET || rank === FRAME || (ranks && !ranks.includes(rank))) continue;   // a tram's rails lie in the street: no bed
-    const half = rank === PARK ? PARK_HALF : BED[head.gauges[meta[2 * l]]] ?? BED[1435];
+    if (rank === FRAME || (ranks && !ranks.includes(rank))) continue;
+    const street = rank === STREET, half = rank === PARK ? PARK_HALF : BED[head.gauges[meta[2 * l]]] ?? BED[1435];
     for (let i = first[l]; i + 1 < first[l + 1]; i++) {
       if (!seen[i]) continue;
-      const a = tracks[l][i - first[l]], b = tracks[l][i + 1 - first[l]], reach = half + SIDE;
-      const stretch = { a, b, half, over: rank === PARK ? PARK_OVER : OVER };
+      const a = tracks[l][i - first[l]], b = tracks[l][i + 1 - first[l]], reach = street ? STREET_REACH : half + SIDE;
+      const stretch = { a, b, reach, over: rank === PARK ? PARK_OVER : OVER, up: street ? 0 : BALLAST - UNDER };
       for (let x = Math.floor((Math.min(a[0], b[0]) - reach) / CELL); x <= Math.floor((Math.max(a[0], b[0]) + reach) / CELL); x++) {
         for (let y = Math.floor((Math.min(a[1], b[1]) - reach) / CELL); y <= Math.floor((Math.max(a[1], b[1]) + reach) / CELL); y++) {
           const k = `${x},${y}`;
@@ -59,14 +61,14 @@ function underBeds(rails, ranks) {
   }
   return (e, n, h) => {
     let top = Infinity;
-    for (const { a, b, half, over } of cells.get(`${Math.floor(e / CELL)},${Math.floor(n / CELL)}`) ?? []) {
+    for (const { a, b, reach, over, up } of cells.get(`${Math.floor(e / CELL)},${Math.floor(n / CELL)}`) ?? []) {
       const dx = b[0] - a[0], dy = b[1] - a[1], len2 = dx * dx + dy * dy;
       const t = len2 > 0 ? Math.min(1, Math.max(0, ((e - a[0]) * dx + (n - a[1]) * dy) / len2)) : 0;
       const off = Math.hypot(e - a[0] - dx * t, n - a[1] - dy * t);
-      if (off > half + SIDE) continue;
+      if (off > reach) continue;
       const line = a[2] + (b[2] - a[2]) * t;
       if (h > line + over) continue;
-      top = Math.min(top, line + BALLAST - UNDER);
+      top = Math.min(top, line + up);
     }
     return top;
   };
