@@ -17,8 +17,12 @@ def ring(e, n, size=5):
     return [(e, n), (e + size, n), (e + size, n + size), (e, n + size), (e, n)]
 
 
+def stair(e, n):
+    return {'line': [(e, n), (e + 5, n)], 'width': 1.2}
+
+
 class MadeFrom(unittest.TestCase):
-    def digest(self, survey=(), stripes=(), scan='scan', items=ITEMS):
+    def digest(self, survey=(), stripes=(), scan='scan', items=ITEMS, osm_steps=(), tlm_stairs=()):
         """Of SQUARE, with the survey's objects (layer, kind, corner) and the crossings' stripes (corners)."""
         def objects(box, layer):
             for of, kind, (e, n) in survey:
@@ -30,7 +34,7 @@ class MadeFrom(unittest.TestCase):
               mock.patch.object(swissground, 'read_markings', lambda name: {p: [] for p in swissground.PAINTS}),
               mock.patch.object(swissground, 'scanned_ground', lambda reach: (np.zeros((0, 3)), shapely.Polygon())),
               mock.patch.object(swissground, 'scan_item', lambda sheet: (scan, ''))):
-            return swissground.made_from(SQUARE, swissground.inputs(SQUARE), items)
+            return swissground.made_from(SQUARE, swissground.inputs(SQUARE, osm_steps, tlm_stairs), items)
 
     def test_what_is_near_counts(self):
         for name, change in {'land cover': {'survey': [('LCSF', 'Trottoir', (2600500, 1200500))]},
@@ -39,6 +43,9 @@ class MadeFrom(unittest.TestCase):
                              'a bridge': {'survey': [('SOSF', 'Bruecke_Passerelle', (2600500, 1200500))]},
                              'a crossing': {'stripes': [(2600500, 1200500)]},
                              'a crossing of the next square, near': {'stripes': [(2601020, 1200500)]},
+                             "OpenStreetMap's stairs": {'osm_steps': [stair(2600500, 1200500)]},
+                             "swissTLM3D's stairs": {'tlm_stairs': [stair(2600500, 1200500)]},
+                             'a stair of the next square, near': {'osm_steps': [stair(2601020, 1200500)]},
                              'a newer scan': {'scan': 'newer'},
                              'newer heights beside it': {'items': ITEMS | {'2601-1200': ('newer', '')}}}.items():
             with self.subTest(name):
@@ -48,6 +55,8 @@ class MadeFrom(unittest.TestCase):
         for name, change in {'far': {'survey': [('LCSF', 'Trottoir', (2602500, 1200500))]},
                              'tracks': {'survey': [('SOLI', 'Bahngeleise', (2600500, 1200500))]},
                              'a crossing of the next square, far': {'stripes': [(2601500, 1200500)]},
+                             'stairs of the next square, far': {'osm_steps': [stair(2601500, 1200500)],
+                                                                'tlm_stairs': [stair(2601500, 1200500)]},
                              'heights elsewhere': {'items': ITEMS | {'2602-1200': ('newer', '')}}}.items():
             with self.subTest(name):
                 self.assertEqual(self.digest(**change), self.digest())

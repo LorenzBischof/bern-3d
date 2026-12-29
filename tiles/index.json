@@ -817,6 +817,20 @@
    "all": {"masts": 1007, "seen": 422, "arms": 62, "heads": 1511}
   }
  },
+ "stairs": {
+  "sources": {
+   "swissTLM3D 2026-02, Strassen (Treppen)": {
+    "url": "https://www.swisstopo.admin.ch/en/landscape-model-swisstlm3d",
+    "licence": "swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices"
+   }
+  },
+  "file": "stairs.json",
+  "about": "swissTLM3D's stair centre lines, each corner in dm east and north of 2 600 000 / 1 200 000 and cm above the sea",
+  "beside": "2598-1195 to 2601-1196",
+  "squares": {
+
+  }
+ },
  "survey": {
   "sources": {
    "Cadastral survey (amtliche Vermessung)": {

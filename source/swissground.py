@@ -44,8 +44,10 @@ from survey import SOURCE as SURVEY, objects as survey_objects
 from swissdata import MADE, TILES, Grid, alti_items, fetch, read_index, squares_asked, union, write_index
 from street_paint import PAINTS, PAVED, read_crossings, read_markings
 from ground_streets import smooth_streets
-from ground_tin import Tin
+from ground_stairs import build_stairs_mesh, collect_stairs, read_osm_steps, read_tlm_stairs
+from ground_tin import KERB_DOWN, Tin
 from sculpture_file import read_ground as scanned_ground
+import osm
 import under_bridges
 
 MARGIN = 40    # m of data round a square
@@ -87,6 +89,12 @@ SOURCES = {
         'url': 'https://www.swisstopo.admin.ch/en/height-model-swisssurface3d',
         'licence': 'swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices'},
     'Cadastral survey, land cover and single objects (amtliche Vermessung)': SURVEY,
+    'OpenStreetMap (outdoor stairs)': {
+        'url': osm.URL,
+        'licence': '© OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright'},
+    'swissTLM3D (outdoor stairs)': {
+        'url': 'tiles/stairs.json (source/swissstairs.py)',
+        'licence': 'swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices'},
 }
 MAGIC, VERSION = b'CGND', 1
 
@@ -107,21 +115,24 @@ def sheets_of(reach):
             for n in range(reach[1] // 1000, (reach[3] - 1) // 1000 + 1)]
 
 
-def inputs(square):
+def inputs(square, osm_steps=(), tlm_stairs=()):
     """All that a square is made from but for the elevation: `survey` {layer: [(kind, rings)]}, `stripes` and `marks`
-    ({paint: areas}) of the paint, and the photo scans' own ground (`cells`, `feet`). build_square() must read
+    ({paint: areas}) of the paint, the photo scans' own ground (`cells`, `feet`), and the stairs near it of all
+    the `osm_steps` and `tlm_stairs`. build_square() must read
     nothing else in the repository, as made_from() wouldn't know that it has changed."""
     e, n = square
     reach = reach_of(square)
     box = shapely.box(*reach)
     near = lambda areas: [p for p in areas if shapely.intersects(p, box)]
+    stairs = lambda all_of_them: [s for s in all_of_them if shapely.intersects(shapely.LineString(s['line']), box)]
     survey = {layer: [(kind, rings) for kind, rings in survey_objects(reach, layer) if kinds is None or kind in kinds]
               for layer, kinds in SURVEYED.items()}
     around = [f'{e + de}-{n + dn}' for de in (-1, 0, 1) for dn in (-1, 0, 1)]
     marks = [read_markings(name) for name in around]
     cells, feet = scanned_ground(reach)
     return {'survey': survey, 'stripes': near(s for name in around for s in read_crossings(name)),
-            'marks': {paint: near(p for m in marks for p in m[paint]) for paint in PAINTS}, 'cells': cells, 'feet': feet}
+            'marks': {paint: near(p for m in marks for p in m[paint]) for paint in PAINTS}, 'cells': cells, 'feet': feet,
+            'osm_steps': stairs(osm_steps), 'tlm_stairs': stairs(tlm_stairs)}
 
 
 @functools.cache
@@ -227,7 +238,8 @@ def build_square(square, given, items):
     through = {k: union(survey[k]) for kinds in under_bridges.THROUGH for k in kinds if k in survey}
     ground, scans = ground_grid(bare, reach, through, objects)
     steps = [rings for kind, rings in objects if kind == STEPS]
-    treads = [shapely.LineString(line) for _, lines in given['survey']['SOLI'] for line in lines if len(line) >= 2]
+    treads = [line for _, lines in given['survey']['SOLI'] for line in lines if len(line) >= 2]
+    stair_specs = collect_stairs(reach, steps, treads, survey, given['osm_steps'], given['tlm_stairs'])
     areas = {'street': [p for k in STREET for p in survey.get(k, [])],
              'sidewalk': [p for k in SIDEWALK for p in survey.get(k, [])]}
     planes, changed, kept = smooth_streets(ground, areas['street'])
@@ -236,9 +248,9 @@ def build_square(square, given, items):
     # take the cover of the nearest one, which shows as spikes where swissBUILDINGS3D has no
     # building on the survey's outline (houses built since its edition)
     covers = {k: union(v) for k, v in survey.items() if k in KINDS and k not in SHAPED_COVER}
-    covers['Treppe'] = union(steps)
-    # Show the surveyed edges as strokes 4 cm wide.
-    covers['Stufenkante'] = shapely.union_all(shapely.buffer(treads, 0.02, cap_style='flat'))
+    # Outer footprints of all stairs (survey + OSM + TLM) as breaklines; individual 3D steps are
+    # built cleanly inside each stair polygon by ground_stairs.py after the TIN conforms.
+    covers['Treppe'] = shapely.union_all([s['poly'] for s in stair_specs]) if stair_specs else shapely.Polygon()
     # the crossings of the square and those round it that reach into the margin
     covers['Fussgaengerstreifen'] = shapely.intersection(shapely.union_all(given['stripes']), shapely.box(*reach))
     # the other paint, of the square and those round it, under the crossings where they meet
@@ -248,13 +260,15 @@ def build_square(square, given, items):
     cells, feet = given['cells'], given['feet']
     tin = Tin(ground, areas, box, planes, reach, outlines=[covers[k] for k in sorted(covers)] + ([feet] if not feet.is_empty else []),
               own=own_ground(cells))
-    corners, triangles = tin.mesh()
+    kinds_map = {k: KINDS.index(k) for k in ('Treppe', 'Stufenkante', 'Randstein')}
+    replaced, stair_corners, stair_tris, stair_cover = build_stairs_mesh(stair_specs, tin, box, kinds_map, KERB_DOWN)
+    corners, triangles, n_top = tin.mesh(skip=replaced)
     # the cover of each triangle: by its middle (the breaklines keep each in one); kerbs are the
     # triangles mesh() adds after the ground's own
     middles = corners[triangles].mean(1)[:, :2]
     cover = np.zeros(len(triangles), np.uint8)
     kerb = np.zeros(len(triangles), bool)
-    kerb[len(tin.triangles):] = True
+    kerb[n_top:] = True
     for kind in [k for k in KINDS if k in survey]:
         area = covers[kind] if kind in covers else union(survey[kind])
         inside = shapely.contains_xy(area, middles[:, 0], middles[:, 1])
@@ -265,8 +279,8 @@ def build_square(square, given, items):
     if known.any() and missing.any():
         _, nearest = cKDTree(middles[known]).query(middles[missing])
         cover[missing] = cover[known][nearest]
-    for kind in ('Treppe', 'Stufenkante'):
-        cover[shapely.contains_xy(covers[kind], middles[:, 0], middles[:, 1])] = KINDS.index(kind)
+    if not covers['Treppe'].is_empty:
+        cover[shapely.contains_xy(covers['Treppe'], middles[:, 0], middles[:, 1])] = KINDS.index('Treppe')
     street = cover == KINDS.index('Strasse_Weg')
     paved = np.isin(cover, [KINDS.index(k) for k in PAVED])
     # red surfaces under white, blue and yellow lines where they meet
@@ -274,8 +288,13 @@ def build_square(square, given, items):
         cover[paved & shapely.contains_xy(covers[kind], middles[:, 0], middles[:, 1])] = KINDS.index(kind)
     cover[street & shapely.contains_xy(covers['Fussgaengerstreifen'], middles[:, 0], middles[:, 1])] = KINDS.index('Fussgaengerstreifen')
     cover[kerb] = KINDS.index('Randstein')
+    if len(stair_tris):
+        stair_tris = stair_tris + len(corners)
+        corners = np.vstack((corners, stair_corners))
+        triangles = np.vstack((triangles, stair_tris))
+        cover = np.concatenate((cover, stair_cover))
     mm = np.round((corners - (box[0], box[1], 0)) * 1000).astype(np.int64)
-    print(f'{e}-{n}: {len(corners)} corners, {len(triangles)} triangles ({int(kerb.sum())} kerb) in {tin.rounds} rounds; '
+    print(f'{e}-{n}: {len(corners)} corners, {len(triangles)} triangles ({int(kerb.sum())} kerb, {len(stair_tris)} stair) in {tin.rounds} rounds; '
           f'{changed} street heights smoothed, {kept} kept; {tin.given_up} breakline pieces not kept', file=sys.stderr)
     return mm, triangles, cover, {'swissALTI3D': [items[t][0] for t in tiles], 'swissSURFACE3D': scans}
 
@@ -296,11 +315,11 @@ def pack(corners, triangles, cover):
                      cover[sort].astype(np.uint8).tobytes(), b'\0' * (-len(tris) % 4)])
 
 
-def write_square(square, items, last):
+def write_square(square, items, osm_steps, tlm_stairs, last):
     """A square's file; its name and its entry in the index: the `last` one where nothing has changed."""
     name = '{}-{}'.format(*square)
     path = MADE / 'ground' / f'{name}.bin'
-    given = inputs(square)
+    given = inputs(square, osm_steps, tlm_stairs)
     made = made_from(square, given, items)
     if last.get('from') == made and path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == last['sha256']:
         return name, last
@@ -338,10 +357,13 @@ def main():
         for old in (MADE / 'ground').glob('*.bin'):
             if tuple(map(int, old.stem.split('-'))) not in chosen:
                 old.unlink()
+    osm_steps = read_osm_steps(osm.only('stairs', 'w/highway=steps'))
+    tlm_stairs = read_tlm_stairs(TILES / 'stairs.json')
     last = read_index().get('ground', {}).get('squares', {})
     done = {}
     with ProcessPoolExecutor(args.jobs) as pool:
-        pending = [pool.submit(write_square, square, items, last.get('{}-{}'.format(*square), {})) for square in sorted(chosen)]
+        pending = [pool.submit(write_square, square, items, osm_steps, tlm_stairs, last.get('{}-{}'.format(*square), {}))
+                   for square in sorted(chosen)]
         for job in as_completed(pending):
             name, entry = job.result()
             done[name] = entry
