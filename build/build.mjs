@@ -13,11 +13,11 @@
 // ground from the land's coarse grid, under the city's squares, as a stand-in the viewer shows
 // while finer ones come (it loads every square's ancestors), so that a square whose 1 km tile
 // hasn't come yet is no hole. Their error stays their size, so they always give way to the finer
-// ones. With the city's own content they would be up to 11 MB a tile, and from afar draw more
+// ones. With the city's own content they would be several MB a tile, and from afar draw more
 // triangles than the finer ones they stand for. The squares of
 // PREVIEW m are a stand-in with the city's look, as a progressive picture's first pass: the
 // ground's colours on a grid and the buildings and bridges simplified to within PREVIEW_ERROR,
-// some 0.5 MB a square against 1.1 MB for one of 1 km, so that the city shows while those load
+// some 0.35 MB a square against 0.5 MB for one of 1 km, so that the city shows while those load
 // (more in previewPart). With the viewer's error target of a pixel, a coarse
 // square is only drawn where it differs from the leaves by less than a pixel. Within a tile the
 // buildings follow each other, and the mesh's extras say where each starts (`egid`, `first`
@@ -49,6 +49,9 @@ const LEAF = 250, COARSEST = 1000;
 // m the leaves' ground may be off the survey's: where it is flat, a quarter fewer triangles. 2 or 3 pixels of a phone from
 // the closest the viewer goes (20 m); the lines of paint, some 10 cm wide, must stay (thinAway in ground.mjs)
 const LEAF_GROUND = 0.03;
+// m the corners are rounded to (glb.mjs): the same for all the squares of 250 to 1000 m, as they meet without a skirt
+// (groundPart); the preview and the land have one
+const CITY_STEP = 1 / 256, LAND_STEP = 1 / 16;
 // the largest square of the land round the city with content of its own
 const LAND_COARSEST = 64000;
 // the error of a square's content in m, by its size: twice the size, twice the error; above
@@ -281,7 +284,7 @@ async function build(tilesDir, out, cache, layers) {
           box = partBox(standIn.part);
         }
       }
-      return meshes.length ? { ...glb(meshes), layer: meshes.map((m) => m.name).join(' and '), box } : null;
+      return meshes.length ? { ...glb(meshes, size <= COARSEST ? CITY_STEP : LAND_STEP), layer: meshes.map((m) => m.name).join(' and '), box } : null;
     });
     // the box round what is drawn here and in the squares below
     const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
@@ -341,7 +344,7 @@ async function build(tilesDir, out, cache, layers) {
       const land = landPart(region, e, n, size, inCity);
       if (!land) return null;
       const [[, , low], [, , high]] = partBox(land.part);
-      return { ...glb([{ name: 'land', ...land.part, extras: { layer: 'ground' } }]), error: land.error, low, high };
+      return { ...glb([{ name: 'land', ...land.part, extras: { layer: 'ground' } }], LAND_STEP), error: land.error, low, high };
     });
     if (!made && !children.length) return null;
     const min = [e, n, Infinity], max = [e + size, n + size, -Infinity];

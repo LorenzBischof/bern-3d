@@ -40,7 +40,7 @@ export function readRegion(dir) {
 // The stand-in of a square of PREVIEW m whose south-west corner is (e, n), on the city's ground
 // (not `taken`): a grid of PREVIEW_CELLS a side (some 16 m) at the ground's heights, each corner in
 // the cover's colour averaged over its cell in linear light (4 × 4 samples), as a picture's smaller
-// mipmap. Seen for the seconds the squares of 1 km take to load, some 66 MB for the start view. Not
+// mipmap. Seen for the seconds the squares of 1 km take to load, some 30 MB for the start view. Not
 // simplified: the colours would go with the corners. Its error is half a cell (PREVIEW_SHOWN): the
 // buildings within PREVIEW_ERROR (at 4 or 8 m their roofs would fold into wedges and spikes), the
 // ground's heights within it where the scan's TIN doesn't step more inside a cell, and its colours

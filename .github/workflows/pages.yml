@@ -127,7 +127,7 @@ jobs:
           key: ${{ needs.made.outputs.cache }}
           fail-on-cache-miss: true
       # What was built from the same tiles/ and build/ is taken as it is, so a change to the viewer
-      # builds nothing; else the newest build's tiles (docs/development.md, "Building"). Some 460 MB of the
+      # builds nothing; else the newest build's tiles (docs/development.md, "Building"). Some 240 MB of the
       # 10 GB GitHub keeps a repository's caches in, as public/ holds hard links to .tile-cache.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: built

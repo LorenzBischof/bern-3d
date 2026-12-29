@@ -48,7 +48,7 @@ async function source(name) {
 
 // models.bin as the page made it (a head, then each array at its offset) compressed without loss:
 // each geometry's corners put in the order its triangles use them, the triangles in the order the
-// GPU's vertex cache takes them best (as build.mjs does the tiles'), then each array by meshopt's
+// GPU's vertex cache takes them best, then each array by meshopt's
 // codec, which the viewer decodes with three.js's MeshoptDecoder. Each array in the head becomes
 // [offset, bytes, count, stride] in the packed data.
 function compress(raw) {
