@@ -5,7 +5,7 @@ import contextlib, io, json, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
-import make
+import digests, make
 
 LAYERS = {
     'low': (('low.py',), (), ('data',), ('low',)),
@@ -31,9 +31,10 @@ class Stale(unittest.TestCase):
             (self.source / name).write_text(text)
         for name in ('low/1-1.bin', 'high.bin', 'other.bin', 'facades/1-1.json'):
             (self.made / name).write_bytes(b'made')
-        patch = mock.patch.multiple(make, ROOT=root, SOURCE=self.source, MADE=self.made, INDEX=self.made / 'index.json', LAYERS=LAYERS)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for patch in (mock.patch.multiple(make, ROOT=root, SOURCE=self.source, MADE=self.made, INDEX=self.made / 'index.json', LAYERS=LAYERS),
+                      mock.patch.object(digests, 'SOURCE', self.source)):
+            patch.start()
+            self.addCleanup(patch.stop)
         make.code.cache_clear()
         self.addCleanup(make.code.cache_clear)
         squares = {'low': '1-1', 'high': 'all', 'other': 'all', 'facades': '1-1'}

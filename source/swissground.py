@@ -25,8 +25,11 @@ parking spaces and between the lanes (tiles/markings, from bernmarkings.py: buil
 edges of the triangles too, and the street's triangles inside them are painted. Where a photo scan
 (tiles/sculptures, from sculptures.py) has a ground of its own, its heights win, and its feet (a
 wall's foot, a basin's) are edges, so that the ground steps there instead of the slope its 1 m cells
-make reaching out through them."""
-import argparse, hashlib, os, struct, sys, warnings
+make reaching out through them.
+
+A square is made again only when what it is made from has changed: the code, the pinned packages, or what inputs()
+reads near it. A digest of these is kept with it in tiles/made/index.json (`from`)."""
+import argparse, functools, hashlib, json, os, struct, sys, warnings
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from itertools import repeat
 
@@ -35,9 +38,10 @@ import shapely
 from scipy.ndimage import gaussian_filter, label, median_filter
 from scipy.spatial import cKDTree
 
-from scan import BRIDGE, GROUND, STEP, scan_ground
+from digests import code
+from scan import BRIDGE, GROUND, STEP, scan_ground, scan_item
 from survey import SOURCE as SURVEY, objects as survey_objects
-from swissdata import MADE, TILES, Grid, alti_items, fetch, squares_asked, union, write_index
+from swissdata import MADE, TILES, Grid, alti_items, fetch, read_index, squares_asked, union, write_index
 from street_paint import PAINTS, PAVED, read_crossings, read_markings
 from ground_streets import smooth_streets
 from ground_tin import Tin
@@ -87,25 +91,71 @@ SOURCES = {
 MAGIC, VERSION = b'CGND', 1
 
 
-def ground_grid(bare, reach, covers):
+# what is read of the survey, by its layer: the land cover, all of it, and of the single objects these kinds
+STEPS = 'wichtige_Treppe'
+SURVEYED = {'LCSF': None, 'SOSF': (STEPS, under_bridges.BRIDGE, under_bridges.TUNNEL), 'SOLI': (STEPS,)}
+
+
+def reach_of(square):
+    e, n = square
+    return e * 1000 - MARGIN, n * 1000 - MARGIN, e * 1000 + 1000 + MARGIN, n * 1000 + 1000 + MARGIN
+
+
+def sheets_of(reach):
+    """The sheets of 1 km that a box meets."""
+    return [(e, n) for e in range(reach[0] // 1000, (reach[2] - 1) // 1000 + 1)
+            for n in range(reach[1] // 1000, (reach[3] - 1) // 1000 + 1)]
+
+
+def inputs(square):
+    """All that a square is made from but for the elevation: `survey` {layer: [(kind, rings)]}, `stripes` and `marks`
+    ({paint: areas}) of the paint, and the photo scans' own ground (`cells`, `feet`). build_square() must read
+    nothing else in the repository, as made_from() wouldn't know that it has changed."""
+    e, n = square
+    reach = reach_of(square)
+    box = shapely.box(*reach)
+    near = lambda areas: [p for p in areas if shapely.intersects(p, box)]
+    survey = {layer: [(kind, rings) for kind, rings in survey_objects(reach, layer) if kinds is None or kind in kinds]
+              for layer, kinds in SURVEYED.items()}
+    around = [f'{e + de}-{n + dn}' for de in (-1, 0, 1) for dn in (-1, 0, 1)]
+    marks = [read_markings(name) for name in around]
+    cells, feet = scanned_ground(reach)
+    return {'survey': survey, 'stripes': near(s for name in around for s in read_crossings(name)),
+            'marks': {paint: near(p for m in marks for p in m[paint]) for paint in PAINTS}, 'cells': cells, 'feet': feet}
+
+
+@functools.cache
+def made_with():
+    scripts = {name: digest for name, digest in code('swissground.py').items() if name != 'area.py'}   # see there
+    return [scripts, (TILES.parent / 'flake.lock').read_text()]
+
+
+def made_from(square, given, items):
+    """The digest of all that a square is made from."""
+    sheets = sheets_of(reach_of(square))
+    parts = [made_with(), [items[f'{e}-{n}'][0] for e, n in sheets], [scan_item(sheet)[0] for sheet in sheets], given]
+    plain = lambda v: hashlib.sha256(v.tobytes()).hexdigest() if isinstance(v, np.ndarray) else shapely.to_wkb(v, hex=True)
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=plain).encode()).hexdigest()
+
+
+def ground_grid(bare, reach, covers, objects):
     """The ground on STEP cells over the box `reach`, as a swissdata.Grid: the scan's, and where it
     sees none swissALTI3D (`bare`) moved by how far the scan is off it round there (so that a hole in a deck
     the scan calls ground isn't a pit down to the bare earth under it), and under bridges by the `covers` ({kind: area})
-    that go through (under_bridges.py); the scan's items used."""
+    that go through (under_bridges.py: `objects` are the survey's, (kind, rings)); the scan's items used."""
     e0, n0, e1, n1 = reach
     w, h = round((e1 - e0) / STEP), round((n1 - n0) / STEP)
 
     def scanned(kind):
         z, items = np.full((h, w), np.nan), []
-        for se in range(e0 // 1000, (e1 - 1) // 1000 + 1):
-            for sn in range(n0 // 1000, (n1 - 1) // 1000 + 1):
-                item, sheet = scan_ground((se, sn), kind)
-                items.append(item)
-                # the sheet's cells within the box, and where they go in it
-                i0, j0 = round((se * 1000 - e0) / STEP), round((sn * 1000 - n0) / STEP)
-                a, b = max(i0, 0), min(i0 + sheet.shape[1], w)
-                c, d = max(j0, 0), min(j0 + sheet.shape[0], h)
-                z[c:d, a:b] = sheet[c - j0:d - j0, a - i0:b - i0]
+        for se, sn in sheets_of(reach):
+            item, sheet = scan_ground((se, sn), kind)
+            items.append(item)
+            # the sheet's cells within the box, and where they go in it
+            i0, j0 = round((se * 1000 - e0) / STEP), round((sn * 1000 - n0) / STEP)
+            a, b = max(i0, 0), min(i0 + sheet.shape[1], w)
+            c, d = max(j0, 0), min(j0 + sheet.shape[0], h)
+            z[c:d, a:b] = sheet[c - j0:d - j0, a - i0:b - i0]
         return z, items
     z, items = scanned(GROUND)
     jj, ii = np.mgrid[0:h, 0:w]
@@ -133,16 +183,16 @@ def ground_grid(bare, reach, covers):
             off[new] = gaussian_filter(seen, sigma / STEP, mode='constant')[new] / weight[new]
             filled |= new
     z = alti + off
-    if bridges := under_bridges.outlines(reach, under_bridges.BRIDGE):
+    if bridges := under_bridges.areas_of(objects, under_bridges.BRIDGE):
         z, _ = under_bridges.fill(z, known, scanned(BRIDGE)[0], centres.reshape(h, w, 2), covers, bridges,
-                                  under_bridges.outlines(reach, under_bridges.TUNNEL))
+                                  under_bridges.areas_of(objects, under_bridges.TUNNEL))
     return Grid.of(e0 + STEP / 2, n0 + STEP / 2, STEP, median_filter(z, 3)), items
 
 
-def land_cover(box):
-    """The cadastral survey's land cover in the box as {kind: [polygon of rings of (east, north)]}."""
+def land_cover(objects):
+    """The cadastral survey's land cover as {kind: [polygon of rings of (east, north)]}."""
     areas = {}
-    for kind, rings in survey_objects(box, 'LCSF'):
+    for kind, rings in objects:
         areas.setdefault(kind, []).append(rings)
     return areas
 
@@ -163,25 +213,21 @@ def own_ground(cells):
     return own
 
 
-def build_square(square, items):
-    """The ground of a square (E, N in km): (corners as (east, north, height) in mm from its
+def build_square(square, given, items):
+    """The ground of a square (E, N in km) from its inputs(): (corners as (east, north, height) in mm from its
     south-west corner and above the sea, triangles, the cover of each, the sources used)."""
     e, n = square
     box = (e * 1000, n * 1000, e * 1000 + 1000, n * 1000 + 1000)
-    reach = (box[0] - MARGIN, box[1] - MARGIN, box[2] + MARGIN, box[3] + MARGIN)
-    tiles = sorted({f'{te}-{tn}' for te in range((reach[0]) // 1000, (reach[2] - 1) // 1000 + 1)
-                    for tn in range((reach[1]) // 1000, (reach[3] - 1) // 1000 + 1)})
-    if missing := set(tiles) - items.keys():
-        raise ValueError(f'elevation sheets missing from the catalogue: {", ".join(sorted(missing))}')
+    reach = reach_of(square)
+    tiles = [f'{te}-{tn}' for te, tn in sheets_of(reach)]
     bare = Grid([fetch(items[t][1], f'{items[t][0]}.xyz.zip') for t in tiles], reach, 2)
     if not np.isfinite(bare.z).all():
         raise ValueError(f'{e}-{n}: gaps in the elevation grid')
-    survey = land_cover(reach)
+    survey, objects = land_cover(given['survey']['LCSF']), given['survey']['SOSF']
     through = {k: union(survey[k]) for kinds in under_bridges.THROUGH for k in kinds if k in survey}
-    ground, scans = ground_grid(bare, reach, through)
-    steps = [rings for kind, rings in survey_objects(reach, 'SOSF') if kind == 'wichtige_Treppe']
-    treads = [shapely.LineString(line) for kind, lines in survey_objects(reach, 'SOLI')
-              if kind == 'wichtige_Treppe' for line in lines if len(line) >= 2]
+    ground, scans = ground_grid(bare, reach, through, objects)
+    steps = [rings for kind, rings in objects if kind == STEPS]
+    treads = [shapely.LineString(line) for _, lines in given['survey']['SOLI'] for line in lines if len(line) >= 2]
     areas = {'street': [p for k in STREET for p in survey.get(k, [])],
              'sidewalk': [p for k in SIDEWALK for p in survey.get(k, [])]}
     planes, changed, kept = smooth_streets(ground, areas['street'])
@@ -194,14 +240,12 @@ def build_square(square, items):
     # Show the surveyed edges as strokes 4 cm wide.
     covers['Stufenkante'] = shapely.union_all(shapely.buffer(treads, 0.02, cap_style='flat'))
     # the crossings of the square and those round it that reach into the margin
-    stripes = [s for de in (-1, 0, 1) for dn in (-1, 0, 1) for s in read_crossings(f'{e + de}-{n + dn}')]
-    covers['Fussgaengerstreifen'] = shapely.intersection(shapely.union_all(stripes), shapely.box(*reach))
+    covers['Fussgaengerstreifen'] = shapely.intersection(shapely.union_all(given['stripes']), shapely.box(*reach))
     # the other paint, of the square and those round it, under the crossings where they meet
-    marks = [read_markings(f'{e + de}-{n + dn}') for de in (-1, 0, 1) for dn in (-1, 0, 1)]
     for paint, kind in MARKING.items():
-        covers[kind] = shapely.difference(shapely.intersection(shapely.union_all([p for m in marks for p in m[paint]]),
+        covers[kind] = shapely.difference(shapely.intersection(shapely.union_all(given['marks'][paint]),
                                                                shapely.box(*reach)), covers['Fussgaengerstreifen'])
-    cells, feet = scanned_ground(reach)
+    cells, feet = given['cells'], given['feet']
     tin = Tin(ground, areas, box, planes, reach, outlines=[covers[k] for k in sorted(covers)] + ([feet] if not feet.is_empty else []),
               own=own_ground(cells))
     corners, triangles = tin.mesh()
@@ -252,14 +296,20 @@ def pack(corners, triangles, cover):
                      cover[sort].astype(np.uint8).tobytes(), b'\0' * (-len(tris) % 4)])
 
 
-def write_square(square, items):
-    corners, triangles, cover, sources = build_square(square, items)
-    data = pack(corners, triangles, cover)
+def write_square(square, items, last):
+    """A square's file; its name and its entry in the index: the `last` one where nothing has changed."""
     name = '{}-{}'.format(*square)
-    (MADE / 'ground' / f'{name}.bin').write_bytes(data)
+    path = MADE / 'ground' / f'{name}.bin'
+    given = inputs(square)
+    made = made_from(square, given, items)
+    if last.get('from') == made and path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == last['sha256']:
+        return name, last
+    corners, triangles, cover, sources = build_square(square, given, items)
+    data = pack(corners, triangles, cover)
+    path.write_bytes(data)
     counts = np.bincount(cover, minlength=len(KINDS))
     return name, {'corners': len(corners), 'triangles': len(triangles), 'bytes': len(data),
-                  'sha256': hashlib.sha256(data).hexdigest(),
+                  'sha256': hashlib.sha256(data).hexdigest(), 'from': made,
                   'cover': {KINDS[k]: int(c) for k, c in enumerate(counts) if c and k},
                   'sources': sources | {'land cover': 'source/survey'}}
 
@@ -278,9 +328,9 @@ def main():
     items = alti_items(box)
     (MADE / 'ground').mkdir(parents=True, exist_ok=True)
     # the scan's sheets first, each once (every square reads up to nine)
-    sheets = {(e, n) for se, sn in chosen
-              for e in range((se * 1000 - MARGIN) // 1000, (se * 1000 + 1000 + MARGIN - 1) // 1000 + 1)
-              for n in range((sn * 1000 - MARGIN) // 1000, (sn * 1000 + 1000 + MARGIN - 1) // 1000 + 1)}
+    sheets = {sheet for square in chosen for sheet in sheets_of(reach_of(square))}
+    if missing := {f'{e}-{n}' for e, n in sheets} - items.keys():
+        sys.exit(f'elevation sheets missing from the catalogue: {", ".join(sorted(missing))}')
     with ProcessPoolExecutor(args.jobs) as pool:
         for kind in (GROUND, BRIDGE):
             list(pool.map(scan_ground, sorted(sheets), repeat(kind)))
@@ -288,13 +338,17 @@ def main():
         for old in (MADE / 'ground').glob('*.bin'):
             if tuple(map(int, old.stem.split('-'))) not in chosen:
                 old.unlink()
+    last = read_index().get('ground', {}).get('squares', {})
     done = {}
     with ProcessPoolExecutor(args.jobs) as pool:
-        pending = [pool.submit(write_square, square, items) for square in sorted(chosen)]
+        pending = [pool.submit(write_square, square, items, last.get('{}-{}'.format(*square), {})) for square in sorted(chosen)]
         for job in as_completed(pending):
             name, entry = job.result()
             done[name] = entry
-            print(f'{name}: {entry["triangles"]} triangles, {entry["bytes"] // 1024} KB', file=sys.stderr)
+            if entry != last.get(name):
+                print(f'{name}: {entry["triangles"]} triangles, {entry["bytes"] // 1024} KB', file=sys.stderr)
+    same = sum(entry == last.get(name) for name, entry in done.items())
+    print(f'{same} of {len(chosen)} squares unchanged', file=sys.stderr)
     write_index('ground', done, {'sources': SOURCES, 'kinds': KINDS}, replace=whole)
 
 
