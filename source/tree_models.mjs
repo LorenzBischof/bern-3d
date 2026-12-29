@@ -10,11 +10,12 @@
 // ~/.cache/bern-3d/trees.
 import http from 'node:http';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MeshoptEncoder } from 'meshoptimizer';
+import { endWithScript } from '../tools/chrome.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PAGE = join(ROOT, 'source', 'trees');
@@ -154,14 +155,8 @@ const baseTmp = tmpdir().length > 40 && existsSync('/tmp') ? '/tmp' : tmpdir();
 const profile = mkdtempSync(join(baseTmp, 'tree-models-'));
 const chrome = spawn(process.env.CHROME ?? 'chromium', ['--headless=new', '--no-sandbox', `--user-data-dir=${profile}`,
   '--use-angle=swiftshader', '--enable-unsafe-swiftshader', `http://127.0.0.1:${server.address().port}/`], { stdio: 'ignore', detached: true, env: { ...process.env, TMPDIR: baseTmp } });
+endWithScript(chrome, profile);
 const timeout = new Promise((r) => setTimeout(r, TIMEOUT, `not done after ${TIMEOUT / 60000} minutes`).unref());
 const failed = await Promise.race([finished, timeout, new Promise((r) => chrome.on('exit', () => r('Chrome ended before the page was done')))]);
-const ended = new Promise((r) => (chrome.exitCode !== null ? r() : chrome.on('exit', r)));
-try { process.kill(-chrome.pid, 'SIGKILL'); } catch { chrome.kill('SIGKILL'); }
-await ended;
-server.close();
-try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
-if (failed) {
-  console.error(failed);
-  process.exit(1);
-}
+if (failed) console.error(failed);
+process.exit(failed ? 1 : 0);
