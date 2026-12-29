@@ -22,7 +22,7 @@ from scipy.spatial import cKDTree
 from bernstructures import structures
 from pack import pack, unpack
 from swissbuildings import PHOTO, PHOTO_SIZE, roof_colour
-from swissdata import MADE, TILES, fetch, read_png, write_index
+from swissdata import MADE, TILES, check_made, fetch, read_png, write_index
 
 LAYER = 'https://gisapp.bern.ch/server/rest/services/Hosted/StadtBern_Unterstaende_2023/SceneServer/layers/0'
 SOURCES = {
@@ -109,8 +109,7 @@ def on_buildings(pts, tris):
 def main():
     if len(sys.argv) != 1:
         sys.exit(__doc__)
-    if not (MADE / 'buildings').is_dir():
-        sys.exit('no tiles/made/buildings: run source/swissbuildings.py first, the shelters it has are left out')
+    check_made('buildings')   # the shelters these have are left out
     version, found = structures(LAYER, 'bern-unterstaende')
     squares, known, opened = defaultdict(list), 0, 0
     buildings = {}

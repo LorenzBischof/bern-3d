@@ -44,6 +44,7 @@ jobs:
             /build/
             /docs/embedding.md
             /source/*.py
+            /tiles/index.json
             /tools/
             /viewer/
           sparse-checkout-cone-mode: false

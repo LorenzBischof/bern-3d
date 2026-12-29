@@ -41,7 +41,7 @@ from scan import las_points, scan_item
 from signals import turn
 from streetfurniture import ROADS, read_osm
 from survey import SOURCE as SURVEY, objects as survey_objects
-from swissdata import CACHE, MADE, TILES, fetch, write_index, write_rows
+from swissdata import CACHE, MADE, TILES, check_made, fetch, write_index, write_rows
 
 OUT = TILES / 'signals.json'
 KERB = 0.85          # m from the kerb to a mast's middle (HB 11.2)
@@ -526,6 +526,7 @@ def find():
 def main():
     if len(sys.argv) != 1:
         sys.exit(__doc__)
+    check_made('ground')
     masts = find()
     if not masts:
         sys.exit('no signals found')

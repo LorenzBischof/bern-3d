@@ -50,6 +50,9 @@ moves.
   there and of what kind, an aerial photo or the laser scan where exactly. Where
   neither shows it, use the usual size and say in a comment that it is a guess,
   or leave the thing out.
+- To cover more squares, follow docs/updating-data.md ("More squares").
+- Download as little as possible: use what is in ~/.cache/bern-3d, and don't ask a source for the
+  same file twice.
 - Before adding a source, check what it shares with the layers there are. Draw
   each thing once (build/duplicates.mjs).
 - Take heights from tiles/made/ground and tiles/made/structures, so that things

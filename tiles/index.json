@@ -14,6 +14,7 @@
     "licence": "Amtliche Vermessung vereinfacht © Amt für Geoinformation des Kantons Bern. Free use, private and commercial, and reproduction with the source named; whoever gets it is bound by the same terms. https://geofiles.be.ch/internet/geo/geodaten/agi-dv-nutzungsbedingungen-de.pdf (2026-01-20)"
    }
   },
+  "beside": "2598-1195 to 2601-1196",
   "squares": {
    "2589-1196": {"crossings": 0, "from photo": 0, "stripes": 0, "bytes": 4, "sha256": "3fbbd4c6d76130399b0c79cdf41758669224a91e05b7b216953f0c9728750865"},
    "2589-1197": {"crossings": 0, "from photo": 0, "stripes": 0, "bytes": 4, "sha256": "3fbbd4c6d76130399b0c79cdf41758669224a91e05b7b216953f0c9728750865"},
@@ -131,6 +132,7 @@
    "spruce",
    "pine"
   ],
+  "beside": "2598-1195 to 2601-1196",
   "squares": {
    "2589-1196": {"trees": 11845, "conifers": 4840, "without map": 616, "in register": 0, "bytes": 189520, "sha256": "3ac390c53a796ce7013fef86536222531fb5306161ba7d575d55894338492f5c"},
    "2589-1197": {"trees": 10717, "conifers": 1585, "without map": 384, "in register": 0, "bytes": 171472, "sha256": "3f62dcc696e259ac4192ba8fae9370f5549e67daeaf78b81611b6c677f35608a"},
@@ -191,7 +193,7 @@
    "2599-1201": {"trees": 6701, "conifers": 1584, "without map": 788, "in register": 389, "bytes": 107216, "sha256": "006fdaa2aa2ad00190aa8442a8b2efba54e6d5560e0e388c4de6cdb0cba95134"},
    "2599-1202": {"trees": 4097, "conifers": 991, "without map": 1260, "in register": 8, "bytes": 65552, "sha256": "5170dac685beb28a845228847f1b5ee2716fc31606ae23d5dc9abbcb26fa9077"},
    "2600-1195": {"trees": 6038, "conifers": 1211, "without map": 159, "in register": 0, "bytes": 96608, "sha256": "00c80d3487f34f1260ead1a60aad1b23e5083691f586aa511042548d6c16e5d9"},
-   "2600-1196": {"trees": 5314, "conifers": 1505, "without map": 371, "in register": 0, "bytes": 85024, "sha256": "6822fa166554c2985c3f9cdb171bf85f0adba5471776631cbf030198b1a395f2"},
+   "2600-1196": {"trees": 5301, "conifers": 1495, "without map": 368, "in register": 13, "bytes": 84816, "sha256": "66112a218ef0a0319de335dcda6b455b2a9d719ad990c56cd50e7302d35d04d8"},
    "2600-1197": {"trees": 3638, "conifers": 864, "without map": 1146, "in register": 0, "bytes": 58208, "sha256": "ce737eaf4b2075dbd8424e8c5e759b62206958a4c1e287a337e3e38490285fff"},
    "2600-1198": {"trees": 3066, "conifers": 848, "without map": 1317, "in register": 770, "bytes": 49056, "sha256": "1aa6e04216c55a60ea8d0fdc1d81b64938a8c0394f4916b97949af928240e72e"},
    "2600-1199": {"trees": 1586, "conifers": 391, "without map": 619, "in register": 826, "bytes": 25376, "sha256": "bae1b6eed51476a63f444863dc68cc21caef9f7affeb0de8d23c94afe55ce1cb"},
@@ -236,6 +238,7 @@
     "licence": "swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices"
    }
   },
+  "beside": "2598-1195 to 2601-1196",
   "squares": {
    "2595-1199": {"basins": 1, "rim guessed": 1, "bytes": 1080, "sha256": "1eb2eced5d7a3eeb193eadffc9ae7674954bcaa537719e322c9b610c87037cc3", "sources": {"single objects": "WFS of geodienste.ch, the current survey", "swissSURFACE3D": "swisssurface3d_2023_2595-1199"}},
    "2596-1198": {"basins": 1, "columns": 1, "bytes": 2124, "sha256": "f7a2c1275ba9d134924ef04dfc596223e63baa06dc69f8638cc29a8367733661", "sources": {"single objects": "WFS of geodienste.ch, the current survey", "swissSURFACE3D": "swisssurface3d_2023_2596-1198"}},
@@ -296,6 +299,7 @@
    }
   },
   "timetable": "20261219",
+  "beside": "2598-1195 to 2601-1196",
   "squares": {
    "2589-1196": {"parking lines": 0, "lane dashes": 0, "yield triangles": 0, "stop lines": 0, "bike boxes": 0, "red lanes": 0, "bus stops": 0, "bytes": 4, "sha256": "3fbbd4c6d76130399b0c79cdf41758669224a91e05b7b216953f0c9728750865"},
    "2589-1197": {"parking lines": 0, "lane dashes": 35, "yield triangles": 0, "stop lines": 0, "bike boxes": 0, "red lanes": 0, "bus stops": 0, "bytes": 5266, "sha256": "d5dbf2aa36a92a28e82d66663c125a7e7ea121df7362a487bffd062b59286de7"},
@@ -400,6 +404,7 @@
   "edition": "the current one, its cloud-optimised GeoTIFF",
   "step": 20,
   "square": 4,
+  "beside": "2598-1195 to 2601-1196",
   "squares": {
    "2564-1168": {"bytes": 80818, "sha256": "3c5ed1d927cbace63d110d177c43140fc8c6105b1bf2bda182ecf13a1e14b3b7"},
    "2564-1172": {"bytes": 80818, "sha256": "fa30a1707fffe02f9b7a2ebfd94066ffca8f04f14b8165749deab35c14ba63d2"},
@@ -738,6 +743,7 @@
     "licence": "swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices"
    }
   },
+  "beside": "2598-1195 to 2601-1196",
   "squares": {
    "2589-1196": {"shelters": 1, "triangles": 12, "bytes": 280, "sha256": "9ba53f71dd026a8b8f0b00bf55dc517aa354dde2b098d5221f9eed7c5951aeee", "sources": {"3D-Stadtmodell der Stadt Bern, Unterstände": "https://gisapp.bern.ch/server/rest/services/Hosted/StadtBern_Unterstaende_2023/SceneServer/layers/0, version 59868F5B-5988-47A8-9C4B-E2BB3996EAE3", "SWISSIMAGE (roof colours)": "WMS of geo.admin.ch, the current image"}},
    "2590-1197": {"shelters": 1, "triangles": 36, "bytes": 736, "sha256": "40ab669d508a8fae26b24438d88623c9de5d0d1de68766901590ab332fe96bbf", "sources": {"3D-Stadtmodell der Stadt Bern, Unterstände": "https://gisapp.bern.ch/server/rest/services/Hosted/StadtBern_Unterstaende_2023/SceneServer/layers/0, version 59868F5B-5988-47A8-9C4B-E2BB3996EAE3", "SWISSIMAGE (roof colours)": "WMS of geo.admin.ch, the current image"}},
@@ -806,8 +812,21 @@
     "licence": "Rules and sizes only"
    }
   },
+  "beside": "2598-1195 to 2601-1196",
   "squares": {
    "all": {"masts": 1007, "seen": 422, "arms": 62, "heads": 1511}
+  }
+ },
+ "survey": {
+  "sources": {
+   "Cadastral survey (amtliche Vermessung)": {
+    "url": "https://geofiles.be.ch/geoportal/pub/download/MOPUBE/mopube.gpkg.zip",
+    "licence": "Amtliche Vermessung vereinfacht © Amt für Geoinformation des Kantons Bern. Free use, private and commercial, and reproduction with the source named; whoever gets it is bound by the same terms. https://geofiles.be.ch/internet/geo/geodaten/agi-dv-nutzungsbedingungen-de.pdf (2026-01-20)"
+   }
+  },
+  "beside": "2598-1195 to 2601-1196",
+  "squares": {
+
   }
  },
  "trees": {
@@ -833,6 +852,7 @@
    "spruce",
    "pine"
   ],
+  "beside": "2598-1195 to 2601-1196",
   "squares": {
    "2591-1197": {"trees": 17, "guessed": 0, "bytes": 272, "sha256": "a195f4941e5bb2589776a223746e3b6413c78f9db81c7cfffcd98cf6436ec075"},
    "2592-1198": {"trees": 1, "guessed": 0, "bytes": 16, "sha256": "e3b77d6186b1123c37157b2704a5c6b26a201b07c4db6d09ca9064f775684ba9"},
@@ -863,6 +883,7 @@
    "2599-1200": {"trees": 828, "guessed": 60, "bytes": 13248, "sha256": "123c5de17e3a0e9706062f5e96903a4e0cb81b9fae20c838316090a24e0258f8"},
    "2599-1201": {"trees": 615, "guessed": 61, "bytes": 9840, "sha256": "637d5f5b222ff1acf443b51a4422f54bc082df00fbcaa5453999374efd21c4ad"},
    "2599-1202": {"trees": 11, "guessed": 0, "bytes": 176, "sha256": "16e6abb2010c72f167589ba8690e6a54b8714423cb0a5069c7ee77f9be4ce19b"},
+   "2600-1196": {"trees": 25, "guessed": 3, "bytes": 400, "sha256": "7a13ea5413c67d277a7c71a78b77e781ec8ba6f20fe2d3350d8c3319efbf7601"},
    "2600-1198": {"trees": 1193, "guessed": 99, "bytes": 19088, "sha256": "1ec63a89558d58e7c8b2ec32b247a43b2992e5585a9e613b9ebecf137ff42d53"},
    "2600-1199": {"trees": 1203, "guessed": 131, "bytes": 19248, "sha256": "9ae967ec3a2aefd6e5a3db1d8b1bb5bcbad1839b01e46ee3ea7992a0281c6537"},
    "2600-1200": {"trees": 1021, "guessed": 68, "bytes": 16336, "sha256": "32cf1362ad506ec9411ac8c8eef4a742dfb953a4406843dbb1b700a097a4efe1"},
@@ -895,6 +916,7 @@
   },
   "file": "tunnels.json",
   "about": "the tunnels' centre lines, each corner in dm east and north of 2 600 000 / 1 200 000 and cm above the sea",
+  "beside": "2598-1195 to 2601-1196",
   "squares": {
 
   }
@@ -916,6 +938,7 @@
   },
   "file": "water/lines.json",
   "about": "the watercourses' lines, each corner in dm east and north of 2 600 000 / 1 200 000, downstream; ecomorphology.json: the FOEN's reaches (bed width in m) and drops (height in m), null where they weren't taken, in the same dm; weirs.json: OpenStreetMap's weirs, dams and waterfalls (height in m where tagged), in the same dm",
+  "beside": "2598-1195 to 2601-1196",
   "squares": {
 
   }

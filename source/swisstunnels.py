@@ -4,7 +4,7 @@ lines are 3D: the road's or the track's own height, also inside) and what runs i
 
     nix develop -c python3 source/swisstunnels.py
 
-The squares are those of tiles/made/ground/, so run swissground.py first. swissTLM3D is published only as
+The squares are those of the ground (municipality() in swissdata.py). swissTLM3D is published only as
 a whole (3.6 GB zipped as shapefiles); GDAL reads the two layers needed, TLM_STRASSE and
 TLM_EISENBAHN, out of the archive on data.geo.admin.ch with range requests (some 20 s).
 geo.admin.ch's `identify` (as swisswater.py uses) has neither the heights nor the structure
@@ -13,7 +13,7 @@ under a bridge the scan has, the build finds no mouth; under an embankment it is
 import itertools, json, math, subprocess, sys
 from pathlib import Path
 
-from swissdata import MADE, write_index
+from swissdata import municipality, write_index
 
 ROOT = Path(__file__).resolve().parent.parent
 TILES = ROOT / 'tiles'
@@ -44,20 +44,17 @@ def tunnels(layer, box):
 def main():
     if len(sys.argv) != 1:
         sys.exit(__doc__)
-    squares = sorted(p.stem for p in (MADE / 'ground').glob('*.bin'))
-    if not squares:
-        sys.exit('no squares in tiles/made/ground: run swissground.py first')
-    keys = [tuple(map(int, s.split('-'))) for s in squares]
+    keys = municipality(351)
     box = (min(e for e, _ in keys) * 1000, min(n for _, n in keys) * 1000,
            max(e for e, _ in keys) * 1000 + 1000, max(n for _, n in keys) * 1000 + 1000)
-    inside = set(squares)
+    inside = set(keys)
     found = []
     for layer, kind in LAYERS.items():
         for f in tunnels(layer, box):
             p, g = f['properties'], f['geometry']
             for part in ([g['coordinates']] if g['type'] == 'LineString' else g['coordinates']):
                 # only the lines with a point in the city's squares
-                if not any(f'{int(x // 1000)}-{int(y // 1000)}' in inside for x, y, _ in part):
+                if not any((int(x // 1000), int(y // 1000)) in inside for x, y, _ in part):
                     continue
                 found.append({
                     'uuid': p['UUID'], 'kind': kind, 'class': p['OBJEKTART'], 'name': p.get('NAME') or p.get('STRNAME') or '',

@@ -1,43 +1,60 @@
 """What the scripts here share: downloads and their cache, swisstopo's catalogue, LV95 <-> WGS84, height grids,
 PNG, which squares to make, and the index of what is made.
 The laser scan is scan.py's, the cadastral survey survey.py's, OpenStreetMap's extract osm.py's."""
-import http.client, itertools, json, math, re, shutil, struct, sys, tempfile, time, urllib.error, urllib.request, zipfile, zlib
+import contextlib, fcntl, http.client, itertools, json, math, re, shutil, struct, sys, tempfile, time, urllib.error, urllib.request, zipfile, zlib
 from array import array
 from pathlib import Path
+
+from area import BESIDE, MADE_FOR
 
 CACHE = Path.home() / '.cache/bern-3d/downloads'
 # some servers (the city's) turn away clients without a browser-like name
 AGENT = 'Mozilla/5.0 (X11; Linux x86_64) bern-3d'
 
 
+@contextlib.contextmanager
+def locked(name):
+    """One process at a time: source/make.py runs several scripts, and these several workers."""
+    path = CACHE.parent / 'locks' / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, 'a') as file:
+        fcntl.flock(file, fcntl.LOCK_EX)
+        yield
+
+
 def fetch(url, name):
+    """The file at the URL, downloaded once and kept under this name."""
+    if '/' in name:   # some names have parts that a server gave
+        raise ValueError(f'{name}: not a file name')
     path = CACHE / name
     if not path.exists():
-        CACHE.mkdir(parents=True, exist_ok=True)
-        print('downloading', url, file=sys.stderr)
-        # a server that is busy for a moment (geo.admin.ch's catalogue answers 503 at times) is
-        # asked again, as is one that stops halfway; what it refuses (4xx) is not
-        for wait in (5, 20, 60, None):
-            try:
-                with tempfile.NamedTemporaryFile(dir=CACHE, prefix='.download-') as out:
-                    with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': AGENT}), timeout=60) as r:
-                        shutil.copyfileobj(r, out)
-                        # read in parts, an answer cut off early ends like a whole one
-                        if r.length:
-                            raise ConnectionError(f'{url}: the connection closed {r.length} bytes early')
-                    out.flush()
-                    # Several workers can request the same sheet. Publish only complete files.
-                    try:
-                        path.hardlink_to(out.name)
-                    except FileExistsError:
-                        pass
-                break
-            except (urllib.error.URLError, ConnectionError, TimeoutError, http.client.HTTPException) as e:
-                if wait is None or (isinstance(e, urllib.error.HTTPError) and e.code < 500):
-                    raise
-                print(f'{e!r}, again in {wait} s', file=sys.stderr)
-                time.sleep(wait)
+        with locked(name):   # once, though several ask for it
+            if not path.exists():
+                download(url, path)
     return path
+
+
+def download(url, path):
+    CACHE.mkdir(parents=True, exist_ok=True)
+    print('downloading', url, file=sys.stderr)
+    # a server that is busy for a moment (geo.admin.ch's catalogue answers 503 at times) is
+    # asked again, as is one that stops halfway; what it refuses (4xx) is not
+    for wait in (5, 20, 60, None):
+        try:
+            with tempfile.NamedTemporaryFile(dir=CACHE, prefix='.download-') as out:
+                with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': AGENT}), timeout=60) as r:
+                    shutil.copyfileobj(r, out)
+                    # read in parts, an answer cut off early ends like a whole one
+                    if r.length:
+                        raise ConnectionError(f'{url}: the connection closed {r.length} bytes early')
+                out.flush()
+                path.hardlink_to(out.name)   # only complete files
+            return
+        except (urllib.error.URLError, ConnectionError, TimeoutError, http.client.HTTPException) as e:
+            if wait is None or (isinstance(e, urllib.error.HTTPError) and e.code < 500):
+                raise
+            print(f'{e!r}, again in {wait} s', file=sys.stderr)
+            time.sleep(wait)
 
 
 # swisstopo's approximate formulas, good to about a metre
@@ -146,10 +163,6 @@ BOUNDARY = ('https://api3.geo.admin.ch/rest/services/api/MapServer/'
             'ch.swisstopo.swissboundaries3d-gemeinde-flaeche.fill/{}?geometryFormat=geojson&sr=2056')
 
 
-# blocks of squares (the first and the last) outside a municipality that are made with it, by its BFS number
-BESIDE = {351: [((2598, 1195), (2601, 1196))]}   # the Gurten, the hill at Bern's southern edge
-
-
 def municipality(bfs, beside=True):
     """The squares (east, north in km) that the municipality's area touches, and those BESIDE it."""
     from shapely.geometry import box as square, shape
@@ -224,6 +237,13 @@ MADE = TILES / 'made'
 MADE_LAYERS = {'buildings', 'ground', 'structures', 'rails', 'furniture', 'lamps', 'signals', 'doors', 'transit-network', 'transit', 'facades'}
 
 
+def check_made(layer):
+    """Stops a script that is run by hand where tiles/made/ hasn't a layer for the squares there are to be."""
+    wanted = {f'{e}-{n}' for e, n in municipality(351)}
+    if {p.stem for p in (MADE / layer).glob('*.bin')} != wanted:
+        sys.exit(f"tiles/made/{layer} hasn't the squares of the area: run source/make.py first")
+
+
 def read_index():
     """Both indexes as one: {layer: {..., 'squares': {'E-N': {...}}}}"""
     return {k: v for path in (TILES / 'index.json', MADE / 'index.json') if path.exists()
@@ -238,13 +258,17 @@ def write_rows(path, rows):
     return data
 
 
+@locked('index')
 def write_index(layer, squares, about, replace):
     """Put a layer's squares ({'E-N': {...}}) into tiles/index.json (or tiles/made/index.json), with what is to be known
     about the layer as a whole (`about`: its sources...); a square given as None goes, and with `replace` all
-    others. One square to a line, so that a diff names the squares that changed."""
+    others. One square to a line, so that a diff names the squares that changed. A layer in the repository that is
+    made whole says which squares BESIDE the municipality it was made for (area_test.py compares them)."""
     path = (MADE if layer in MADE_LAYERS else TILES) / 'index.json'
     index = json.loads(path.read_text()) if path.exists() else {}
     old = {} if replace else index.get(layer, {}).get('squares', {})
+    if layer not in MADE_LAYERS and (beside := MADE_FOR if replace else index.get(layer, {}).get('beside')):
+        about = {**about, 'beside': beside}
     index[layer] = {**about, 'squares': {k: v for k, v in (old | squares).items() if v is not None}}
     out = []
     for name, entry in sorted(index.items()):

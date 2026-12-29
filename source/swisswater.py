@@ -15,7 +15,7 @@ osm.py's extract.
 
     nix develop -c python3 source/swisswater.py
 
-The squares are those of tiles/made/ground/, so run swissground.py first. The lines come from the
+The squares are those of the ground (municipality() in swissdata.py). The lines come from the
 API of geo.admin.ch (its `identify` on the layer ch.swisstopo.swisstlm3d-gewaessernetz), a square of
 1 km a request; a line through several squares is kept once, whole. Downloads are kept in
 ~/.cache/bern-3d/downloads."""
@@ -24,7 +24,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import osm
-from swissdata import MADE, fetch, to_lv95, write_index
+from swissdata import fetch, municipality, to_lv95, write_index
 
 ROOT = Path(__file__).resolve().parent.parent
 TILES = ROOT / 'tiles'
@@ -121,9 +121,7 @@ def osm_falls(squares):
 def main():
     if len(sys.argv) != 1:
         sys.exit(__doc__)
-    squares = sorted(p.stem for p in (MADE / 'ground').glob('*.bin'))
-    if not squares:
-        sys.exit('no squares in tiles/made/ground: run swissground.py first')
+    squares = [f'{e}-{n}' for e, n in municipality(351)]
     lines = {}
     for name in squares:
         e, n = map(int, name.split('-'))
