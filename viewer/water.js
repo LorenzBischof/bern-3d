@@ -125,23 +125,32 @@ export function createWater({ sky, shade, extend }) {
           // white where the pattern is below how white the water is: patches as it fades, and none
           // in its last tail (the pattern's darkest spots would speckle the pool). Where a
           // pixel spans the pattern, its mipmaps average the ripples flat (a pattern of 0, all
-          // white), so there the share the pattern would have covered instead
-          float pattern = waterFoamPattern(vCityWorld.xz, vWaterFlow * waterFlowShare);
+          // white), so skip the 5 pattern fetches and use the share directly
           float cover = waterFoam * 1.3 - 0.3;
           float span = length(fwidth(vCityWorld.xz)) / ${FOAM_RIPPLE[0].toFixed(1)};
-          waterWhite = mix(smoothstep(pattern - 0.1, pattern + 0.1, cover), clamp(cover, 0.0, 1.0), smoothstep(0.05, 0.3, span));
+          float farFoam = smoothstep(0.05, 0.3, span);
+          if (farFoam >= 1.0) waterWhite = clamp(cover, 0.0, 1.0);
+          else {
+            float pattern = waterFoamPattern(vCityWorld.xz, vWaterFlow * waterFlowShare);
+            waterWhite = mix(smoothstep(pattern - 0.1, pattern + 0.1, cover), clamp(cover, 0.0, 1.0), farFoam);
+          }
           diffuseColor.rgb = mix(diffuseColor.rgb, pow(vec3(${FOAM.join(', ')}), vec3(2.2)), waterWhite);
         }`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-        vec2 waterFlow = vWaterFlow * waterFlowShare;
-        float waterSpeed = length(waterFlow);
-        // a slowly changing offset of the phases from place to place, so the resets don't pulse together
-        float waterJitter = texture2D(waterNormal1, vCityWorld.xz / 53.0).r;
-        vec2 slope = waterSlope(waterNormal0, vCityWorld.xz, waterFlow, ${RIPPLE[0].toFixed(1)}, vec2(${WIND[0].join(', ')}), waterJitter)
-          + 0.7 * waterSlope(waterNormal1, vCityWorld.xz, waterFlow * 0.8, ${RIPPLE[1].toFixed(1)}, vec2(${WIND[1].join(', ')}), waterJitter + 0.37);
-        // flowing water is rougher; still water calmer
-        slope *= 0.07 + 0.05 * min(waterSpeed, 2.0);
-        vec3 waterN = normalize(vec3(slope.x, 1.0, slope.y));
+        float waterDist = length(cameraPosition - vCityWorld);
+        float rippleFade = 1.0 - smoothstep(900.0, 1500.0, waterDist);
+        vec3 waterN = vec3(0.0, 1.0, 0.0);
+        if (rippleFade > 0.0) {
+          vec2 waterFlow = vWaterFlow * waterFlowShare;
+          float waterSpeed = length(waterFlow);
+          // a slowly changing offset of the phases from place to place, so the resets don't pulse together
+          float waterJitter = texture2D(waterNormal1, vCityWorld.xz / 53.0).r;
+          vec2 slope = waterSlope(waterNormal0, vCityWorld.xz, waterFlow, ${RIPPLE[0].toFixed(1)}, vec2(${WIND[0].join(', ')}), waterJitter)
+            + 0.7 * waterSlope(waterNormal1, vCityWorld.xz, waterFlow * 0.8, ${RIPPLE[1].toFixed(1)}, vec2(${WIND[1].join(', ')}), waterJitter + 0.37);
+          // flowing water is rougher; still water calmer
+          slope *= (0.07 + 0.05 * min(waterSpeed, 2.0)) * rippleFade;
+          waterN = normalize(vec3(slope.x, 1.0, slope.y));
+        }
         normal = normalize((viewMatrix * vec4(waterN, 0.0)).xyz);`)
       // ripples finer than a pixel blur what moving water reflects: rougher the faster it flows
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>

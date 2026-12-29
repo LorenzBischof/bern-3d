@@ -524,6 +524,8 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     .setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1], 3))
     .setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1, 0.5, 0.5], 2))
     .setIndex([0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4]);
+  // The single-frame far material writes no gl_FragDepth, so a flat 2-triangle quad is identical to the 4-triangle tent
+  const flatIndex = new THREE.Uint16BufferAttribute([0, 1, 2, 0, 2, 3], 1);
 
   // a file's trees as trees-unpack.js gives them, the first of them the city's `first`th
   function add(u, first, kinds, materials, stage) {
@@ -555,7 +557,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       stage.meshes.push(mesh);
       let tallest = 0;
       for (let i = 1; i < c.size.length; i += 3) tallest = Math.max(tallest, c.size[i]);
-      chunks.push({ mesh, far, materials: materials[k], alone: SINGLE_FRAME_DIST * tallest, rank: c.rank, n: m, sphere: g.boundingSphere, first: m, last: -1 });
+      chunks.push({ mesh, far, materials: materials[k], alone: SINGLE_FRAME_DIST * tallest, rank: c.rank, n: m, sphere: g.boundingSphere, box, stage, first: m, last: -1 });
     }
     stale = true;   // how many of each to draw
     invalidate?.();
@@ -757,13 +759,17 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     const now = performance.now();
     if (posMoved) {
       lastEye.copy(eye);
-      // far squares draw only the trees their thinning keeps
+      // far squares draw only the trees their thinning keeps, using exact AABB distance
       for (let c = 0; c < chunks.length; c++) {
         const chunk = chunks[c];
-        const d = Math.max(eye.distanceTo(chunk.sphere.center) - chunk.sphere.radius, 1);
+        const d = Math.max(chunk.box.distanceToPoint(eye), 1);
         const keep = d <= THIN_FROM ? 1 : (THIN_FROM / d) ** 2;
-        chunk.mesh.material = chunk.materials[d > chunk.alone ? 1 : 0];
-        chunk.mesh.geometry.instanceCount = keep === 1 ? chunk.n : ranksBelow(chunk.rank, keep);
+        const isFar = d > chunk.alone;
+        chunk.mesh.material = chunk.materials[isFar ? 1 : 0];
+        chunk.mesh.geometry.index = isFar ? flatIndex : quad.index;
+        const count = keep === 1 ? chunk.n : ranksBelow(chunk.rank, keep);
+        chunk.mesh.geometry.instanceCount = count;
+        if (chunk.stage.start !== null) chunk.mesh.visible = count > 0;
       }
       nearBuf.length = 0;
       markGen++;

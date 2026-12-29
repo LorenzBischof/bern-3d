@@ -53,7 +53,10 @@ const RAIL_PX = 1.2;
 const NEAR = 60, FADE = 0.25;  // m within which the sleepers are boxes; the share of it they dissolve over
 const MOVE = 6;               // m the camera moves before the boxes are placed again
 const MAX_SLEEPERS = 12000;
-const CHUNK = 2000;           // m, the squares the beds and rails are drawn by (culled by the camera)
+const CHUNK = 1000;           // m, the squares the beds and rails are drawn by (culled by the camera)
+const RAIL_DETAIL = 220;      // m within which rails use the full 7-face UIC-60 profile and switch fittings
+const RAIL_FADE = [1000, 1600];  // m over which distant rail ribbons fade into the ballast/street and drop out
+const BED_FAR = 2500;         // m beyond which track beds drop out (ground COVER.Bahn matches TRACK_AREA)
 const STREET = 2;             // the rank of a track in the street (source/swissrails.py)
 // a park's small railway, a funicular's track on ballast with steel sleepers, and one on a steel frame, whose
 // rails' tops are the line
@@ -104,6 +107,7 @@ const PROFILE = [
   [-fw, 0], [fw, 0],
 ];
 const FACES = [[0, 1], [4, 2], [3, 5], [6, 4], [5, 7], [8, 6], [7, 9]];
+const TOP_FACE = [[0, 1]];
 
 // A point's way to the right, coming in along d0 and going on along d1 (unit vectors): mitred at the
 // bend, at most twice as far.
@@ -213,10 +217,32 @@ function railParts(run, lay) {
   }));
 }
 
-// The beds and the rails of the runs in one chunk, as two geometries.
+// The beds and the rails of the runs in one chunk, as three geometries: beds, full-profile rails,
+// and mid-range single-ribbon rails (omitting 3D rail webs, switch fittings and miniature park tracks).
 function build(list, gauges) {
-  const bed = { position: [], track: [], line: [], index: [] }, rail = { position: [], widen: [], steel: [], index: [] };
+  const bed = { position: [], track: [], line: [], index: [] };
+  const rail = { position: [], widen: [], steel: [], index: [] };
+  const railSimple = { position: [], widen: [], steel: [], index: [] };
   const tops = { position: [], widen: [], across: [], index: [] }, grooves = [];
+  const addRail = (dst, profile, faces, lay, park, frame, { middle, p, right, dist, thin }) => {
+    const start = dst.position.length / 3, n = dist.length;
+    for (let k = 0; k < profile.length; k++) {
+      const [px, z] = profile[k];
+      const h = frame ? z - RAIL.height : park ? PARK_BED[2] + z * lay.scale : BALLAST + SLEEPER_OUT + PAD + z;
+      for (let i = 0; i < n; i++) {
+        const x = px * lay.scale * thin(dist[i]), r = middle + x;
+        dst.position.push(p[3 * i] + right[2 * i] * r, p[3 * i + 1] + right[2 * i + 1] * r, p[3 * i + 2] + h);
+        dst.widen.push(right[2 * i], right[2 * i + 1], x);
+        dst.steel.push((k < TOP.length ? 1 : 0) + (lay.scale < 1 ? 10 : 0));
+      }
+    }
+    for (const [left, right] of faces) {
+      for (let i = 0; i < n - 1; i++) {
+        const a = start + left * n + i, b = start + right * n + i;
+        dst.index.push(a, b, a + 1, a + 1, b, b + 1);
+      }
+    }
+  };
   for (const run of list) {
     const lay = layout(gauges, run.gauge), bias = biasOf(run);
     const street = run.rank === STREET, park = run.rank === PARK, frame = run.rank === FRAME;
@@ -267,24 +293,10 @@ function build(list, gauges) {
       continue;
     }
     // One strip along the run for each profile vertex.
-    for (const { middle, p, right, dist, thin } of railParts(run, lay)) {
-      const start = rail.position.length / 3, n = dist.length;
-      for (let k = 0; k < PROFILE.length; k++) {
-        const [px, z] = PROFILE[k];
-        const h = frame ? z - RAIL.height : park ? PARK_BED[2] + z * lay.scale : BALLAST + SLEEPER_OUT + PAD + z;
-        for (let i = 0; i < n; i++) {
-          const x = px * lay.scale * thin(dist[i]), r = middle + x;
-          rail.position.push(p[3 * i] + right[2 * i] * r, p[3 * i + 1] + right[2 * i + 1] * r, p[3 * i + 2] + h);
-          rail.widen.push(right[2 * i], right[2 * i + 1], x);
-          rail.steel.push((k < TOP.length ? 1 : 0) + (lay.scale < 1 ? 10 : 0));
-        }
-      }
-      for (const [left, right] of FACES) {
-        for (let i = 0; i < n - 1; i++) {
-          const a = start + left * n + i, b = start + right * n + i;
-          rail.index.push(a, b, a + 1, a + 1, b, b + 1);
-        }
-      }
+    for (const partRun of railParts(run, lay)) addRail(rail, PROFILE, FACES, lay, park, frame, partRun);
+    // Mid-range ribbon: 1-face top strip only, skipping switch wing/check rails and miniature park tracks
+    if (!run.single && !park) {
+      for (const middle of lay.rails) addRail(railSimple, TOP, TOP_FACE, lay, false, frame, { ...run, middle, thin: () => 1 });
     }
   }
   tops.index = tops.index.concat(grooves);
@@ -302,6 +314,7 @@ function build(list, gauges) {
   return {
     bed: geometry(bed, [['position', 3], ['track', 2], ['line', 2]]),
     rail: geometry(rail, [['position', 3], ['widen', 3], ['steel', 1]]),
+    railSimple: geometry(railSimple, [['position', 3], ['widen', 3], ['steel', 1]]),
     street: geometry(tops, [['position', 3], ['widen', 2], ['across', 2]]),
   };
 }
@@ -391,7 +404,7 @@ function railMaterial(context, viewport) {
         float railNarrow = steel > 9.5 ? ${NARROW.toFixed(2)} : 1.0;   // a small railway's
         float railWiden = max(1.0, ${RAIL_PX.toFixed(2)} * railPixel / (${RAIL.head.toFixed(3)} * railNarrow));
         transformed.xy += widen.xy * widen.z * (railWiden - 1.0);
-        vRailShare = inversesqrt(railWiden);
+        vRailShare = inversesqrt(railWiden) * (1.0 - smoothstep(${RAIL_FADE[0].toFixed(1)}, ${RAIL_FADE[1].toFixed(1)}, railDepth));
         vRailSteel = mod(steel, 10.0);
         railBias = 1e-4;`);
     shader.fragmentShader = shader.fragmentShader
@@ -418,24 +431,26 @@ function streetMaterial(context, viewport) {
       .replace('#include <common>', `#include <common>
         attribute vec2 widen, across;
         uniform float railViewport;
-        varying float vRailAcross, vRailGroove, vRailGain;
+        varying float vRailAcross, vRailGroove, vRailGain, vRailFade;
         varying vec3 vRailUp;`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         vec3 railEye = (modelViewMatrix * vec4(position, 1.0)).xyz;
-        float railPixel = 2.0 * max(-railEye.z, 1e-3) / (projectionMatrix[1][1] * railViewport);
+        float railDepth = max(-railEye.z, 1e-3);
+        float railPixel = 2.0 * railDepth / (projectionMatrix[1][1] * railViewport);
         // at least RAIL_PX pixels of the rail's own width, and as much stronger as the root of what that adds
         float railWiden = max(1.0, ${RAIL_PX.toFixed(2)} * railPixel / ${f(G.head + inner)});
         transformed.xy += widen * across.x * (railWiden - 1.0);
         vRailAcross = across.x * railWiden;
         vRailGroove = across.y;
         vRailGain = sqrt(railWiden);
+        vRailFade = 1.0 - smoothstep(${RAIL_FADE[0].toFixed(1)}, ${RAIL_FADE[1].toFixed(1)}, railDepth);
         vRailUp = normalize(normalMatrix * vec3(0.0, 0.0, 1.0));
         float railRise = max(dot(vRailUp, normalize(-railEye)), 0.06);
         railBias = min(max(${LIFT.toFixed(2)}, ${LIFT_PX.toFixed(1)} * railPixel) / (railRise * length(railEye)), 0.1);`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
         uniform vec3 railPolished, railLip, railGroove, railJoint, railStain;
-        varying float vRailAcross, vRailGroove, vRailGain;
+        varying float vRailAcross, vRailGroove, vRailGain, vRailFade;
         varying vec3 vRailUp;
         // the share of a pixel w m wide that lies from a to b
         float railCover(float a, float b, float w) {
@@ -457,7 +472,7 @@ function streetMaterial(context, viewport) {
           railSum += vec4(railStain, 1.0) * 0.5 * (1.0 - clamp(railAway, 0.0, 1.0)) * (railCover(${f(G.head + G.joint)}, ${f(GROOVED_OUT)}, railW)
             + railCover(${f(-GROOVED_IN)}, ${f(-inner - G.joint)}, railW));
         }
-        diffuseColor = vec4(railSum.rgb / max(railSum.a, 1e-4), min(railSum.a * vRailGain, 1.0));`);
+        diffuseColor = vec4(railSum.rgb / max(railSum.a, 1e-4), min(railSum.a * vRailGain, 1.0) * vRailFade);`);
   });
   m.transparent = true;
   m.depthWrite = false;
@@ -520,6 +535,7 @@ export function createRails({ url, frame, query = '', shade, extend, invalidate,
   const retire = warmMaterials(group, [materials.bed, materials.rail, materials.street]);
 
   let cells = null, gauges = null;   // cells once the tracks are drawn
+  const chunkMeshes = [];
   const loaded = Promise.all([Promise.resolve(after).then(() => loadBinary(url + query)), stonesLoaded]).then(async ([buffer, picture]) => {
     stones.image = picture;
     stones.needsUpdate = true;
@@ -556,14 +572,24 @@ export function createRails({ url, frame, query = '', shade, extend, invalidate,
     const meshes = [];
     for (const [key, list] of chunks) {
       await slice();
-      const { bed, rail, street } = build(list, gauges);
-      for (const [geometry, m, part] of [[bed, materials.bed, 'bed'], [rail, materials.rail, 'rails'], [street, materials.street, 'street']]) {
-        if (!geometry) continue;
+      const { bed, rail, railSimple, street } = build(list, gauges);
+      const make = (geometry, m, part) => {
+        if (!geometry) return null;
         const mesh = new THREE.Mesh(geometry, m);
         mesh.name = `rails: ${part} ${key}`;
         mesh.userData.outside = true;
         meshes.push(mesh);
-      }
+        return mesh;
+      };
+      const bedMesh = make(bed, materials.bed, 'bed');
+      const railMesh = make(rail, materials.rail, 'rails');
+      const simpleMesh = make(railSimple, materials.rail, 'rails-far');
+      const streetMesh = make(street, materials.street, 'street');
+      if (simpleMesh) simpleMesh.visible = false;
+      const sphere = new THREE.Sphere();
+      const own = [bedMesh, railMesh, simpleMesh, streetMesh].filter(Boolean);
+      own.forEach((m, i) => (i ? sphere.union(m.geometry.boundingSphere) : sphere.copy(m.geometry.boundingSphere)));
+      chunkMeshes.push({ bed: bedMesh, rail: railMesh, simple: simpleMesh, street: streetMesh, sphere });
     }
     group.add(...meshes);
     group.updateMatrixWorld(true);
@@ -629,6 +655,14 @@ export function createRails({ url, frame, query = '', shade, extend, invalidate,
       if (!cells) return;
       viewport.value = renderer.getDrawingBufferSize(size).y;
       camLocal.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(inverse);
+      for (const c of chunkMeshes) {
+        const d = c.sphere.distanceToPoint(camLocal);
+        if (c.bed) c.bed.visible = d < BED_FAR;
+        const near = d < RAIL_DETAIL;
+        if (c.rail) c.rail.visible = near;
+        if (c.simple) c.simple.visible = !near && d < RAIL_FADE[1];
+        if (c.street) c.street.visible = d < RAIL_FADE[1];
+      }
       if (camLocal.distanceTo(placedAt) > MOVE) {
         placedAt.copy(camLocal);
         place();
