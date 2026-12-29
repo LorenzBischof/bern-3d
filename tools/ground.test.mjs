@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MeshoptSimplifier } from 'meshoptimizer';
+import { ORIGIN } from '../build/grid.mjs';
 import { finishGround, groundPart } from '../build/ground.mjs';
 
 const KINDS = ['Strasse_Weg', 'Trottoir'], KERB = 0.12, STEPS = 50, AT = 24;   // 20 m apart; the kerb at the 24th
@@ -50,4 +51,23 @@ test('a part keeps every corner of its border, and nothing folds over', () => {
     const area = (position[b + 2] - position[a + 2]) * (position[c] - position[a]) - (position[b] - position[a]) * (position[c + 2] - position[a + 2]);
     assert.ok(area > -2e-4, `triangle ${t / 3}`);
   }
+});
+
+test('a coarse square bakes zebra crossings to solid colour so they can simplify', () => {
+  const xs = [0, 100, 100.5, 101, 101.5, 102, 200], ys = [0, 100, 104, 200];
+  const raw = [], tris = [], cover = [];
+  for (const y of ys) for (const x of xs) raw.push(Math.round(x * 1000), Math.round(y * 1000), 0);
+  for (let j = 0; j + 1 < ys.length; j++) for (let i = 0; i + 1 < xs.length; i++) {
+    const a = j * xs.length + i, stripe = j === 1 && (i === 1 || i === 3);
+    tris.push(a, a + 1, a + xs.length + 1, a, a + xs.length + 1, a + xs.length);
+    cover.push(stripe ? 1 : 0, stripe ? 1 : 0);
+  }
+  const rect = (x0, x1) => [[[ORIGIN[0] + x0, ORIGIN[1] + 100], [ORIGIN[0] + x1, ORIGIN[1] + 100],
+    [ORIGIN[0] + x1, ORIGIN[1] + 104], [ORIGIN[0] + x0, ORIGIN[1] + 104]]];
+  const g = finishGround({ raw: Int32Array.from(raw), tris: Uint32Array.from(tris), cover: Uint8Array.from(cover), e0: 0, n0: 0 },
+    ['Strasse_Weg', 'Fussgaengerstreifen'], [{ outlines: [rect(100, 100.5), rect(101, 101.5)] }]);
+  const fine = groundPart(g, all(g), 0.25), coarse = groundPart(g, all(g), 0.5);
+  const alphas = (p) => Array.from({ length: p.colour.length / 4 }, (_, i) => p.colour[4 * i + 3]);
+  assert.ok(alphas(fine).some((a) => a < 255), 'fine keeps shader stripe alpha');
+  assert.ok(alphas(coarse).every((a) => a === 255), 'coarse bakes crossing to solid colour');
 });

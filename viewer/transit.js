@@ -18,13 +18,13 @@ import { railPoses } from './rail-motion.js';
 import { slice } from './slice.js';
 
 const VERSION = '';          // set by build/page.sh, as in city.js
-const FAR = 9000;            // m: beyond, a vehicle is too small to draw
+const FAR = 9000;            // m: beyond, even a full-length train is too small to draw
 const STEP = 0.5;            // px a vehicle or its doors move before a new picture: less can't be seen, so far off
                              // half the frames do, and close by it is still every one
 const LAMPS = 4;             // px a metre is large, from which blinkers and brake lights call for one
 const MAX_INSTANCES = 2000;
 // of the models, and their triangles' corners, which tools/vehicles.test.mjs counts: with one that doesn't fit there are no vehicles at all
-export const MAX_VERTICES = 215000, MAX_INDICES = 650000;
+export const MAX_VERTICES = 240000, MAX_INDICES = 700000;
 
 // 2D world-space light grid (Forward+ in XZ) for vehicle headlights at night: a 64×64 RGBA8 grid
 // holds up to 4 headlight indices per cell (16 KB), and a 256×2 RGBA32F table holds each light's
@@ -327,7 +327,7 @@ export function createTransit({ url, city, camera, extend }) {
 
   // `ready` once the vehicles are built too, which takes a while in slices (slice.js)
   let data = null, ready = false, first = 0, maxDuration = 0, maxTripEnd = 0, tripEnd = null, failed = null;
-  let types = [], patterns = [], pools = [], used = null, prevUsed = null, signRow = null;
+  let types = [], patterns = [], pools = [], free = [], used = null, prevUsed = null, signRow = null;
   const inverse = new THREE.Matrix4();
   // after the tiles, which show more of the city for the same bytes
   const loading = city.firstView.then(() => loadBinary(url.includes('?') ? url : url + VERSION)).then(async (buffer) => {
@@ -354,9 +354,12 @@ export function createTransit({ url, city, camera, extend }) {
       await slice();
       const v = vehicle(name, addGeometry);
       const beam = BEAM[v.mode];
-      // a train stands in the middle of its platform, a tram or bus with its front past the stop
+      // a train stands in the middle of its platform, a tram or bus with its front past the stop;
+      // distant vehicles switch to a coarse body once close-up detail is sub-pixel, and drop out by size
+      const coarseAt = v.width < 1.2 ? 80 : v.mode === 'bus' ? 250 : v.mode === 'tram' ? 300 : 350;
+      const far = v.width < 1.2 ? 450 : v.mode === 'bus' ? 3500 : v.mode === 'tram' ? 5500 : v.length < 20 ? 3000 : FAR;
       types.push({ ...v, ahead: v.mode === 'rail' ? v.length / 2 : 4, radius: v.length / 2 + 5,
-        beamRange: beam.range, beamPower: beam.power });
+        coarseAt, far, beamRange: beam.range, beamPower: beam.power });
     }
     // the displays' texts: each line and headsign that a tram or bus shows
     signRow = new Uint16Array(pats);
@@ -371,6 +374,7 @@ export function createTransit({ url, city, camera, extend }) {
     look.signs.value = signAtlas([...texts.values()].map((t) => t.text));
     patterns = new Array(pats);
     pools = Array.from({ length: geometries.size }, () => []);
+    free = Array.from({ length: geometries.size }, () => []);
     used = new Uint16Array(geometries.size);
     prevUsed = new Uint16Array(geometries.size);
     ready = true;
@@ -422,6 +426,12 @@ export function createTransit({ url, city, camera, extend }) {
   const UP = new THREE.Vector3(0, 0, 1);
   const camLocal = new THREE.Vector3();
   const place = (geometryId) => {
+    const recycled = free[geometryId];
+    if (recycled.length) {
+      const id = recycled.pop();
+      mesh.setVisibleAt(id, true);
+      return id;
+    }
     const pool = pools[geometryId];
     const k = used[geometryId];
     if (k < pool.length) { used[geometryId] = k + 1; mesh.setVisibleAt(pool[k], true); return pool[k]; }
@@ -430,6 +440,15 @@ export function createTransit({ url, city, camera, extend }) {
     pool.push(id);
     used[geometryId] = k + 1;
     return id;
+  };
+  const release = (a) => {
+    for (let j = 0; j < a.count; j++) {
+      mesh.setVisibleAt(a.ids[j], false);
+      free[a.geomIds[j]].push(a.ids[j]);
+    }
+    a.count = 0;
+    a.placed = false;
+    a.visible = false;
   };
 
   // active trips at the current timestamp (reused slots, no per-frame allocation); each vehicle's
@@ -448,10 +467,10 @@ export function createTransit({ url, city, camera, extend }) {
       pointAt(path, front - v.length / 2, centre);
       let a = active[activeCount];
       if (!a) active[activeCount] = a = { trip: 0, p: 0, v: null, path: null, hops: null, tau: 0, front: 0, cx: 0, cy: 0, cz: 0,
-        placed: false, visible: false, ids: [], count: 0, doors: 0, lamps: 0, hlOk: false, hlOx: 0, hlOy: 0, hlOz: 0, hlFx: 0, hlFy: 0, hlFz: 0 };
+        placed: false, visible: false, coarse: false, ids: [], geomIds: [], count: 0, doors: 0, lamps: 0, hlOk: false, hlOx: 0, hlOy: 0, hlOz: 0, hlFx: 0, hlFy: 0, hlFz: 0 };
       a.trip = i; a.p = p; a.v = v; a.path = path; a.hops = hops; a.tau = tau; a.front = front;
       a.cx = centre.x; a.cy = centre.y; a.cz = centre.z;
-      a.placed = false; a.visible = false; a.count = 0; a.hlOk = false;
+      a.placed = false; a.visible = false; a.coarse = false; a.count = 0; a.hlOk = false;
       activeCount++;
     }
   };
@@ -516,14 +535,21 @@ export function createTransit({ url, city, camera, extend }) {
     },
   });
   const state = [0, 0, 0, 0], bodyPoses = [];
-  const placeEntry = (a) => {
-    const { v, path, front, ids } = a;
-    stateOf(a, state);
-    a.doors = Math.max(state[0], v.runLights ? state[1] : 0);
-    a.lamps = 4 * state[2] + (look.blink.value ? state[1] : 0);
+  const placeEntry = (a, coarse) => {
+    const { v, path, front, ids, geomIds } = a;
+    if (coarse) {
+      state[0] = state[1] = state[2] = state[3] = 0;
+      if (v.runLights) state[2] = phase(a.hops, a.tau).stand ? 0 : 1;
+      a.doors = 0;
+      a.lamps = 0;
+    } else {
+      stateOf(a, state);
+      a.doors = Math.max(state[0], v.runLights ? state[1] : 0);
+      a.lamps = 4 * state[2] + (look.blink.value ? state[1] : 0);
+    }
     let count = 0;
     a.hlOk = false;
-    const poses = v.mode === 'bus' ? busPoses(path, front, v, bodyPoses) : v.bodies[0].pivots ? railPoses(path, front, v, bodyPoses) : null;
+    const poses = coarse ? null : v.mode === 'bus' ? busPoses(path, front, v, bodyPoses) : v.bodies[0].pivots ? railPoses(path, front, v, bodyPoses) : null;
     for (let j = 0; j < v.bodies.length; j++) {
       const b = v.bodies[j];
       if (poses) {
@@ -543,12 +569,14 @@ export function createTransit({ url, city, camera, extend }) {
       left.crossVectors(UP, fwd).normalize();
       upv.crossVectors(fwd, left);
       matrix.makeBasis(fwd, left, upv).setPosition(centre);
-      const id = place(b.id);
+      const geomId = coarse ? b.coarseId : b.id;
+      const id = place(geomId);
       if (id === null) continue;
       mesh.setMatrixAt(id, matrix);
       stateData.set(state, 8 * id);
       if (poses) { stateData[8 * id + 4] = poses[j].ahead; stateData[8 * id + 5] = poses[j].behind; stateData[8 * id + 6] = poses[j].steer; }
-      ids[count++] = id;
+      ids[count] = id;
+      geomIds[count++] = geomId;
       if (j === 0) {
         hlPos.copy(pf).addScaledVector(upv, v.lampZ).applyMatrix4(group.matrixWorld);
         hlDir.copy(fwd).transformDirection(group.matrixWorld);
@@ -560,6 +588,7 @@ export function createTransit({ url, city, camera, extend }) {
     a.count = count;
     a.placed = true;
     a.visible = true;
+    a.coarse = coarse;
   };
 
   // Scratch list of visible headlights for binning into the 64×64 XZ grid (zero per-frame allocations)
@@ -734,6 +763,7 @@ export function createTransit({ url, city, camera, extend }) {
         look.blink.value = (clock.seconds * 1.5) % 1 < 0.5 ? 1 : 0;
         prevUsed.set(used);
         used.fill(0);
+        for (let g = 0; g < free.length; g++) free[g].length = 0;
         activeCount = 0;
         // trips of the day running now, and of the day before running past midnight
         collectDay(cachedDay, clock.seconds);
@@ -742,12 +772,15 @@ export function createTransit({ url, city, camera, extend }) {
       let inView = 0, visChanged = false, steaming = null;
       const cx = camLocal.x, cy = camLocal.y, cz = camLocal.z, beamPad = night.value > 0 ? 1 : 0;
       for (let k = 0; k < activeCount; k++) {
-        const a = active[k], v = a.v, maxD = FAR + v.length;
-        const dx = a.cx - cx, dy = a.cy - cy, dz = a.cz - cz;
-        const want = dx * dx + dy * dy + dz * dz <= maxD * maxD
+        const a = active[k], v = a.v, maxD = v.far + v.length;
+        const dx = a.cx - cx, dy = a.cy - cy, dz = a.cz - cz, dist2 = dx * dx + dy * dy + dz * dz;
+        const want = dist2 <= maxD * maxD
           && (sphere.center.set(a.cx, a.cy, a.cz), sphere.radius = v.radius + beamPad * v.beamRange, frustum.intersectsSphere(sphere));
         if (want) {
-          if (!a.placed) { placeEntry(a); visChanged = true; }
+          const dist = Math.sqrt(dist2) - v.length / 2;
+          const wantCoarse = a.placed ? (a.coarse ? dist > v.coarseAt * 0.85 : dist > v.coarseAt * 1.15) : dist > v.coarseAt;
+          if (!a.placed) { placeEntry(a, wantCoarse); visChanged = true; }
+          else if (a.coarse !== wantCoarse) { release(a); placeEntry(a, wantCoarse); visChanged = true; }
           else if (!a.visible) {
             for (let j = 0; j < a.count; j++) mesh.setVisibleAt(a.ids[j], true);
             a.visible = true;

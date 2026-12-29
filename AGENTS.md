@@ -80,6 +80,33 @@ moves.
   just above it, and measure what reaches into the vehicles' space. A few chosen
   views miss most faults.
 
+## Distance and detail
+
+Every new layer, model or shader effect must shed geometry, CPU work and
+fragment cost as the camera zooms out — not only at street level.
+
+- Cull by 3D distance to a chunk's bounding box or sphere (`box.distanceToPoint`
+  / `sphere.distanceToPoint`), never 2D plan distance: zooming straight up leaves
+  XY distance near zero. Scale cutoffs to the object's size (small details like
+  poles, signal boxes or miniature vehicles cull much closer than trains or
+  buildings) and hide chunks whose active instance count reaches zero.
+- Give detailed repeated objects a coarse LOD or impostor for mid/far distances
+  (coarse vehicle hulls in viewer/vehicles.js & viewer/transit.js, 1-face rail
+  ribbons in viewer/rails.js, flat impostors in viewer/trees.js). Use hysteresis
+  when switching LODs so nothing flickers, fade features out before culling so
+  nothing pops, and skip per-instance close-up state (doors, blinkers, articulated
+  poses) while coarse.
+- Give expensive fragment work a distant fast path: when detail textures, normal
+  ripples or per-light loops become sub-pixel, smoothly blend to a cheap fallback
+  (baked coarse irradiance in viewer/lamps.js, flat normal/foam cutoff in
+  viewer/water.js) and branch past the expensive loop once blended out.
+- Keep 3D Tiles `geometricError` ladders balanced in build/ so high-altitude
+  views can stay on coarse overview/preview tiles instead of pulling dense detail
+  tiles (build/land.mjs, build/build.mjs). Bake or drop sub-pixel markings and
+  fine surface steps in coarse tiles so their vertices can simplify.
+- Check zoomed-out views (`above`, `outskirts`) alongside close views (`start`,
+  `street`, `tracks`) with `tools/budget.mjs` and fixed distant shots.
+
 ## Comparing measurements
 
 - Alternate the two versions (A B B A) in one session, on one machine. Runs differ

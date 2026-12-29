@@ -64,3 +64,13 @@ test("a watercourse and a drop elsewhere leave the square's key as it is", (t) =
   assert.equal(digestOf(prepared(t, over, far).g), digestOf(prepared(t, over).g));
   assert.notEqual(digestOf(prepared(t, (x) => over(x) - 0.1).g), digestOf(prepared(t, over).g));
 });
+
+test('a coarse tile simplifies a tall fall to crest and foot', (t) => {
+  const tall = (x) => (x < WEIR ? 504 : 500);
+  const { g, falls } = prepared(t, tall);
+  assert.equal(falls, 1);
+  const wet = [...g.cover.keys()].filter((i) => g.cover[i] === 0);
+  const fine = waterParts(g, wet, 0).surface, coarse = waterParts(g, wet, 1.5).surface;
+  assert.ok(coarse.position.every(Number.isFinite) && coarse.water.every(Number.isFinite));
+  assert.ok(coarse.index.length < fine.index.length, `coarse ${coarse.index.length / 3} vs fine ${fine.index.length / 3}`);
+});

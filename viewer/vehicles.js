@@ -14,7 +14,7 @@
 // doors, lit warmly at night. And `part`: what the shader moves or shows there by the vehicle's
 // state (PART), and on a display where its text goes (y, z: 0 to 1 across and up).
 import * as THREE from 'three';
-import { RAIL_MODELS, railGeometry } from './railcars.js';
+import { RAIL_MODELS, coarseRailGeometry, railGeometry } from './railcars.js';
 import { AMBER, BELLOWS, DARK, DRL, FOLD, FRAME, GLASS, HEAD, HUB, INSIDE, LEAF, LED, LED_AMBER, LED_WHITE, PART, POLE, SIGN_ASPECT, SIGN_NUMBER, SLIDE,
   STRIP, TAIL, TYRE, bar, box, clip, disc, display, indexed, loft, lookup, merged, moving, rect, round, soften, tube } from './solids.js';
 
@@ -648,7 +648,66 @@ function bodyGeometry(model, body, liveryName, axles, doorsAt, lamps) {
   return g;
 }
 
-// 'model livery units' → { mode, length, gap, lampZ, bodies: [{ id, length, front, axles, pivots, unit }] }: the bodies of every
+// A coarse body for when the vehicle is far off (transit.js): plain stacked boxes for the livery,
+// windows (lit at night), roof, flat bellows and end lamps, with no curved noses, wheels, arches,
+// doors, mirrors, displays or roof gear.
+function coarseBodyGeometry(model, body, liveryName) {
+  if (model.rows || body.kind) {
+    const g = coarseRailGeometry(model, body);
+    if (model.level) {
+      const geos = [g];
+      levelled(geos, model, body.length);
+      return merged(geos);
+    }
+    return g;
+  }
+  const geos = [], l = LIVERY[body.livery ?? liveryName];
+  if (body.open) {
+    const half = body.length / 2 - model.gap / 2, f = model.floor, w = model.width / 2, kind = body.open;
+    const colour = kind === 'molly' || kind === 'tender' ? MOLLY : kind === 'wood' ? PLANKS
+      : kind === 'grey' ? '#4b4d4f' : kind === 'blue' ? '#23457f' : body.colour;
+    box(geos, colour, -half, half, -w, w, f, kind === 'molly' ? 1.15 : kind === 'grey' || kind === 'blue' ? 0.95 : f + 0.35);
+    for (const g of geos) g.translate(0, 0, PARK_RAIL);
+    return merged(geos);
+  }
+  if (body.hill) {
+    const w = model.width / 2, f = model.floor, sill = f + 0.85, head = 2.72, tube = 3.1;
+    const half = (body.length - Math.abs(model.lean) * (model.height - f)) / 2;
+    box(geos, l.lower, -half, half, -w + 0.05, w - 0.05, f, sill);
+    box(geos, GLASS, -half, half, -w + 0.05, w - 0.05, sill, head, [0, 0, 1]);
+    box(geos, l.body, -half, half, -w, w, head, tube);
+    const m = new THREE.Matrix4().set(1, 0, model.lean, -model.lean * (model.height + f) / 2, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
+    for (const g of geos) g.applyMatrix4(m);
+    return merged(geos);
+  }
+  const w = (body.width ?? model.width) / 2, h = body.height ?? model.height, f = model.floor, half = body.length / 2;
+  const r = model.roof ?? 0.25, top = h - r, band = FRAME;
+  const [b0, b1] = model.band ?? [f + 0.85, f + 2.05];
+  const cabFront = body.cab === 'front' || body.cab === 'both', cabRear = body.cab === 'rear' || body.cab === 'both';
+  box(geos, l.lower, -half, half, -w, w, f, b0);
+  loft(geos, [rect(-half, -w, w, b0, b1), rect(half, -w, w, b0, b1)], {
+    side: band, sideLit: [1, 0, 0],
+    capA: cabRear || body.tail ? GLASS : band, capB: cabFront ? GLASS : band,
+    capLit: cabFront || cabRear || body.tail ? [0, 0, 1] : [0, 0, 0],
+  });
+  const roofColour = model.painted ? l.body : l.roof;
+  let z = b1;
+  if (z < top - 0.01 && !model.painted) {
+    box(geos, l.body, -half, half, -w, w, z, top);
+    z = top;
+  }
+  box(geos, roofColour, -half, half, -w, w, z, h);
+  for (const sign of [1, -1]) {
+    if ((sign > 0 ? cabFront : cabRear) || (body.tail && sign < 0)) continue;
+    box(geos, BELLOWS, sign * half, sign * (half + model.gap / 2), -w + 0.1, w - 0.1, f + 0.1, top - 0.05);
+  }
+  const lampZ = Math.max(f + 0.3, 0.55);
+  if (cabFront) box(geos, HEAD, half, half + 0.04, -w + 0.2, w - 0.2, lampZ, lampZ + 0.18, [0, 1, 0]);
+  if (cabRear || body.tail) box(geos, TAIL, -half - 0.04, -half, -w + 0.2, w - 0.2, lampZ, lampZ + 0.18, [0, 1, 0]);
+  return merged(geos);
+}
+
+// 'model livery units' → { mode, width, length, gap, lampZ, bodies: [{ id, coarseId, length, front, axles, pivots, unit }] }: the bodies of every
 // unit, each with what `addGeometry(key, make)` gives for its geometry and the distance from the
 // vehicle's front to its own; where a tram's or train's is carried (railcars.js), if it is. Bodies alike have the same key.
 export function vehicle(type, addGeometry) {
@@ -665,12 +724,14 @@ export function vehicle(type, addGeometry) {
       const lamps = [...(here(model.sideLamps) ?? []).map((x) => [x, 0.44]), ...(here(model.repeaters) ?? []).map((x) => [x, 1.0])];
       const key = `${model.shape ?? name}/${livery}/${JSON.stringify(b)}/${axles}/${doorsAt}`;
       const id = addGeometry(key, () => indexed(bodyGeometry(model, b, livery, axles, doorsAt, lamps)));
-      bodies.push({ id, length: b.length, front: at, axles: model.axles?.filter((a) => a > front && a < front + b.length), pivots: b.pivots, unit: u });
+      const coarseKey = `coarse/${model.shape ?? name}/${model.rows ? '' : livery}/${b.kind ?? ''}/${b.length}/${b.cab ?? ''}/${b.tail ? 1 : 0}/${b.open ?? ''}/${b.hill ? 1 : 0}/${b.colour ?? ''}/${b.livery ?? ''}/${model.level ?? 0}`;
+      const coarseId = addGeometry(coarseKey, () => indexed(coarseBodyGeometry(model, b, livery)));
+      bodies.push({ id, coarseId, length: b.length, front: at, axles: model.axles?.filter((a) => a > front && a < front + b.length), pivots: b.pivots, unit: u });
       const step = b.length + (i < model.bodies.length - 1 ? model.gap : 0);
       at += step;
       front += step;
     });
     at += COUPLER;
   }
-  return { mode: model.mode, gap: model.gap ?? 0, runLights: !!model.runLights, opens: model.opens, steam: model.steam, geared: !!model.geared, length: at - COUPLER, lampZ: Math.max(model.floor + 0.3, 0.55) + 0.09, bodies };
+  return { mode: model.mode, width: model.width, gap: model.gap ?? 0, runLights: !!model.runLights, opens: model.opens, steam: model.steam, geared: !!model.geared, length: at - COUPLER, lampZ: Math.max(model.floor + 0.3, 0.55) + 0.09, bodies };
 }

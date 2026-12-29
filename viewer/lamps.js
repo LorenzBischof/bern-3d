@@ -9,8 +9,11 @@ import { warmMaterials, loadBinary, fileCount } from './layer.js';
 const POLE = '#77797c', HEAD = '#d9d9d6';
 const GLOW = new THREE.Color('#ffd49a');   // the heads at night
 const CHUNK = 1000;   // m
-const FAR = 2500;     // m from the camera to a chunk's middle
-const POLE_FAR = 1500;
+const HEAD_FAR_NIGHT = 2500;   // m (3D) from the camera to a chunk's lamps at night, when glowing heads read as dots
+const HEAD_FAR_DAY = 900;      // m (3D) by day, where an unlit 10 cm tall head is ~0.1 px
+const POLE_FAR = 650;          // m (3D) beyond which 12 cm poles and 3 cm wires are sub-pixel
+const LIGHT_FAR = [1200, 2000]; // m over which streetLampIrradiance blends to the precomputed 2D cell lightmap
+const FAR_MAX = 8.0;            // max encoded irradiance in lampFar (sqrt-mapped into Uint8)
 const WIRE = 0.25;    // a wire's thickness, of a pole's
 const LIGHT_UP_MS = 800;   // the light comes up over this long once the lamps are in, rather than all at once
 const SINK = 0.5;     // m a mast reaches into the ground, which can be lower there than under the lamp
@@ -46,6 +49,12 @@ const empty = () => {
   t.needsUpdate = true;
   return t;
 };
+const emptyFar = () => {
+  const t = new THREE.DataTexture(new Uint8Array(2), 1, 1, THREE.RGFormat, THREE.UnsignedByteType);
+  t.minFilter = t.magFilter = THREE.LinearFilter;
+  t.needsUpdate = true;
+  return t;
+};
 // shared by every material that streetLight changes; `lampStrength` 0 (by day, or before the lamps
 // are in) skips it all
 const lampLook = {
@@ -54,6 +63,7 @@ const lampLook = {
   // the direction to the street (east, north), how far its middle is, in pole heights, and the lamp's
   // share of LAMP_POWER, negative without a street
   lampList: { value: empty() },
+  lampFar: { value: emptyFar() },   // precomputed 2D cell-averaged (direct, bounce) irradiance for distant views
   lampFrom: { value: new THREE.Matrix4() },   // the scene to the lamps' frame (LV95 from ORIGIN)
   lampBounds: { value: new THREE.Vector3() },   // the grid's corner (east, north) and 1 / CELL
   lampColour: { value: LAMP_LIGHT.clone().multiplyScalar(LAMP_POWER) },
@@ -61,7 +71,7 @@ const lampLook = {
 };
 
 const LIGHT_GLSL = /* glsl */`
-  uniform sampler2D lampGrid, lampList;
+  uniform sampler2D lampGrid, lampList, lampFar;
   uniform mat4 lampFrom;
   uniform vec3 lampBounds, lampColour;
   uniform float lampStrength;
@@ -79,14 +89,23 @@ const LIGHT_GLSL = /* glsl */`
   vec3 streetLampIrradiance(vec3 world, vec3 nWorld) {
     vec3 p = (lampFrom * vec4(world, 1.0)).xyz;
     vec3 n = normalize(mat3(lampFrom) * nWorld);
-    ivec2 g = ivec2(floor((p.xy - lampBounds.xy) * lampBounds.z));
+    vec2 gridPos = (p.xy - lampBounds.xy) * lampBounds.z;
     ivec2 size = textureSize(lampGrid, 0);
-    if (any(lessThan(g, ivec2(0))) || any(greaterThanEqual(g, size))) return vec3(0.0);
-    ivec2 cell = ivec2(texelFetch(lampGrid, g, 0).rg);
-    int first = cell.x, count = cell.y;
-    float sum = 0.0, bounce = 0.0;
+    if (any(lessThan(gridPos, vec2(0.0))) || any(greaterThanEqual(gridPos, vec2(size)))) return vec3(0.0);
     // what faces up takes none of what the street gives back
     float facing = max(0.0, 1.0 - n.z - 0.25 * max(n.z, 0.0));
+    float wallFactor = ${f(WALL)} + ${f(1 - WALL)} * max(n.z, 0.0);
+    float farT = smoothstep(${f(LIGHT_FAR[0])}, ${f(LIGHT_FAR[1])}, length(world - cameraPosition));
+    vec3 farLight = vec3(0.0);
+    if (farT > 0.0) {
+      vec2 fv = texture2D(lampFar, gridPos / vec2(size)).rg;
+      fv = fv * fv * ${f(FAR_MAX)};
+      farLight = lampColour * lampStrength * (fv.x * wallFactor + fv.y * ${f(BOUNCE / 2)} * facing);
+      if (farT >= 1.0) return farLight;
+    }
+    ivec2 cell = ivec2(texelFetch(lampGrid, ivec2(floor(gridPos)), 0).rg);
+    int first = cell.x, count = cell.y;
+    float sum = 0.0, bounce = 0.0;
     for (int k = 0; k < count; k++) {
       int j = 2 * (first + k);
       vec4 lamp = texelFetch(lampList, ivec2(j % ${LIST_WIDTH}, j / ${LIST_WIDTH}), 0);
@@ -111,8 +130,8 @@ const LIGHT_GLSL = /* glsl */`
       }
     }
     // walls take less than the ground, and a share of what the street takes, back (BOUNCE)
-    return lampColour * lampStrength * (sum * (${f(WALL)} + ${f(1 - WALL)} * max(n.z, 0.0))
-      + bounce * ${f(BOUNCE / 2)} * facing);
+    vec3 nearLight = lampColour * lampStrength * (sum * wallFactor + bounce * ${f(BOUNCE / 2)} * facing);
+    return mix(nearLight, farLight, farT);
   }`;
 
 // Adds the lamps' light to an outdoor MeshLambertMaterial whose fragment shader has its point in
@@ -162,21 +181,47 @@ function lightGrid(rows, count) {
   });
   const entries = cells.reduce((s, c) => s + c.length, 0);
   const grid = new Float32Array(2 * w * h), list = new Float32Array(LIST_WIDTH * Math.ceil(2 * entries / LIST_WIDTH) * 4);
+  const far = new Uint8Array(2 * w * h);
+  const lampGroundJs = (qx, qy, cos, sin, middle, everywhere) => {
+    const ax = -sin * qx + cos * qy, ay = cos * qx + sin * qy - middle;
+    const cx = ax / (everywhere ? 2.2 : 3.4), cy = ay / (everywhere ? 2.2 : 1.8);
+    const ex = ax / (everywhere ? ROUND : LONG), ey = ay / (everywhere ? ROUND : WIDE);
+    const fade = Math.max(0, 1 - (ex * ex + ey * ey)) / (1 + cx * cx + cy * cy);
+    return fade * fade;
+  };
   let at = 0;
   cells.forEach((c, k) => {
     grid.set([at, c.length], 2 * k);
+    const gx = k % w, gy = Math.floor(k / w);
+    let sum = 0, bounce = 0;
     for (const i of c) {
       const { x, y, z, pole, cos, sin, middle, share } = lamps[i];
       list.set([x, y, z + pole, pole, cos, sin, middle, share], 8 * at++);
+      const absShare = Math.abs(share), everywhere = share < 0, h2 = pole * pole;
+      for (let sy = 0.25; sy < 1; sy += 0.5) for (let sx = 0.25; sx < 1; sx += 0.5) {
+        const px = x0 + (gx + sx) * CELL, py = y0 + (gy + sy) * CELL;
+        const dx = px - x, dy = py - y;
+        const lit = lampGroundJs(dx / pole, dy / pole, cos, sin, middle, everywhere);
+        if (lit > 0) {
+          const d2 = dx * dx + dy * dy + h2;
+          sum += absShare * lit * (d2 / h2) * (h2 + NEAR) / (d2 + NEAR);
+          bounce += absShare * Math.sqrt(lit);
+        }
+      }
     }
+    const encode = (v) => Math.min(255, Math.round(Math.sqrt(Math.max(0, v) / FAR_MAX) * 255));
+    far[2 * k] = encode(sum * 0.25);
+    far[2 * k + 1] = encode(bounce * 0.25);
   });
-  const texture = (data, width, height, format) => {
-    const t = new THREE.DataTexture(data, width, height, format, THREE.FloatType);
+  const texture = (data, width, height, format, type = THREE.FloatType) => {
+    const t = new THREE.DataTexture(data, width, height, format, type);
     t.needsUpdate = true;
     return t;
   };
+  const farTex = texture(far, w, h, THREE.RGFormat, THREE.UnsignedByteType);
+  farTex.minFilter = farTex.magFilter = THREE.LinearFilter;
   return { grid: texture(grid, w, h, THREE.RGFormat), list: texture(list, LIST_WIDTH, list.length / 4 / LIST_WIDTH, THREE.RGBAFormat),
-    bounds: new THREE.Vector3(x0, y0, 1 / CELL) };
+    far: farTex, bounds: new THREE.Vector3(x0, y0, 1 / CELL) };
 }
 
 function material(name, options, { shade, extend }) {
@@ -256,13 +301,15 @@ export function createLamps({ url, frame, query = '', shade, extend, invalidate,
         mesh.computeBoundingSphere();
         group.add(mesh);
       }
-      const [cx, cy] = key.split(',').map(Number);
-      chunks.push({ poles, heads, middle: new THREE.Vector3((cx + 0.5) * CHUNK, (cy + 0.5) * CHUNK, 0) });
+      const sphere = heads.boundingSphere.clone();
+      if (poles.boundingSphere) sphere.union(poles.boundingSphere);
+      chunks.push({ poles, heads, sphere });
     }
     group.updateMatrixWorld(true);
-    const { grid, list, bounds } = lightGrid(rows, count);
+    const { grid, list, far, bounds } = lightGrid(rows, count);
     lampLook.lampGrid.value = grid;
     lampLook.lampList.value = list;
+    lampLook.lampFar.value = far;
     lampLook.lampBounds.value.copy(bounds);
     since = performance.now();
     invalidate?.();
@@ -280,10 +327,11 @@ export function createLamps({ url, frame, query = '', shade, extend, invalidate,
       retire();
       if (since === null) return false;
       camLocal.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(lampLook.lampFrom.value);
+      const headFar = night > 0 ? HEAD_FAR_NIGHT : HEAD_FAR_DAY;
       for (const c of chunks) {
-        const away = Math.hypot(camLocal.x - c.middle.x, camLocal.y - c.middle.y);
+        const away = c.sphere.distanceToPoint(camLocal);
         c.poles.visible = away < POLE_FAR;
-        c.heads.visible = away < FAR;
+        c.heads.visible = away < headFar;
       }
       if (up === 1) return false;
       up = Math.min(1, (performance.now() - since) / LIGHT_UP_MS);

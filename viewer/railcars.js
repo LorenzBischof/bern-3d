@@ -643,3 +643,46 @@ function pantograph(geos, x, kind, h) {
     for (const y of [-1, 1]) bar(geos, POLE, [x + s * 0.15 + e, y * 0.55, WIRE - 0.02], [x + s * 0.15 + e, y * 0.82, WIRE - 0.2], 0.035);
   }
 }
+
+// A coarse car body for when the tram or train is far off (transit.js): stacked boxes from the
+// model's paint rows and window bands (lit at night), roof plate, flat bellows and end lamps.
+export function coarseRailGeometry(base, body) {
+  const model = { ...base, ...KINDS[body.kind] };
+  const w = model.width / 2, h = model.height, f = model.floor, half = body.length / 2;
+  const geos = [];
+  const cabFront = body.cab === 'front' || body.cab === 'both', cabRear = body.cab === 'rear' || body.cab === 'both';
+  const colorAt = (rows, z) => (rows.find(([top]) => z <= top) ?? rows.at(-1))[1];
+  const bands = (model.windows ?? []).filter((r) => !r.outside).map((r) => r.z).sort((a, b) => a[0] - b[0]);
+  const cuts = new Set([f, h]);
+  for (const [z0, z1] of bands) { cuts.add(z0); cuts.add(z1); }
+  for (const [top] of model.rows) if (top > f + 0.05 && top < h - 0.05) cuts.add(top);
+  const zs = [...cuts].sort((a, b) => a - b);
+  for (let i = 0; i + 1 < zs.length; i++) {
+    const z0 = zs[i], z1 = zs[i + 1];
+    if (z1 - z0 < 0.02) continue;
+    const mid = (z0 + z1) / 2, win = (model.windows ?? []).find((r) => !r.outside && mid >= r.z[0] && mid <= r.z[1]);
+    if (win) {
+      const bandCol = win.band ?? colorAt(model.rows, mid);
+      loft(geos, [rect(-half, -w, w, z0, z1), rect(half, -w, w, z0, z1)], {
+        side: bandCol, sideLit: [1, 0, 0],
+        capA: cabRear ? GLASS : bandCol, capB: cabFront ? GLASS : bandCol,
+        capLit: cabFront || cabRear ? LIT : PLAIN,
+      });
+    } else {
+      const col = colorAt(model.rows, mid);
+      const capA = cabRear && model.nose?.rows ? colorAt(model.nose.rows, mid) : col;
+      const capB = cabFront && model.nose?.rows ? colorAt(model.nose.rows, mid) : col;
+      loft(geos, [rect(-half, -w, w, z0, z1), rect(half, -w, w, z0, z1)], { side: col, capA, capB });
+    }
+  }
+  box(geos, model.roof, -half, half, -w + 0.08, w - 0.08, h - 0.04, h + 0.02);
+  const gap = model.gap ?? 0, bellows = model.bellowsColours?.[0] ?? DARK;
+  if (gap > 0) for (const sign of [1, -1]) {
+    if (sign > 0 ? cabFront : cabRear) continue;
+    box(geos, bellows, sign * half, sign * (half + gap / 2), -w + 0.1, w - 0.1, f + 0.1, h - 0.15);
+  }
+  const lampZ = Math.max(f + 0.3, 0.9);
+  if (cabFront) box(geos, HEAD, half, half + 0.04, -w + 0.25, w - 0.25, lampZ, lampZ + 0.18, LAMP);
+  if (cabRear) box(geos, TAIL, -half - 0.04, -half, -w + 0.25, w - 0.25, lampZ, lampZ + 0.18, LAMP);
+  return merged(geos);
+}

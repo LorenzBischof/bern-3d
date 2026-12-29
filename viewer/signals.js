@@ -14,6 +14,8 @@ const KINDS = ['mast', 'arm', 'car', 'over', 'foot', 'bike', 'tram', 'box'];   /
 const COLUMNS = 8;
 const CHUNK = 500;   // m
 const FAR = 700;     // m from the camera to a chunk's signals
+// Smaller parts drop out once sub-pixel rather than staying out to FAR with the bright car/overhead heads
+const FAR_BY = { box: 160, bike: 350, foot: 350, mast: 500, arm: 500, tram: 500, car: FAR, over: FAR };
 // seconds: a street's green, then its yellow, and half the cycle later the other street's; what is left
 // between them is for the junction to clear. On foot green begins WALK_FROM later, and yellow is longer.
 export const CYCLE = 64;
@@ -230,10 +232,10 @@ export function createSignals({ url, frame, query = '', shade, extend, invalidat
         mesh.visible = false;
         mesh.computeBoundingSphere();
         group.add(mesh);
-        return [mesh];
+        return [{ mesh, far: FAR_BY[name] ?? FAR }];
       });
       const bounds = new THREE.Sphere();
-      meshes.forEach((mesh, i) => (i ? bounds.union(mesh.boundingSphere) : bounds.copy(mesh.boundingSphere)));
+      meshes.forEach(({ mesh }, i) => (i ? bounds.union(mesh.boundingSphere) : bounds.copy(mesh.boundingSphere)));
       bounds.applyMatrix4(group.matrix);
       // the seconds of the cycle at which one of its lights changes
       const changes = new Set();
@@ -259,10 +261,10 @@ export function createSignals({ url, frame, query = '', shade, extend, invalidat
       eye.setFromMatrixPosition(camera.matrixWorld);
       inView = false;
       for (const c of chunks) {
-        const near = c.bounds.distanceToPoint(eye) < FAR;
-        c.seen = near && view.intersectsSphere(c.bounds);
+        const dist = c.bounds.distanceToPoint(eye);
+        c.seen = dist < FAR && view.intersectsSphere(c.bounds);
         inView ||= c.seen;
-        for (const m of c.meshes) m.visible = near;
+        for (const { mesh, far } of c.meshes) mesh.visible = dist < far;
       }
     },
     // the time of day in seconds; true when that changes a light in view

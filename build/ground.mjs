@@ -311,9 +311,18 @@ export function groundPart(g, list, error) {
 // samples once a pixel: a line of paint or a step's edge would be dots and broken lines from
 // afar. So what is thin for the square (a patch narrower than twice its error) takes the colour of
 // the wider patch round it (`around` in patches), or of that one's while it is thin too, as a
-// texture's smaller mipmap levels average a thin line away into what is round it. The crossings stay: the viewer paints their stripes
-// (crossingPhases). Returns the mesh with those triangles on corners of their own (position,
-// normal, colour, index), or null when nothing is thin.
+// texture's smaller mipmap levels average a thin line away into what is round it. The crossings stay
+// while a stripe is still wider than a pixel (`error < CROSSING_FAR`), where the viewer paints their
+// stripes (crossingPhases); beyond that they bake into their 50/50 mean road+paint colour so their
+// vertices don't stay locked against simplification. Returns the mesh with those triangles on corners
+// of their own (position, normal, colour, index), or null when nothing is thin.
+const CROSSING_FAR = 0.45;
+const crossingMean = (() => {
+  const lin = (c) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4);
+  const srgb = (l) => Math.round(255 * (l <= 0.0031308 ? 12.92 * l : 1.055 * l ** (1 / 2.4) - 0.055));
+  const road = rgb(COVER.Strasse_Weg), paint = rgb(COVER[PAINTED]);
+  return [0, 1, 2].map((k) => srgb(0.5 * (lin(road[k]) + lin(paint[k]))));
+})();
 function thinAway(g, list, index, error) {
   // the patch whose colour a thin one takes: the first wide one round it, or the last one there is
   const target = (p) => {
@@ -321,20 +330,23 @@ function thinAway(g, list, index, error) {
     while (q >= 0 && g.width[q] < 2 * error && g.around[q] >= 0) q = g.around[q];
     return q;
   };
+  const bakeCrossings = error >= CROSSING_FAR;
   const ids = new Map(), position = [], normal = [], colour = [], side = [], out = index.slice();
   let next = g.position.length / 3;
   for (let i = 0; i < list.length; i++) {
     const t = list[i];
-    if (g.width[t] >= 2 * error || g.crossing[t]) continue;
-    const q = target(g.patch[t]);
-    if (q < 0) continue;
+    const bake = bakeCrossings && g.crossing[t];
+    if (!bake && (g.width[t] >= 2 * error || g.crossing[t])) continue;
+    const q = bake ? -2 : target(g.patch[t]);
+    if (!bake && q < 0) continue;
     for (let k = 0; k < 3; k++) {
       const v = index[3 * i + k], key = `${g.tris[3 * t + k]},${g.side[v]},${q}`;
       if (!ids.has(key)) {
         ids.set(key, next++);
         position.push(g.position[3 * v], g.position[3 * v + 1], g.position[3 * v + 2]);
         normal.push(g.normal[3 * v], g.normal[3 * v + 1], g.normal[3 * v + 2]);
-        colour.push(...g.colour.subarray(4 * g.index[3 * q], 4 * g.index[3 * q] + 3), 255);
+        if (bake) colour.push(...crossingMean, 255);
+        else colour.push(...g.colour.subarray(4 * g.index[3 * q], 4 * g.index[3 * q] + 3), 255);
         side.push(g.side[v]);
       }
       out[3 * i + k] = ids.get(key);

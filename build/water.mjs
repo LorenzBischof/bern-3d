@@ -523,11 +523,12 @@ export function waterParts(g, list, error) {
   };
   let tris = [];
   for (let t = 0; t < index.length; t += 3) tris.push([index[t], index[t + 1], index[t + 2]]);
-  // where the profile bends, and the crest and foot
+  // where the profile bends, and the crest and foot; on coarse tiles (error >= 1 m) only crest and foot
   const falls = new Set(points.map((p) => p.fall).filter(Boolean));
   for (const f of falls) {
     const step = (f.foot - f.crest) / (f.levels.length - 1);
-    for (let k = 0; k < f.levels.length; k++) {
+    const cutsAt = error >= 1 && f.levels.length > 2 ? [0, f.levels.length - 1] : Array.from({ length: f.levels.length }, (_, k) => k);
+    for (const k of cutsAt) {
       const x = f.crest + k * step, out = [];
       // an edge is cut where both its ends are on the fall, either side of x: by the edge alone, so
       // that the triangles either side of it (in this square or the next) cut it alike

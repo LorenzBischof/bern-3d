@@ -8,19 +8,33 @@ import { MODELS, vehicle } from '../viewer/vehicles.js';
 const LIVERIES = { 'citaro-g': ['postauto', 'rbs', 'white'] };
 
 test('all vehicles fit in the batch', () => {
-  const made = new Map();
+  const made = new Map(), fineIds = new Set(), coarseIds = new Set();
   for (const name of Object.keys(MODELS)) {
     const own = LIVERIES[name] ?? [name.startsWith('gurtenbahn') ? 'gurtenbahn' : name.startsWith('park') ? 'park' : 'bernmobil'];
-    for (const livery of own) vehicle(`${name} ${livery} 1`, (key, make) => { if (!made.has(key)) made.set(key, make()); return key; });
+    for (const livery of own) {
+      const spec = vehicle(`${name} ${livery} 1`, (key, make) => { if (!made.has(key)) made.set(key, make()); return key; });
+      for (const body of spec.bodies) {
+        assert.ok(body.coarseId && body.coarseId !== body.id, `${name} ${livery} coarseId`);
+        fineIds.add(body.id);
+        coarseIds.add(body.coarseId);
+        const fineTris = made.get(body.id).index.count / 3;
+        const coarseTris = made.get(body.coarseId).index.count / 3;
+        assert.ok(coarseTris > 0 && coarseTris < fineTris, `${body.coarseId}: ${coarseTris} vs fine ${fineTris}`);
+      }
+    }
   }
   const used = { MAX_VERTICES: 0, MAX_INDICES: 0 };
+  let fineVerts = 0, coarseVerts = 0;
   for (const [key, g] of made) {
     used.MAX_VERTICES += g.attributes.position.count;
     used.MAX_INDICES += g.index.count;
+    if (fineIds.has(key)) fineVerts += g.attributes.position.count;
+    if (coarseIds.has(key)) coarseVerts += g.attributes.position.count;
     assert.ok(g.attributes.position.array.every(Number.isFinite), key);
     assert.ok(g.index.array.every((i) => i < g.attributes.position.count), key);
     assert.deepEqual(Object.keys(g.attributes).sort(), ['color', 'lit', 'part', 'position', 'soft'], key);   // or the batch takes none
   }
+  assert.ok(coarseVerts < 0.2 * fineVerts, `coarse ${coarseVerts} >= 20% of fine ${fineVerts}`);
   const source = readFileSync(new URL('../viewer/transit.js', import.meta.url), 'utf8');
   for (const [name, count] of Object.entries(used)) {
     const room = Number(source.match(`${name} = (\\d+)`)[1]);
