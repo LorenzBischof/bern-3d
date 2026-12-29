@@ -107,9 +107,9 @@ cheaper work per object first.
   when switching LODs so nothing flickers, fade features out before culling so
   nothing pops, and skip per-instance close-up state (doors, blinkers, articulated
   poses) while coarse.
-- Give expensive fragment work a distant fast path: when detail textures, normal
-  ripples or per-light loops become sub-pixel, smoothly blend to a cheap fallback
-  (baked coarse irradiance in viewer/lamps.js, flat normal/foam cutoff in
+- Give expensive fragment work a distant fast path: when detail textures, foam
+  patterns or per-light loops become sub-pixel, smoothly blend to a cheap fallback
+  (baked coarse irradiance in viewer/lamps.js, the foam's even share in
   viewer/water.js) and branch past the expensive loop once blended out.
 - Keep 3D Tiles `geometricError` ladders balanced in build/ so high-altitude
   views can stay on coarse overview/preview tiles instead of pulling dense detail

@@ -96,7 +96,7 @@ const extend = (shader, layer) => {
   atmosphere.haze(shader);
 };
 const city = createCity({ url: new URL('tileset.json', location.href).href, tileset: window.tilesetIn,
-  camera, renderer, invalidate, sky: atmosphere.sky, extend });
+  camera, renderer, invalidate, extend });
 scene.add(city.group);
 // A link without vehicles needs neither the timetable nor the vehicle models.
 const transit = options.get('transit') === 'off' ? null : createTransit({
