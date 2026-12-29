@@ -72,7 +72,7 @@ export function simplified(b, error) {
 // on whatever faces up, and the longest reaching hundreds of metres beyond the leaf their middle
 // is in. So unlike a building, a structure is simplified as a shape, before it is coloured (the
 // colour's seams would hold the simplifier back), even in the leaves (to within CLEAN), and cut
-// into the squares its triangles are in, so that no tile's box reaches far beyond its square.
+// along the squares' borders.
 export const CLEAN = 0.01;   // m: ten times finer than the data's own ±10 cm; a railing's post rounds within it
 const UP = 0.7;       // a face is the deck's when its normal is within some 45° of straight up
 const DECK = rgb(COVER.Strasse_Weg);
@@ -111,13 +111,61 @@ function upward(p, a, b, c) {
   return n[1] / (Math.hypot(...n) || 1);
 }
 
-// The structure simplified to within `error` m and coloured, cut into the squares of `size` m
-// (counted from GRID) that its triangles' middles are in: {"i,j": piece}, each piece as a
-// building is (position, colour, index, min, max). Sheets and the rest are simplified each on its
-// own, and of each what faces up, what faces down and the sides. Many of the decks are a sheet whose two sides are
-// cut into triangles differently, so that it isn't found as one: joined at its edge and without a thickness, it can be
-// drawn in to nothing without an error, which made holes in the bridges. A side of its own has an open border, which the
-// simplifier holds. A sheet is drawn both ways; where the parts meet they may part by the error, which a square
+// Cuts triangles along the borders of the squares of `size` m (counted from GRID). `triangle(a, b, c)` gives its parts
+// as [["i,j", corners], ...], each convex and wound as the triangle; `corner(i)` is where a corner is, of the corners
+// `p` or added by a cut. A cut of an edge is made once, so that all the triangles at it meet there.
+function squareCutter(p, size) {
+  const added = [], cuts = new Map(), count = p.length / 3;
+  const origin = [ORIGIN[0] - GRID[0], ORIGIN[1] - GRID[1]];
+  const corner = (i) => (i < count ? p.subarray(3 * i, 3 * i + 3) : added[i - count]);
+  // how many squares east (axis 0) or north (1) of GRID a corner is
+  const along = (i, axis) => ((axis ? -corner(i)[2] : corner(i)[0]) + origin[axis]) / size;
+  const cutAt = (a, b, axis, line) => {
+    if (a > b) [a, b] = [b, a];
+    const key = `${a},${b},${axis},${line}`;
+    if (!cuts.has(key)) {
+      const from = along(a, axis), t = (line - from) / (along(b, axis) - from), [u, v] = [corner(a), corner(b)];
+      const at = [0, 1, 2].map((k) => u[k] + t * (v[k] - u[k]));
+      at[axis ? 2 : 0] = axis ? origin[1] - line * size : line * size - origin[0];
+      cuts.set(key, count + added.push(at) - 1);
+    }
+    return cuts.get(key);
+  };
+  // the polygon in strips between the lines across an axis, as [[strip, polygon], ...]
+  const strips = (polygon, axis) => {
+    const at = polygon.map((i) => along(i, axis)), first = Math.floor(Math.min(...at)), last = Math.ceil(Math.max(...at)) - 1;
+    const parts = [];
+    for (let line = first + 1; line <= last; line++) {
+      const below = [], above = [];
+      for (const [k, a] of polygon.entries()) {
+        const b = polygon[(k + 1) % polygon.length], x = along(a, axis) - line, y = along(b, axis) - line;
+        if (x <= 0) below.push(a);
+        if (x >= 0) above.push(a);
+        if (x * y < 0) {
+          const c = cutAt(a, b, axis, line);
+          below.push(c);
+          above.push(c);
+        }
+      }
+      parts.push([line - 1, below]);
+      polygon = above;
+    }
+    return [...parts, [Math.max(first, last), polygon]];
+  };
+  return {
+    corner,
+    triangle: (a, b, c) => strips([a, b, c], 0).flatMap(([i, strip]) => strips(strip, 1).map(([j, part]) => [`${i},${j}`, part])),
+  };
+}
+
+// The structure simplified to within `error` m and coloured, cut along the borders of the squares of `size` m:
+// {"i,j": piece}, each piece as a building is (position, colour, index, min, max). Cut, not given whole to one of the
+// squares: the triangles, up to hundreds of metres long, differ from one size of square to the next, which would
+// leave holes where squares of two sizes meet. Sheets and the rest are simplified each
+// on its own, and of each what faces up, what faces down and the sides. Many of the decks are a sheet whose two sides
+// are cut into triangles differently, so that it isn't found as one: joined at its edge and without a thickness, it can
+// be drawn in to nothing without an error, which made holes in the bridges. A side of its own has an open border, which
+// the simplifier holds. A sheet is drawn both ways; where the parts meet they may part by the error, which a square
 // is only drawn at when it is less than a pixel (holding their borders kept twice the triangles).
 export function structurePieces(s, error, size) {
   const p = s.position;
@@ -134,24 +182,22 @@ export function structurePieces(s, error, size) {
     ? [...MeshoptSimplifier.simplify(new Uint32Array(part), p, 3, 0, error, ['ErrorAbsolute', 'Prune'])[0]] : []));
   const sheet = shape(s.sheet), tris = shape(s.solid);
   for (let t = 0; t < sheet.length; t += 3) tris.push(sheet[t], sheet[t + 1], sheet[t + 2], sheet[t], sheet[t + 2], sheet[t + 1]);
-  const pieces = new Map();
+  const pieces = new Map(), cut = squareCutter(p, size);
   for (let t = 0; t < tris.length; t += 3) {
-    const [a, b, c] = [tris[t], tris[t + 1], tris[t + 2]];
-    const v = (i, k) => p[3 * i + k];
-    const up = Math.abs(upward(p, a, b, c)) > UP;
-    // the square of the triangle's middle (east, north from the scene's x and z)
-    const e = (v(a, 0) + v(b, 0) + v(c, 0)) / 3, north = -(v(a, 2) + v(b, 2) + v(c, 2)) / 3;
-    const square = `${Math.floor((e + ORIGIN[0] - GRID[0]) / size)},${Math.floor((north + ORIGIN[1] - GRID[1]) / size)}`;
-    if (!pieces.has(square)) pieces.set(square, { egid: s.egid, ids: new Map(), position: [], colour: [], index: [] });
-    const piece = pieces.get(square);
-    for (const i of [a, b, c]) {
-      const id = 2 * i + up;
-      if (!piece.ids.has(id)) {
-        piece.ids.set(id, piece.ids.size);
-        piece.position.push(v(i, 0), v(i, 1), v(i, 2));
-        piece.colour.push(...(up ? [...DECK, 255] : [0, 0, 0, 0]));
-      }
-      piece.index.push(piece.ids.get(id));
+    const up = Math.abs(upward(p, tris[t], tris[t + 1], tris[t + 2])) > UP;
+    for (const [square, corners] of cut.triangle(tris[t], tris[t + 1], tris[t + 2])) {
+      if (!pieces.has(square)) pieces.set(square, { egid: s.egid, ids: new Map(), position: [], colour: [], index: [] });
+      const piece = pieces.get(square);
+      const ids = corners.map((i) => {
+        const id = 2 * i + up;
+        if (!piece.ids.has(id)) {
+          piece.ids.set(id, piece.ids.size);
+          piece.position.push(...cut.corner(i));
+          piece.colour.push(...(up ? [...DECK, 255] : [0, 0, 0, 0]));
+        }
+        return piece.ids.get(id);
+      });
+      for (let k = 2; k < ids.length; k++) piece.index.push(ids[0], ids[k - 1], ids[k]);
     }
   }
   for (const [square, piece] of pieces) {
