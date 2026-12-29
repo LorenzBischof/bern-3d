@@ -30,7 +30,7 @@ import { join } from 'node:path';
 import { MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
 import { CLEAN, readSquare, simplified, structure, structurePieces } from './buildings.mjs';
 import { PAINTED, SKIRT, checkCrossings, coverIndex, finishGround, groundPart, paintedAreas, readGround } from './ground.mjs';
-import { LAND_LEAF, PREVIEW, PREVIEW_ERROR, PREVIEW_SHOWN, landPart, partBox, previewPart, readRegion } from './land.mjs';
+import { LAND_LEAF, OVERVIEW, OVERVIEW_ERROR, OVERVIEW_SHOWN, PREVIEW, PREVIEW_ERROR, PREVIEW_SHOWN, landPart, partBox, previewPart, readRegion } from './land.mjs';
 import { WATER_KINDS, prepareWater, waterParts } from './water.mjs';
 import { prepareBridges } from './bridges.mjs';
 import { GRID, ORIGIN } from './grid.mjs';
@@ -55,8 +55,8 @@ const CITY_STEP = 1 / 256, LAND_STEP = 1 / 16;
 // the largest square of the land round the city with content of its own
 const LAND_COARSEST = 64000;
 // the error of a square's content in m, by its size: twice the size, twice the error; above
-// COARSEST, where there is only the stand-in, as large as the square, so that it is always refined
-const errorOf = (size) => (size === LEAF ? 0 : size === PREVIEW ? PREVIEW_SHOWN : size > COARSEST ? size : 0.25 * size / (2 * LEAF));
+// OVERVIEW, where there is only the stand-in, as large as the square, so that it is always refined
+const errorOf = (size) => (size === LEAF ? 0 : size === PREVIEW ? PREVIEW_SHOWN : size === OVERVIEW ? OVERVIEW_SHOWN : size > COARSEST ? size : 0.25 * size / (2 * LEAF));
 // --area=E-N,...: only these squares of 1 km of tiles/ (their buildings, ground, trees and the
 // rest), for a quick build to develop with (docs/local-preview.md). The land round them, the
 // tracks, vehicles and lamps stay whole; the land stands in for the city's other squares.
@@ -124,7 +124,8 @@ async function build(tilesDir, out, cache, layers) {
     if (!levels.has(size)) {
       const level = new Map();
       for (const s of structures) {
-        for (const [square, piece] of structurePieces(s, size === LEAF ? CLEAN : size === PREVIEW ? PREVIEW_ERROR : errorOf(size), size)) {
+        const err = size === LEAF ? CLEAN : size === PREVIEW ? PREVIEW_ERROR : size === OVERVIEW ? OVERVIEW_ERROR : errorOf(size);
+        for (const [square, piece] of structurePieces(s, err, size)) {
           if (!level.has(square)) level.set(square, []);
           level.get(square).push(piece);
         }
@@ -242,13 +243,13 @@ async function build(tilesDir, out, cache, layers) {
         for (const [g, list] of c.water) water.set(g, [...(water.get(g) ?? []), ...list]);
       }
     }
-    const pieces = size <= COARSEST || size === PREVIEW ? structuresIn(size, i, j) : [];
+    const pieces = size <= COARSEST || size === PREVIEW || size === OVERVIEW ? structuresIn(size, i, j) : [];
     if (!buildings.length && !ground.size && !water.size && !pieces.length && !sculptures.length && !children.length) return null;
     const error = errorOf(size);
     // the content: made from what is in the square, or the stand-in from the land's heights
     const key = size <= COARSEST
       ? ['city', size, i, j, buildings.map(digestOf), parts(ground), parts(water), pieces.map(digestOf), sculptures.map((sc) => digestOf(sc.file))]
-      : size === PREVIEW
+      : size === PREVIEW || size === OVERVIEW
         ? ['preview', size, i, j, buildings.map(digestOf), parts(water), pieces.map(digestOf), landKey, index.ground.kinds, coverKey(size, i, j)]
         : ['stand-in', size, i, j, landKey];
     const content = cache.tile(key, out, () => {
@@ -264,7 +265,8 @@ async function build(tilesDir, out, cache, layers) {
         }
         if (wet.length) meshes.push(waterMesh(wet.map((w) => w.surface)));
         if (size === LEAF) meshes.push(...sculptures.map(sculptureMesh));
-      } else if (size === PREVIEW) {
+      } else if (size === PREVIEW || size === OVERVIEW) {
+        const err = size === OVERVIEW ? OVERVIEW_ERROR : PREVIEW_ERROR;
         const preview = previewPart(region, cover, index.ground.kinds, GRID[0] - ORIGIN[0] + i * size, GRID[1] - ORIGIN[1] + j * size, size, (e, n) => !inCity(e, n));
         if (preview) {
           meshes.push({ name: 'land', ...preview.part, extras: { layer: 'ground' } });
@@ -272,10 +274,10 @@ async function build(tilesDir, out, cache, layers) {
         }
         // without their windows (facades.mjs), which are less than a pixel where the preview is drawn
         const plain = (b) => (b.plain ? { ...b, ...b.plain, window: null, facade: null, facade2: null } : b);
-        const drawn = [...buildings.map((b) => simplified(plain(b), PREVIEW_ERROR)).filter(Boolean), ...pieces];
+        const drawn = [...buildings.map((b) => simplified(plain(b), err)).filter(Boolean), ...pieces];
         if (drawn.length) meshes.push(buildingsMesh(drawn));
         // the water's own surface, as the finer squares draw it
-        const wet = [...water].map(([g, list]) => waterParts(g, list, PREVIEW_ERROR));
+        const wet = [...water].map(([g, list]) => waterParts(g, list, err));
         if (wet.length) meshes.push(waterMesh(wet.map((w) => w.surface)));
       } else {
         const standIn = landPart(region, GRID[0] - ORIGIN[0] + i * size, GRID[1] - ORIGIN[1] + j * size, size, (e, n) => !inCity(e, n));

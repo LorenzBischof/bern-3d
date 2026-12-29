@@ -37,24 +37,21 @@ export function readRegion(dir) {
   };
 }
 
-// The stand-in of a square of PREVIEW m whose south-west corner is (e, n), on the city's ground
-// (not `taken`): a grid of PREVIEW_CELLS a side (some 16 m) at the ground's heights, each corner in
-// the cover's colour averaged over its cell in linear light (4 × 4 samples), as a picture's smaller
-// mipmap. Seen for the seconds the squares of 1 km take to load, some 30 MB for the start view. Not
-// simplified: the colours would go with the corners. Its error is half a cell (PREVIEW_SHOWN): the
-// buildings within PREVIEW_ERROR (at 4 or 8 m their roofs would fold into wedges and spikes), the
-// ground's heights within it where the scan's TIN doesn't step more inside a cell, and its colours
-// blurred over a cell, two pixels where it is drawn at the viewer's error target of a pixel. So far
-// off it is what the viewer draws for good, and close it stands in for the finer squares while
-// they load (the viewer starts with a looser error target, city.js). The water is its own surface,
-// simplified to within the error, over the grid: on the grid alone, in a colour of its own, its
-// banks blurred over a cell, and the colour bled onto the land; under the surface the grid has the
-// cover's colour of the water, not the bed's.
+// The stand-in of a square of PREVIEW m (2 km) or OVERVIEW m (4 km) whose south-west corner is
+// (e, n), on the city's ground (not `taken`): a grid of `cells` a side at the ground's heights,
+// each corner in the cover's colour averaged over its cell in linear light, simplified where height,
+// normal and colour agree so flat uniform regions take few triangles while roads, banks and hills
+// stay sharp. Its error is half a cell (`PREVIEW_SHOWN`, ~3.9 m at 2 km; `OVERVIEW_SHOWN`, ~15.6 m
+// at 4 km), closing the cliff above 1 km tiles so high/distant views draw these instead of 1 km tiles.
 export const PREVIEW = 2000;
-const PREVIEW_CELLS = 128, PREVIEW_SAMPLES = 4;
+const PREVIEW_CELLS = 256, PREVIEW_SAMPLES = 2;
 export const PREVIEW_SHOWN = PREVIEW / PREVIEW_CELLS / 2, PREVIEW_ERROR = 2;
+export const OVERVIEW = 4000;
+const OVERVIEW_CELLS = 128, OVERVIEW_SAMPLES = 4;
+export const OVERVIEW_SHOWN = OVERVIEW / OVERVIEW_CELLS / 2, OVERVIEW_ERROR = 6;
 export function previewPart(region, cover, kinds, e, n, size, taken) {
-  const cells = PREVIEW_CELLS, cell = size / cells;
+  const [cells, samples, error] = size === OVERVIEW ? [OVERVIEW_CELLS, OVERVIEW_SAMPLES, OVERVIEW_ERROR] : [PREVIEW_CELLS, PREVIEW_SAMPLES, PREVIEW_ERROR];
+  const cell = size / cells;
   const lin = (c) => ((c / 255) <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4);
   const srgb = (l) => Math.round(255 * (l <= 0.0031308 ? 12.92 * l : 1.055 * l ** (1 / 2.4) - 0.055));
   const colours = Object.fromEntries(Object.entries(COVER).map(([kk, hex]) => [kk, rgb(hex).map(lin)]));
@@ -64,17 +61,23 @@ export function previewPart(region, cover, kinds, e, n, size, taken) {
     position.push(x, height(x, y), -y);
     normal.push(...normalOf(height, x, y, cell / 2));
     const sum = [0, 0, 0];
-    const S = PREVIEW_SAMPLES;
-    for (let a = 0; a < S; a++) for (let b = 0; b < S; b++) {
-      const hit = cover(x + ((a + 0.5) / S - 0.5) * cell, y + ((b + 0.5) / S - 0.5) * cell);
+    for (let a = 0; a < samples; a++) for (let b = 0; b < samples; b++) {
+      const hit = cover(x + ((a + 0.5) / samples - 0.5) * cell, y + ((b + 0.5) / samples - 0.5) * cell);
       const col = colours[hit ? kinds[hit.kind] : ''] ?? colours[''];
       for (let q = 0; q < 3; q++) sum[q] += col[q];
     }
-    colour.push(...sum.map((v) => srgb(v / (S * S))), 255);
+    colour.push(...sum.map((v) => srgb(v / (samples * samples))), 255);
   });
   if (!index) return null;
   const full = { position: new Float32Array(position), normal: new Float32Array(normal), colour: new Uint8Array(colour) };
-  return { part: skirt(compact(full, index), () => true, SKIRT_LAND + PREVIEW_ERROR) };
+  // Simplify flat, uniform-colour areas while preserving normals and colour boundaries
+  const nv = full.position.length / 3, attrs = new Float32Array(6 * nv);
+  for (let v = 0; v < nv; v++) {
+    attrs[6 * v] = full.normal[3 * v]; attrs[6 * v + 1] = full.normal[3 * v + 1]; attrs[6 * v + 2] = full.normal[3 * v + 2];
+    attrs[6 * v + 3] = full.colour[4 * v] / 255; attrs[6 * v + 4] = full.colour[4 * v + 1] / 255; attrs[6 * v + 5] = full.colour[4 * v + 2] / 255;
+  }
+  const [kept] = MeshoptSimplifier.simplifyWithAttributes(index, full.position, 3, attrs, 6, [0.3, 0.3, 0.3, 0.6, 0.6, 0.6], null, 0, error, ['ErrorAbsolute', 'LockBorder']);
+  return { part: skirt(compact(full, kept), () => true, SKIRT_LAND + error) };
 }
 
 const CELLS = 64, SKIRT_LAND = 4;
@@ -85,14 +88,15 @@ const LAND_ERROR = 0.0005;
 export const LAND_LEAF = 4000;
 
 // The land in a square of `size` m whose south-west corner is (e, n) (LV95 m from ORIGIN): a grid
-// of CELLS cells a side (as the data's points in the smallest), triangles across each cell, but
+// of CELLS cells a side (as the data's points up to 8 km so distant hills simplify to exact 4 m
+// error instead of refining to 4 km leaves, and 256 at 16 km), triangles across each cell, but
 // for the cells on the city's own ground (`taken(e, n)`, by the square of 1 km a cell's middle is in;
 // a cell is never larger than that), and a skirt round what is left, as the land's squares in
 // another detail meet it with other corners, and the city's ground with its own: SKIRT_LAND m, and
 // the error more. Its error: the most a point of the data is off the grid, and what the
 // simplification may take more.
 export function landPart(region, e, n, size, taken) {
-  const cells = size <= LAND_LEAF ? size / region.step : CELLS, cell = size / cells, k = cells + 1;
+  const cells = size <= 2 * LAND_LEAF ? size / region.step : size <= 4 * LAND_LEAF ? 4 * CELLS : CELLS, cell = size / cells, k = cells + 1;
   const heights = new Float64Array(k * k);
   for (let j = 0; j < k; j++) for (let i = 0; i < k; i++) heights[j * k + i] = region.at(e + i * cell, n + j * cell);
   // how far the data is off the triangles: (i, j) to (i+1, j+1) is each cell's diagonal
