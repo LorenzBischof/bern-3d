@@ -6,20 +6,19 @@ import { createControls } from '../viewer/controls.js';
 const W = 800, H = 600;
 const event = (type, data) => Object.assign(new Event(type, { cancelable: true }), data);
 
-// The controls over a flat ground at `level`, with the clock in the test's hands
-function setup(t, { eye = [0, 400, 600], target = [0, 0, 0], level = 0, wait = 0 } = {}) {
+// The controls over a flat ground at `level`, `tower` high in the upper part of the view, with the clock in the test's hands
+function setup(t, { eye = [0, 400, 600], target = [0, 0, 0], level = 0, tower = level, wait = 0 } = {}) {
   let now = 1000;
   t.mock.method(performance, 'now', () => now);
   const canvas = Object.assign(new EventTarget(), { clientWidth: W, clientHeight: H,
     getBoundingClientRect: () => ({ left: 0, top: 0 }), setPointerCapture() {} });
   const camera = new THREE.PerspectiveCamera(50, W / H, 5, 60000);
-  const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), -level);
   const groundAt = (ndc) => {
     const { ray } = new THREE.Raycaster();
     camera.updateMatrixWorld();
     ray.origin.setFromMatrixPosition(camera.matrixWorld);
     ray.direction.set(ndc.x, ndc.y, 0.5).unproject(camera).sub(ray.origin).normalize();
-    return ray.intersectPlane(ground, new THREE.Vector3());
+    return ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), ndc.y > 0.4 ? -tower : -level), new THREE.Vector3());
   };
   // the pick reads the frame drawn after it is asked, and answers after `wait` more; 0 answers at once
   let picks = [];
@@ -58,14 +57,14 @@ function setup(t, { eye = [0, 400, 600], target = [0, 0, 0], level = 0, wait = 0
 }
 const near = (a, b, by, what) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) <= by, `${what}: ${a} is not ${b}`));
 
-test('a drag carries the point along sideways, on a hill too', (t) => {
+test('a drag carries the middle of the view along sideways, on a hill too', (t) => {
   for (const more of [{ pointerType: 'touch' }, { pointerType: 'mouse' }]) {
     for (const level of [0, 250]) {
       const { drag, seen, under, settle, camera } = setup(t, { level });
-      const point = under([300, 400]);
-      drag((s) => [[300 + 250 * s, 400]], more);
+      const point = under([300, 300]);
+      drag((s) => [[300 + 250 * s, 300]], more);
       settle();
-      near(seen(point), [550, 400], 1, 'the point');
+      near(seen(point), [550, 300], 1, 'the point');
       assert.ok(Math.abs(camera.position.y - 400) < 1e-6);
       t.mock.restoreAll();
     }
@@ -83,6 +82,36 @@ test('a drag goes as far forwards as back, glide and all, wherever it begins', (
   for (const m of far) assert.ok(Math.abs(m / far[0] - 1) < 0.02, `${far}`);
   // and as the ground in the middle of the view does under the finger, but for the glide
   assert.ok(far[0] > 300, `${far[0]}`);
+});
+
+test('a drag goes at one speed in all directions, wherever it begins, however tilted the view and past the anchor too', (t) => {
+  for (const [height, back] of [[400, 1], [400, 1200], [400, 4000], [30, 52]]) {
+    const speeds = [[8, 0], [0, 8], [0, -8], [6, 6], [-6, 6]].flatMap(([dx, dy]) => [250, 450, 590].flatMap((y) => {
+      const { send, frame, camera } = setup(t, { eye: [0, height, back] }), at = [400, y], steps = [];
+      send('pointerdown', 0, at);
+      for (let i = 0; i < 60; i++) {
+        const was = camera.position.clone();
+        send('pointermove', 0, [at[0] += dx, at[1] += dy]);
+        frame();
+        steps.push(camera.position.distanceTo(was) / Math.hypot(dx, dy));
+      }
+      t.mock.restoreAll();
+      return steps.slice(20);   // once it has caught up
+    }));
+    assert.ok(Math.min(...speeds) > 0.99 * Math.max(...speeds), `${height}, ${back}: ${Math.min(...speeds)} to ${Math.max(...speeds)}`);
+  }
+});
+
+test('a drag goes as fast whatever is grabbed and wherever the point looked at is', (t) => {
+  // the camera 300 m over the ground, looking in the same direction, at a point on the ground, under it and over it
+  const far = [[0, 0, 400], [0, 320, 168], [0, 320, 100], [250, 250, 400], [-100, -100, 400]].map(([level, tower, y]) => {
+    const { drag, camera } = setup(t, { eye: [0, 300 + level, 0], target: [0, 0, -5 * (300 + level)], level, tower, wait: 2 });
+    drag(() => [[300, y]]);   // until the heights are read
+    drag((s) => [[300 + 200 * s, y]]);
+    t.mock.restoreAll();
+    return -camera.position.x;
+  });
+  for (const m of far) assert.ok(m > 300 && Math.abs(m / far[0] - 1) < 0.02, `${far}`);
 });
 
 test('fingers seen at uneven times move the camera evenly', (t) => {
@@ -213,13 +242,13 @@ test('a flick goes as far when the pick takes longer than it', (t) => {
 });
 
 test('a drag between two frames counts', (t) => {
-  const { send, seen, under, settle, frame } = setup(t), point = under([300, 400]);
-  send('pointerdown', 0, [300, 400]);
-  send('pointermove', 0, [400, 400]);
-  send('pointercancel', 0, [400, 400]);   // and what the system takes over doesn't glide
+  const { send, seen, under, settle, frame } = setup(t), point = under([300, 300]);
+  send('pointerdown', 0, [300, 300]);
+  send('pointermove', 0, [400, 300]);
+  send('pointercancel', 0, [400, 300]);   // and what the system takes over doesn't glide
   frame();
   settle();
-  near(seen(point), [400, 400], 2, 'the point');
+  near(seen(point), [400, 300], 2, 'the point');
 });
 
 test('a pinch glides on alike however its fingers lift', (t) => {
