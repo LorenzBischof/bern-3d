@@ -28,6 +28,11 @@ export function warmMaterials(group, materials, { instanced = false } = {}) {
   };
 }
 
+// How many pixels a metre is large 1 m from the camera, in a picture `height` pixels high. What is left out or simplified
+// from afar goes by this, where it is too small to see, so that zooming never shows a change: something `size` m large
+// is a pixel at size * pixelsPerMetre() m.
+export const pixelsPerMetre = (camera, height) => camera.projectionMatrix.elements[5] * height / 2;
+
 // A noise from 0 to 1 in each pixel (Jimenez's interleaved gradient noise): what dissolves is left out
 // where it is above the share that shows.
 export const DITHER = /* glsl */`

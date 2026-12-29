@@ -1,21 +1,20 @@
 // The traffic signals (source/signals.py makes signals.bin and says its format): masts, arms over the
 // street, heads and request boxes, to the sizes of the city of Bern's manual for them (Handbuch
 // Lichtsignalanlagen V 2.1: "HB"). Each kind of part is one shape, instanced for each CHUNK of the city,
-// culled by the camera, and left out beyond FAR, where a head is less than a pixel wide.
+// culled by the camera, and left out where it is less than a pixel large (SIZE).
 //
 // The lights change with the time (`setTime`) in the order the manual has (HB 23.5): red, red and yellow,
 // green, yellow for vehicles; red, green, yellow for people on foot. How long, and when, isn't known for
 // any junction: each has the same two phases (CYCLE), begun at a time of its own. The street a head is for
 // is green in one and the street across it in the other, with those who walk across the first.
 import * as THREE from 'three';
-import { warmMaterials, loadBinary, fileCount } from './layer.js';
+import { warmMaterials, loadBinary, fileCount, pixelsPerMetre } from './layer.js';
 
-const KINDS = ['mast', 'arm', 'car', 'over', 'foot', 'bike', 'tram', 'box'];   // as in source/signals.py
+// m, each kind's longest side, about; in the order of source/signals.py
+const SIZE = { mast: 3.5, arm: 5, car: 0.8, over: 1.4, foot: 0.8, bike: 0.4, tram: 0.27, box: 0.26 };
+const KINDS = Object.keys(SIZE);
 const COLUMNS = 8;
-const CHUNK = 500;   // m
-const FAR = 700;     // m from the camera to a chunk's signals
-// Smaller parts drop out once sub-pixel rather than staying out to FAR with the bright car/overhead heads
-const FAR_BY = { box: 160, bike: 350, foot: 350, mast: 500, arm: 500, tram: 500, car: FAR, over: FAR };
+const CHUNK = 1000;  // m
 // seconds: a street's green, then its yellow, and half the cycle later the other street's; what is left
 // between them is for the junction to clear. On foot green begins WALK_FROM later, and yellow is longer.
 export const CYCLE = 64;
@@ -232,7 +231,7 @@ export function createSignals({ url, frame, query = '', shade, extend, invalidat
         mesh.visible = false;
         mesh.computeBoundingSphere();
         group.add(mesh);
-        return [{ mesh, far: FAR_BY[name] ?? FAR }];
+        return [{ mesh, size: SIZE[name] }];
       });
       const bounds = new THREE.Sphere();
       meshes.forEach(({ mesh }, i) => (i ? bounds.union(mesh.boundingSphere) : bounds.copy(mesh.boundingSphere)));
@@ -255,16 +254,17 @@ export function createSignals({ url, frame, query = '', shade, extend, invalidat
     // whether any are near and in view, and their lights to be kept going
     get inView() { return inView; },
     // before each frame, with the camera's matrices up to date
-    update(camera) {
+    update(camera, height) {
       retire();
       view.setFromProjectionMatrix(viewMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
       eye.setFromMatrixPosition(camera.matrixWorld);
       inView = false;
+      const pixels = pixelsPerMetre(camera, height);
       for (const c of chunks) {
         const dist = c.bounds.distanceToPoint(eye);
-        c.seen = dist < FAR && view.intersectsSphere(c.bounds);
+        c.seen = dist < SIZE.over * pixels && view.intersectsSphere(c.bounds);
         inView ||= c.seen;
-        for (const { mesh, far } of c.meshes) mesh.visible = dist < far;
+        for (const { mesh, size } of c.meshes) mesh.visible = dist < size * pixels;
       }
     },
     // the time of day in seconds; true when that changes a light in view

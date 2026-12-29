@@ -8,7 +8,7 @@
 // live }. Live, the vehicles move on by themselves, and update says so while any is in view; given
 // the picture's height too, in its pixels, only once that shows (STEP).
 import * as THREE from 'three';
-import { loadBinary, jsonHeader } from './layer.js';
+import { loadBinary, jsonHeader, pixelsPerMetre } from './layer.js';
 import { outdoors } from './city.js';
 import { createSteam } from './steam.js';
 import { vehicle, LEAF, PART, GEAR, SIGN_ASPECT, SIGN_NUMBER } from './vehicles.js';
@@ -18,21 +18,20 @@ import { railPoses } from './rail-motion.js';
 import { slice } from './slice.js';
 
 const VERSION = '';          // set by build/page.sh, as in city.js
-const FAR = 9000;            // m: beyond, even a full-length train is too small to draw
+const COARSE = 0.3;          // px a metre is large, from which down a vehicle is its coarse body: narrower than a pixel
 const STEP = 0.5;            // px a vehicle or its doors move before a new picture: less can't be seen, so far off
                              // half the frames do, and close by it is still every one
 const LAMPS = 4;             // px a metre is large, from which blinkers and brake lights call for one
-const MAX_INSTANCES = 2000;
+const MAX_INSTANCES = 3000;
 // of the models, and their triangles' corners, which tools/vehicles.test.mjs counts: with one that doesn't fit there are no vehicles at all
 export const MAX_VERTICES = 240000, MAX_INDICES = 700000;
 
-// 2D world-space light grid (Forward+ in XZ) for vehicle headlights at night: a 64×64 RGBA8 grid
-// holds up to 4 headlight indices per cell (16 KB), and a 256×2 RGBA32F table holds each light's
+// 2D world-space light grid (Forward+ in XZ) for vehicle headlights at night: an RGBA8 grid
+// holds up to 4 headlight indices per cell, and a 256×2 RGBA32F table holds each light's
 // world origin, range, forward direction and strength (8 KB). Skipped completely by day (hlStrength = 0).
-const HL_GRID = 64;
+const HL_GRID = 256;
 const HL_MAX = 255;
-const HL_FAR = 1800;         // m from camera beyond which ground pools aren't binned
-const HL_CELL_MIN = 8;       // m minimum cell width (covers >= 512 m, bounds cells per beam)
+const HL_CELL_MIN = 8;       // m minimum cell width (covers >= 2048 m, bounds cells per beam)
 const BEAM = {
   bus: { range: 24, power: 1.05 },
   tram: { range: 28, power: 1.15 },
@@ -354,12 +353,9 @@ export function createTransit({ url, city, camera, extend }) {
       await slice();
       const v = vehicle(name, addGeometry);
       const beam = BEAM[v.mode];
-      // a train stands in the middle of its platform, a tram or bus with its front past the stop;
-      // distant vehicles switch to a coarse body once close-up detail is sub-pixel, and drop out by size
-      const coarseAt = v.width < 1.2 ? 80 : v.mode === 'bus' ? 250 : v.mode === 'tram' ? 300 : 350;
-      const far = v.width < 1.2 ? 450 : v.mode === 'bus' ? 3500 : v.mode === 'tram' ? 5500 : v.length < 20 ? 3000 : FAR;
+      // a train stands in the middle of its platform, a tram or bus with its front past the stop
       types.push({ ...v, ahead: v.mode === 'rail' ? v.length / 2 : 4, radius: v.length / 2 + 5,
-        coarseAt, far, beamRange: beam.range, beamPower: beam.power });
+        beamRange: beam.range, beamPower: beam.power });
     }
     // the displays' texts: each line and headsign that a tram or bus shows
     signRow = new Uint16Array(pats);
@@ -591,7 +587,7 @@ export function createTransit({ url, city, camera, extend }) {
     a.coarse = coarse;
   };
 
-  // Scratch list of visible headlights for binning into the 64×64 XZ grid (zero per-frame allocations)
+  // Scratch list of visible headlights for binning into the XZ grid (zero per-frame allocations)
   const hlItems = [];
   let hlCount = 0, lightsDirty = false;
   const rebuildHeadlights = () => {
@@ -601,14 +597,10 @@ export function createTransit({ url, city, camera, extend }) {
       headlightLook.hlStrength.value = 0;
       return;
     }
-    const [camX, camY, camZ] = camera.matrixWorld.elements.slice(12);
     let count = 0, minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
     for (let k = 0; k < activeCount && count < HL_MAX; k++) {
       const a = active[k];
       if (!a.visible || !a.hlOk) continue;
-      const dx = a.hlOx - camX, dy = a.hlOy - camY, dz = a.hlOz - camZ;
-      const maxD = HL_FAR + a.v.beamRange;
-      if (dx * dx + dy * dy + dz * dz > maxD * maxD) continue;
       const ox = a.hlOx, oy = a.hlOy, oz = a.hlOz;
       const fx = a.hlFx, fy = a.hlFy, fz = a.hlFz;
       const range = a.v.beamRange, power = a.v.beamPower;
@@ -677,9 +669,8 @@ export function createTransit({ url, city, camera, extend }) {
   // Whether what is in view looks other than when this last said so: its trips' places on their ways,
   // doors and lamps then (NaN: not in view).
   let drawn = null, drawnCount = 0;
-  const looksOther = (height, inView) => {
+  const looksOther = (scale, inView) => {
     drawn ??= new Float64Array(3 * data.trips.length / 4).fill(NaN);
-    const scale = camera.projectionMatrix.elements[5] * height / 2;   // px a metre is large 1 m away
     let other = inView !== drawnCount || steam.shown;
     for (let k = 0; k < activeCount && !other; k++) {
       const a = active[k], at = 3 * a.trip;
@@ -699,7 +690,7 @@ export function createTransit({ url, city, camera, extend }) {
     return true;
   };
 
-  let shown = 0, cachedDate = null, cachedDay = -1, cachedPrevDay = -1, lastDay = -1, lastSeconds = NaN;
+  let shown = 0, cachedDate = null, cachedDay = -1, cachedPrevDay = -1, lastDay = -1, lastSeconds = NaN, lastScale = 0;
   return {
     group,
     get loading() { return !ready && !failed; },
@@ -712,14 +703,12 @@ export function createTransit({ url, city, camera, extend }) {
       night.value = amount;
       headlightLook.hlStrength.value = hlCount > 0 ? amount : 0;
     },
-    // for debugging: what runs now within FAR, with the middle of each in the scene, which way it
+    // for debugging: what runs now, with the middle of each in the scene, which way it
     // heads, how far its doors are open, its blinkers and brake lights
     vehicles() {
       const out = [];
       for (let k = 0; k < activeCount; k++) {
-        const a = active[k], maxD = FAR + a.v.length;
-        const dx = a.cx - camLocal.x, dy = a.cy - camLocal.y, dz = a.cz - camLocal.z;
-        if (dx * dx + dy * dy + dz * dz > maxD * maxD) continue;
+        const a = active[k];
         const type = data.head.types[data.trips[4 * a.trip + 3]];
         const at = centre.set(a.cx, a.cy, a.cz).applyMatrix4(group.matrixWorld);
         const [doors, blink, brake] = stateOf(a, [0, 0, 0, 0]);
@@ -744,7 +733,9 @@ export function createTransit({ url, city, camera, extend }) {
         cachedPrevDay = wrapDay(cachedDay - 1);
       }
       projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(group.matrixWorld);
-      let viewChanged = lastDay < 0;
+      // without the picture's height, one large enough that nothing shows
+      const scale = pixelsPerMetre(camera, height ?? 4320);
+      let viewChanged = scale !== lastScale;
       if (!viewChanged) {
         const a = projScreen.elements, b = lastProjScreen.elements;
         for (let k = 0; k < 16; k++) if (a[k] !== b[k]) { viewChanged = true; break; }
@@ -752,6 +743,7 @@ export function createTransit({ url, city, camera, extend }) {
       const timeChanged = cachedDay !== lastDay || clock.seconds !== lastSeconds;
       if (!timeChanged && !viewChanged && !lightsDirty) return clock.live && shown > 0 && !height;
       if (viewChanged) {
+        lastScale = scale;
         lastProjScreen.copy(projScreen);
         camLocal.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(inverse);
         frustum.setFromProjectionMatrix(projScreen);
@@ -772,13 +764,13 @@ export function createTransit({ url, city, camera, extend }) {
       let inView = 0, visChanged = false, steaming = null;
       const cx = camLocal.x, cy = camLocal.y, cz = camLocal.z, beamPad = night.value > 0 ? 1 : 0;
       for (let k = 0; k < activeCount; k++) {
-        const a = active[k], v = a.v, maxD = v.far + v.length;
+        const a = active[k], v = a.v, maxD = v.length * scale;   // where it is a pixel long
         const dx = a.cx - cx, dy = a.cy - cy, dz = a.cz - cz, dist2 = dx * dx + dy * dy + dz * dz;
         const want = dist2 <= maxD * maxD
           && (sphere.center.set(a.cx, a.cy, a.cz), sphere.radius = v.radius + beamPad * v.beamRange, frustum.intersectsSphere(sphere));
         if (want) {
           const dist = Math.sqrt(dist2) - v.length / 2;
-          const wantCoarse = a.placed ? (a.coarse ? dist > v.coarseAt * 0.85 : dist > v.coarseAt * 1.15) : dist > v.coarseAt;
+          const wantCoarse = dist > scale / COARSE;
           if (!a.placed) { placeEntry(a, wantCoarse); visChanged = true; }
           else if (a.coarse !== wantCoarse) { release(a); placeEntry(a, wantCoarse); visChanged = true; }
           else if (!a.visible) {
@@ -801,12 +793,11 @@ export function createTransit({ url, city, camera, extend }) {
         }
       }
       if (visChanged) stateTexture.needsUpdate = true;
-      // chosen by how far they are from the camera, so again when it moves, also with the clock held
-      if (timeChanged || visChanged || lightsDirty || (viewChanged && night.value > 0)) rebuildHeadlights();
+      if (timeChanged || visChanged || lightsDirty) rebuildHeadlights();
       steam.update(steaming && steamOf(steaming), camLocal);
       mesh.visible = inView > 0;
       shown = inView;
-      return clock.live && (height ? looksOther(height, inView) : inView > 0);
+      return clock.live && (height ? looksOther(scale, inView) : inView > 0);
     },
   };
 }

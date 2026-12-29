@@ -427,9 +427,10 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
         invalidate();
       }
       this.waterMoving = water.update();
-      rails.update(camera, renderer);
-      const lightingUp = lamps.update(camera);
-      signals.update(camera);
+      const height = size.y;   // from viewChanged()
+      rails.update(camera, height);
+      const lightingUp = lamps.update(camera, height);
+      signals.update(camera, height);
       sunShadows.update(camera);
       const extrasRevealing = trees.update(camera) || lightingUp;
       if (revealStart === null || reveal.value >= 1) return extrasRevealing;

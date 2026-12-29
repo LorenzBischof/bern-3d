@@ -707,7 +707,7 @@ function coarseBodyGeometry(model, body, liveryName) {
   return merged(geos);
 }
 
-// 'model livery units' → { mode, width, length, gap, lampZ, bodies: [{ id, coarseId, length, front, axles, pivots, unit }] }: the bodies of every
+// 'model livery units' → { mode, length, gap, lampZ, bodies: [{ id, coarseId, length, front, axles, pivots, unit }] }: the bodies of every
 // unit, each with what `addGeometry(key, make)` gives for its geometry and the distance from the
 // vehicle's front to its own; where a tram's or train's is carried (railcars.js), if it is. Bodies alike have the same key.
 export function vehicle(type, addGeometry) {
@@ -733,5 +733,5 @@ export function vehicle(type, addGeometry) {
     });
     at += COUPLER;
   }
-  return { mode: model.mode, width: model.width, gap: model.gap ?? 0, runLights: !!model.runLights, opens: model.opens, steam: model.steam, geared: !!model.geared, length: at - COUPLER, lampZ: Math.max(model.floor + 0.3, 0.55) + 0.09, bodies };
+  return { mode: model.mode, gap: model.gap ?? 0, runLights: !!model.runLights, opens: model.opens, steam: model.steam, geared: !!model.geared, length: at - COUPLER, lampZ: Math.max(model.floor + 0.3, 0.55) + 0.09, bodies };
 }
