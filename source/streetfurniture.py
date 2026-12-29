@@ -31,6 +31,7 @@ import shapely.ops
 
 import attractions
 import bernlamps
+import stair_handrails
 from city_ground import ORIGIN, Ground
 from pack import pack
 import osm
@@ -62,7 +63,7 @@ PATHS = {'footway', 'path', 'cycleway', 'steps', 'track'}
 # colours, sRGB
 METAL, DARK, WOOD = (138, 141, 143), (62, 66, 70), (156, 123, 91)
 YELLOW, RED, BIN = (242, 194, 0), (184, 72, 58), (93, 106, 95)
-FILTER = ['n/highway=street_lamp',
+FILTER = ['n/highway=street_lamp', 'w/wikidata=Q1515399',
           'n/amenity=bench,waste_basket,post_box,recycling,bicycle_parking', 'n/emergency=fire_hydrant',
           'n/leisure=picnic_table', 'w/highway=' + ','.join(sorted(ROADS | PATHS | {'pedestrian'})), *attractions.FILTER]
 SOURCES = {
@@ -274,6 +275,8 @@ def main():
     for kind, (e, n), parts in attractions.attractions(nodes, ways, ground, decks):
         if parts:
             sights[math.floor(e / 1000), math.floor(n / 1000)].append((kind, parts))
+    for (e, n), parts in stair_handrails.handrails(nodes, ways, ground):
+        sights[math.floor(e / 1000), math.floor(n / 1000)].append(('handrail', parts))
 
     folder = MADE / 'furniture'
     folder.mkdir(parents=True, exist_ok=True)

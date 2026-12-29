@@ -143,3 +143,11 @@ extracts the stair lines from [swissTLM3D](https://www.swisstopo.admin.ch/dam/de
 bridges and underpasses and gives the cadastral survey and OpenStreetMap priority.
 The survey often has the individual step edges. Elsewhere the build estimates the
 treads from the slope and any mapped step count.
+
+For small surveyed stairs at the Aare, the furniture build assumes a red rail on one
+side. It uses an explicit OpenStreetMap side or absence where mapped and otherwise
+estimates the side from the bank and terrain. Rail heights are guesses, 30 cm by
+default and 92 cm beside the mapped swimming baths (OSM Wikidata Q1515399).
+Where a flight ends at open water, extra treads descend below the estimated river
+level. The [Aare maps linked by the city](https://www.bern.ch/themen/sicherheit/pravention/aare-you-safe/tipps-aareschwimmen/aarekarte)
+can help check entry and exit locations. The model is unsuitable for finding a safe exit.
