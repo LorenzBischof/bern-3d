@@ -120,7 +120,8 @@ def read(path, inside):
         at = [i for i, row in enumerate(rows) if row[0] in near]
         a, b = max(at[0] - 1, 0), min(at[-1] + 1, len(rows) - 1)
         if b > a:
-            kept[trip_id] = trips[trip_id] | {'stops': [(s, arr, dep) for s, arr, dep, _ in rows[a:b + 1]]}
+            # the times only of what is kept: the feed has 40 million
+            kept[trip_id] = trips[trip_id] | {'stops': [(s, seconds(arr), seconds(dep)) for s, arr, dep, _ in rows[a:b + 1]]}
     with z.open('stop_times.txt') as f:
         rows, current = [], None
         reader = csv.reader(io.TextIOWrapper(f, encoding='utf-8-sig', newline=''))
@@ -131,7 +132,7 @@ def read(path, inside):
                 if current is not None:
                     close(current, rows)
                 rows, current = [], r[trip]
-            rows.append((r[stop], seconds(r[arr]), seconds(r[dep]), int(r[seq])))
+            rows.append((r[stop], r[arr], r[dep], int(r[seq])))
         if current is not None:
             close(current, rows)
     repeat(kept, table(z, 'frequencies.txt'), {t: funicular(routes[trip['route']]['operator'])[1] for t, trip in kept.items()
