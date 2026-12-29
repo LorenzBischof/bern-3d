@@ -1,8 +1,8 @@
 // The controls of the map (README.md lists the gestures). Every gesture works on the point of the city
 // under the fingers or the cursor when it began, its anchor: zooming, turning and tilting leave it where
-// it is on the screen, and dragging carries it along sideways. Forwards and back a drag goes at one
-// speed, the middle of the view's: carried along exactly, the city goes the faster the nearer the
-// finger is to the horizon.
+// it is on the screen. A drag moves the city at one speed in all directions, as three.js's MapControls
+// does: what is in the middle of the view keeps up with the finger sideways, but for a view close to the
+// horizon. Carried along exactly, the city would go the faster the nearer the finger is to the horizon.
 // Two fingers do it all at once, as in CesiumJS: their distance zooms, their angle turns, and moving
 // them together turns and tilts as the right mouse button does. Nothing has to be recognized first, nor
 // a finger lifted to go from one to the other. What they do little of beside the rest fades out, as no
@@ -56,6 +56,10 @@ export function createControls(camera, canvas, pick) {
     const far = height > 0 && down * controls.maxDistance > height ? height / down : camera.position.distanceTo(controls.target);
     return raycaster.ray.at(far, new THREE.Vector3());
   }
+  // The height of what is in the middle of the view, for a drag's speed: the last one's until it is read.
+  // Not that of the point looked at, which tilting and zooming take off the ground.
+  let middle = null;
+  const findMiddle = () => pick(new THREE.Vector2(), (point) => { middle = point ? point.y : null; });
   // Give `holder` (a drag or the wheel) an anchor for `at`: the guess now, and the point drawn there
   // once it is read. What was done about the guess stays, as putting it right would be a jump.
   function findAnchor(holder, at) {
@@ -108,10 +112,10 @@ export function createControls(camera, canvas, pick) {
     camera.position.addVectors(anchor, offset);
     axes();
     if (x || y) {
-      const px = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / canvas.clientHeight, wide = Math.max(minDistance, -offset.dot(forward));
-      // the ground's length of a px in the middle of the view, and some for an anchor as high as the camera
-      const long = Math.max(offset.y / Math.max(-forward.y, GRAZING) ** 2, Math.min(wide, 100));
-      camera.position.addScaledVector(right, -x * wide * px).addScaledVector(ahead, y * long * px);
+      // how far away the middle of the view is, which a drag doesn't change
+      const away = Math.max(minDistance, (camera.position.y - (middle ?? controls.target.y)) / Math.max(-forward.y, GRAZING));
+      const px = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / canvas.clientHeight * away;
+      camera.position.addScaledVector(right, -x * px).addScaledVector(ahead, y * px);
     }
     // as far ahead as before but for the zoom: the rain is scaled by it, and would jump
     controls.target.copy(camera.position).addScaledVector(forward, clamp(far, minDistance, maxDistance));
@@ -136,6 +140,7 @@ export function createControls(camera, canvas, pick) {
     const start = read();
     drag = { turning, was: start, trail: [start], rest: pointers.size === 2 && nothing(), recent: [0, 0, 0, 0], stride: 0 };
     left = null;
+    findMiddle();
     findAnchor(drag, start);
   }
   const angleTo = (a, b) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
