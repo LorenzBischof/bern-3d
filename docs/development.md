@@ -235,7 +235,8 @@ result is the folder `public/`.
 
 The buildings, ground, bridges, rails, street furniture, lamps, traffic signals, doors and the timetable (`tiles/made/`) are kept in GitHub's cache between
 runs. `source/make.py` compares what each is made from (its script, pinned Python packages, files and layers it reads) with what it was
-made from last, and makes only what differs: nothing for a change to the viewer, some minutes for the buildings, an hour or so for the ground. A pull
+made from last, and makes only what differs: nothing for a change to the viewer, some minutes for the buildings. Of the ground it makes only the
+squares whose own data has changed (`source/swissground.py`), and all of them when its code has, some 45 minutes. A pull
 request makes its own too, and `main` makes them once more after the merge.
 
 They all have to be there first. `main`'s first run makes them with an empty cache, some two hours with 19 GB of downloads;
@@ -243,7 +244,9 @@ until it is done, pull requests stop at once and say so, and can then be run aga
 runs only when started by hand from the Actions tab.
 
 - **New data at a source** isn't noticed: run the workflow by hand from the Actions tab with `remake`.
-  It downloads all but the laser scan's extracts again, which it keeps.
+  It downloads all but the laser scan's extracts again. Any other run takes the downloads there are from the cache, so
+  that the sources aren't asked for the same file twice: OpenStreetMap and the rest stay as old as the last `remake`.
+  Were the laser scan's extracts ever wrong, delete the `scan-` caches too.
 - **The timetable** is: every morning and on every push to `main` the workflow looks for a new one at
   opentransportdata.swiss (about twice a week there is). When its server is down, the last one stays. A pull
   request keeps the last one made.

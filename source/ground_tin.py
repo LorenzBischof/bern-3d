@@ -35,7 +35,7 @@ import math
 import numpy as np
 import shapely
 from scipy.ndimage import gaussian_filter1d
-from scipy.spatial import Delaunay, cKDTree
+from scipy.spatial import Delaunay, QhullError, cKDTree
 
 from ground_streets import mask
 from swissdata import union
@@ -44,6 +44,7 @@ TOLERANCE = 0.30           # m off the terrain
 TOLERANCE_STREET = 0.08    # m off it on streets and sidewalks
 SHORTEST = 0.05           # m: a breakline's piece isn't split further
 LONGEST = 4               # m: nor is one left longer
+NEAR = 12                 # m round a split that is triangulated again before the whole square is
 SNAP = 0.01               # m: the breaklines' corners are put on a grid this fine
 KERB = 0.10               # m: a usual kerb (swissALTI3D's own, blurred by its 2 m, was 8 cm)
 CROSS_FALL = 0.02         # up away from the street
@@ -58,6 +59,14 @@ def areas_only(geometry):
     as a GeometryCollection with points or lines, whose shapely.boundary is None."""
     parts = [p for p in shapely.get_parts(geometry) if p.geom_type in ('Polygon', 'MultiPolygon')]
     return shapely.MultiPolygon([q for p in parts for q in shapely.get_parts(p)])
+
+
+def are_edges(pieces, triangles, count):
+    """Which pieces (n x 2, the lower of `count` points first) are an edge of a triangle."""
+    a, b = triangles.ravel(), triangles[:, [1, 2, 0]].ravel()
+    edges = np.sort(np.minimum(a, b).astype(np.int64) * count + np.maximum(a, b))
+    wanted = pieces[:, 0] * count + pieces[:, 1]
+    return edges[np.minimum(np.searchsorted(edges, wanted), len(edges) - 1)] == wanted
 
 
 class Tin:
@@ -260,32 +269,56 @@ class Tin:
 
     def conform(self, segments):
         """Triangulate, splitting breakline pieces in the middle until each is an edge; returns how
-        many pieces were left as they are at SHORTEST."""
+        many pieces were left as they are at SHORTEST.
+
+        Most splits only matter round them, and the whole square takes a second to triangulate. A piece that is
+        no edge among some of the points is none among all of them either, so after each split only the points within
+        NEAR of the new ones are triangulated, until that finds no more; then the whole square again, which finds the rest."""
         given_up = set()
         while True:
-            # Qhull's precision depends on the size of the coordinates. The input is a
-            # kilometre square, but LV95 eastings are in the millions of metres.
-            self.tri = Delaunay(self.points - self.origin)
-            s = self.tri.simplices
-            a, b = s.ravel(), s[:, [1, 2, 0]].ravel()
-            count = len(self.points)
-            edges = np.minimum(a, b).astype(np.int64) * count + np.maximum(a, b)
+            self.tri = self.delaunay(self.points)
             active = np.array(sorted(segments - given_up), dtype=np.int64).reshape(-1, 2)
-            missing = active[~np.isin(active[:, 0] * count + active[:, 1], edges)]
-            if not len(missing):
+            lost = ~are_edges(active, self.tri.simplices, len(self.points))
+            if not lost.any():
                 return len(given_up)
-            new = []
-            for i, j in missing:
-                a, b = self.points[i], self.points[j]
-                if np.linalg.norm(b - a) < 2 * SHORTEST:
-                    given_up.add((i, j))
-                    continue
-                m = len(self.points) + len(new)
-                new.append((a + b) / 2)
-                segments.discard((i, j))
-                segments.update({(min(i, m), max(i, m)), (min(m, j), max(m, j))})
-            if new:
-                self.add(np.array(new))
+            # Of four points on one circle either diagonal is right, and fewer points can give the other one: then a piece
+            # is split that needn't be, 14 in the whole city.
+            while lost.any():
+                count, halves = len(self.points), self.split(active[lost], segments, given_up)
+                if not len(halves):
+                    break
+                active = np.concatenate([active[~lost], halves])
+                near = np.isfinite(cKDTree(self.points[count:]).query(self.points, distance_upper_bound=NEAR)[0])
+                number = np.cumsum(near) - 1
+                try:
+                    tri = self.delaunay(self.points[near])
+                except QhullError:   # all in a line
+                    break
+                here = np.flatnonzero(near[active].all(1))
+                lost = np.zeros(len(active), bool)
+                lost[here] = ~are_edges(number[active[here]], tri.simplices, len(number))
+
+    def delaunay(self, points):
+        # Qhull's precision depends on the size of the coordinates. The input is a
+        # kilometre square, but LV95 eastings are in the millions of metres.
+        return Delaunay(points - self.origin)
+
+    def split(self, pieces, segments, given_up):
+        """Split breakline pieces in the middle, but for those at SHORTEST, which are given up; the halves."""
+        new, halves = [], []
+        for i, j in pieces.tolist():
+            a, b = self.points[i], self.points[j]
+            if np.linalg.norm(b - a) < 2 * SHORTEST:
+                given_up.add((i, j))
+                continue
+            m = len(self.points) + len(new)
+            new.append((a + b) / 2)
+            segments.discard((i, j))
+            halves += [(min(i, m), max(i, m)), (min(m, j), max(m, j))]
+        segments.update(halves)
+        if new:
+            self.add(np.array(new))
+        return np.array(halves, dtype=np.int64).reshape(-1, 2)
 
     def ground_heights(self, points):
         """On a kerb its profile, on a street the street's plane, elsewhere the terrain,

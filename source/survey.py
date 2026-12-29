@@ -170,7 +170,7 @@ def objects(box, layer):
 
 def main():
     import shapely
-    from swissdata import CACHE, fetch, municipality
+    from swissdata import CACHE, fetch, municipality, write_index
 
     if len(sys.argv) > 2 or sys.argv[1:2] in (['-h'], ['--help']):
         sys.exit(__doc__)
@@ -206,6 +206,7 @@ def main():
         layers[layer] = sorted(found)
         print(f'{layer}: {len(found)} objects, {sum(len(r) for _, rs in found for r in rs)} corners', file=sys.stderr)
     write(layers)
+    write_index('survey', {}, {'sources': {'Cadastral survey (amtliche Vermessung)': SOURCE}}, replace=True)
     print(f'{FOLDER}: {sum(p.stat().st_size for p in FOLDER.glob("*")) / 2**20:.1f} MB, the survey of {edition}', file=sys.stderr)
 
 

@@ -1,0 +1,63 @@
+"""Tests of which squares swissground.py makes again; no data is needed:
+
+    python3 -m unittest discover -s source -p '*_test.py'"""
+import unittest
+from unittest import mock
+
+import numpy as np
+import shapely
+
+import swissground
+
+SQUARE = (2600, 1200)
+ITEMS = {f'{e}-{n}': (f'alti-{e}-{n}', '') for e in range(2598, 2603) for n in range(1198, 1203)}
+
+
+def ring(e, n, size=5):
+    return [(e, n), (e + size, n), (e + size, n + size), (e, n + size), (e, n)]
+
+
+class MadeFrom(unittest.TestCase):
+    def digest(self, survey=(), stripes=(), scan='scan', items=ITEMS):
+        """Of SQUARE, with the survey's objects (layer, kind, corner) and the crossings' stripes (corners)."""
+        def objects(box, layer):
+            for of, kind, (e, n) in survey:
+                if of == layer and box[0] <= e <= box[2] and box[1] <= n <= box[3]:
+                    yield kind, [ring(e, n)]
+        with (mock.patch.object(swissground, 'survey_objects', objects),
+              mock.patch.object(swissground, 'read_crossings', lambda name: [shapely.Polygon(ring(*s)) for s in stripes
+                                                                             if name == f'{s[0] // 1000}-{s[1] // 1000}']),
+              mock.patch.object(swissground, 'read_markings', lambda name: {p: [] for p in swissground.PAINTS}),
+              mock.patch.object(swissground, 'scanned_ground', lambda reach: (np.zeros((0, 3)), shapely.Polygon())),
+              mock.patch.object(swissground, 'scan_item', lambda sheet: (scan, ''))):
+            return swissground.made_from(SQUARE, swissground.inputs(SQUARE), items)
+
+    def test_what_is_near_counts(self):
+        for name, change in {'land cover': {'survey': [('LCSF', 'Trottoir', (2600500, 1200500))]},
+                             'the next square, near': {'survey': [('LCSF', 'Trottoir', (2601020, 1200500))]},
+                             'steps': {'survey': [('SOLI', 'wichtige_Treppe', (2600500, 1200500))]},
+                             'a bridge': {'survey': [('SOSF', 'Bruecke_Passerelle', (2600500, 1200500))]},
+                             'a crossing': {'stripes': [(2600500, 1200500)]},
+                             'a crossing of the next square, near': {'stripes': [(2601020, 1200500)]},
+                             'a newer scan': {'scan': 'newer'},
+                             'newer heights beside it': {'items': ITEMS | {'2601-1200': ('newer', '')}}}.items():
+            with self.subTest(name):
+                self.assertNotEqual(self.digest(**change), self.digest())
+
+    def test_the_rest_does_not(self):
+        for name, change in {'far': {'survey': [('LCSF', 'Trottoir', (2602500, 1200500))]},
+                             'tracks': {'survey': [('SOLI', 'Bahngeleise', (2600500, 1200500))]},
+                             'a crossing of the next square, far': {'stripes': [(2601500, 1200500)]},
+                             'heights elsewhere': {'items': ITEMS | {'2602-1200': ('newer', '')}}}.items():
+            with self.subTest(name):
+                self.assertEqual(self.digest(**change), self.digest())
+
+    def test_which_squares_there_are_does_not(self):
+        with mock.patch.object(swissground, 'code', lambda name: {'area.py': 'a', 'swissground.py': 'x'}):
+            before = swissground.made_with.__wrapped__()
+        with mock.patch.object(swissground, 'code', lambda name: {'area.py': 'b', 'swissground.py': 'x'}):
+            self.assertEqual(swissground.made_with.__wrapped__(), before)
+
+
+if __name__ == '__main__':
+    unittest.main()

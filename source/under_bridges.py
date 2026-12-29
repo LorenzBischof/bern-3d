@@ -31,7 +31,12 @@ SIDES = ((0, 1), (1, 0), (0, -1), (-1, 0))
 
 def outlines(box, kind):
     """The survey's bridges or tunnels (`kind`) that meet the box, as shapely areas, the smallest first."""
-    found = [area(rings) for k, rings in survey_objects(box, 'SOSF') if k == kind and len(rings[0]) >= 4]
+    return areas_of(survey_objects(box, 'SOSF'), kind)
+
+
+def areas_of(objects, kind):
+    """The areas of a kind among the survey's objects (kind, rings), the smallest first."""
+    found = [area(rings) for k, rings in objects if k == kind and len(rings[0]) >= 4]
     return sorted((p for p in found if not p.is_empty), key=lambda p: p.area)
 
 

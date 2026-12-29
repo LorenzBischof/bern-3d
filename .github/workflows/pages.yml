@@ -55,6 +55,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # an hour of making them would be for nothing
+      - name: the layers in the repository are made for the squares there are
+        run: python3 source/area_test.py
       # the newest there is: this pull request's, else main's
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: restore
@@ -73,22 +76,57 @@ jobs:
         id: stale
         run: nix develop .#data -c python3 source/make.py --stale ${ARGS:+"$ARGS"}
       # The laser scan's extracts, some 1 GB made from 19 GB. The daily run restores them too, as GitHub
-      # drops what nobody asked for in a week.
+      # drops what nobody asked for in a week. A cache is never changed once saved, so when squares are added
+      # the new extracts are saved with the old ones under a new key, and the newest is taken.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: scan
         if: steps.stale.outputs.stale != '' || github.event_name == 'schedule'
         with:
           path: ~/.cache/bern-3d/downloads/swisssurface3d*.npy
-          key: scan-${{ hashFiles('source/scan.py') }}
+          key: scan-${{ hashFiles('source/scan.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: scan-${{ hashFiles('source/scan.py') }}
+      # What else was downloaded, some 1.2 GB, so that the sources are asked for each file once. A `remake` is for
+      # what they have now, and starts without. Not the scans themselves, which are dropped as soon as they are read.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: (steps.stale.outputs.stale != '' || github.event_name == 'schedule') && !inputs.remake
+        with:
+          path: &downloads |
+            ~/.cache/bern-3d/downloads/*
+            !~/.cache/bern-3d/downloads/*.las.zip
+            !~/.cache/bern-3d/downloads/swisssurface3d*.npy
+            !~/.cache/bern-3d/downloads/gtfs_fp*.zip
+            ~/.cache/bern-3d/osm/geofabrik-bern.osm.pbf
+          key: downloads-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: downloads-
+      # apart, as there is a new one twice a week
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: (steps.stale.outputs.stale != '' || github.event_name == 'schedule') && !inputs.remake
+        with:
+          path: ~/.cache/bern-3d/downloads/gtfs_fp*.zip
+          key: timetable-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: timetable-
       - name: make it
         id: make
         if: steps.stale.outputs.stale != ''
         run: nix develop .#data -c python3 -u source/make.py --drop-scan ${ARGS:+"$ARGS"}
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: ${{ always() && steps.make.outputs.scanned == 'true' && github.event_name != 'pull_request' && steps.scan.outputs.cache-hit != 'true' }}
+        if: ${{ always() && steps.make.outputs.scanned == 'true' && github.event_name != 'pull_request' }}
         with:
           path: ~/.cache/bern-3d/downloads/swisssurface3d*.npy
           key: ${{ steps.scan.outputs.cache-primary-key }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ always() && steps.make.outputs.downloaded == 'true' && github.event_name != 'pull_request' }}
+        with:
+          path: *downloads
+          key: downloads-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: keep only the newest timetable
+        if: ${{ always() && steps.make.outputs.timetable == 'true' && github.event_name != 'pull_request' }}
+        run: find ~/.cache/bern-3d/downloads -name 'gtfs_fp*.zip' | sort | head -n -1 | xargs -r rm
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ always() && steps.make.outputs.timetable == 'true' && github.event_name != 'pull_request' }}
+        with:
+          path: ~/.cache/bern-3d/downloads/gtfs_fp*.zip
+          key: timetable-${{ github.run_id }}-${{ github.run_attempt }}
       # also what was made before a layer failed or a newer push stopped this, so that the next run goes on from there
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: ${{ always() && steps.make.outputs.made != '' }}

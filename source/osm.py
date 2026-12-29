@@ -3,7 +3,7 @@
 import os, subprocess, sys
 from pathlib import Path
 
-from swissdata import fetch
+from swissdata import fetch, locked
 
 URL = 'https://download.geofabrik.de/europe/switzerland-latest.osm.pbf'
 FILE = Path.home() / '.cache/bern-3d/osm/geofabrik-bern.osm.pbf'
@@ -17,6 +17,7 @@ def osmium(*args):
         sys.exit('needs osmium: run in `nix develop -c python3 source/...`')
 
 
+@locked('osm')   # downloaded once, though several scripts ask for it
 def extract():
     """The extract's path."""
     if not FILE.exists():

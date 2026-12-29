@@ -10,6 +10,7 @@ Two kinds of data make the city:
   nix develop -c python3 source/make.py
   ```
 
+  Of the ground only the squares are made again whose own data has changed, unless its code has.
   Every download is kept and used again, also with `--remake`, but for the timetable. For newer data at a source,
   delete its files in `~/.cache/bern-3d/downloads` first, then run it with `--remake`.
   The first time takes an hour or more and downloads the laser scan, some 19 GB, kept in `~/.cache/bern-3d/`
@@ -60,7 +61,7 @@ The trees' models (`tiles/tree-models/`) are made once and change only with the 
 `nix develop -c node source/tree_models.mjs` grows them in headless Chrome
 (`$CHROME` names the browser, by default `chromium`).
 
-`--bfs 351` selects the municipality of Bern, with the squares of `BESIDE` in `swissdata.py` (the Gurten). `swissbuildings.py` and `swissground.py` also take a
+`--bfs 351` selects the municipality of Bern, with the squares of `BESIDE` in `area.py` (the Gurten). `swissbuildings.py` and `swissground.py` also take a
 range of squares (`E-N E-N`) to rebuild only those, and `swissground.py` takes `--jobs`, how many to make at once.
 The ground takes a few minutes per square. It reads swissSURFACE3D's point cloud, 120 to 220 MB
 per km² (`scan.py`), and paints the zebra crossings
@@ -100,6 +101,26 @@ nix develop -c python3 source/swissbuildings.py --bfs 351 --photo
 
 Then build the site again ([development.md](development.md#building)): with its cache, the build
 makes again only the tiles of the squares that changed.
+
+## More squares
+
+Which squares there are besides the municipality's own is `BESIDE` in `source/area.py`. The layers in `tiles/made/` follow
+it by themselves, and of the ground only the new squares are made. The others in `tiles/` don't: add the squares, then
+
+```sh
+python3 source/area_test.py
+```
+
+prints the scripts to run, in their order. Each notes in `tiles/index.json` which squares it was made for (`beside`), and
+the test fails, also on GitHub, until all of them have been run. Don't write `beside` by hand. A script run for a range of
+squares leaves it as it is, so finish with `--bfs 351`.
+
+Then look at what no test can tell:
+
+- whether the sources have the new squares at all: the tree register, the shelters, the lamps, the parking spaces and the
+  bridges' model are the city of Bern's and end at its border. Beyond it say so, or find the neighbour's;
+- `source/roofs.txt`: `source/make.py` says how many roofs have no colour (`swissbuildings.py --photo` looks them up);
+- the new squares in the viewer, by day and at night, and the edges where they meet the old ones.
 
 ## The survey
 
