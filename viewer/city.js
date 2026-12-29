@@ -268,11 +268,10 @@ class CityTiles extends TilesRenderer {
   }
 }
 
-// Once the first tiles have dissolved in, the trees in view and the street lamps are asked for alongside
-// the preview's other tiles: they are small beside those, and missed more. The other trees, the full
-// pictures, the tracks and the vehicles wait for the preview at FIRST_ERROR_TARGET (firstView), or
-// FIRST_VIEW_WAIT if it stalls. The page can fetch the tileset
-// alongside the modules and pass the response in as tileset.
+// Once the first tiles have dissolved in, the trees in view, the street lamps and the sun's shadows are asked for
+// alongside the preview's other tiles: they are small beside those, and missed more. The other trees, the full
+// pictures, the tracks and the vehicles wait for the preview at FIRST_ERROR_TARGET (firstView), or FIRST_VIEW_WAIT if it
+// stalls. The page can fetch the tileset alongside the modules and pass the response in as tileset.
 const FIRST_VIEW_WAIT = 20000;   // ms
 export function createCity({ url, tileset, frame = FRAME, hide = new Set(), camera, renderer, invalidate, extend, sky }) {
   let viewIn;
@@ -307,7 +306,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   signals.loaded.catch((e) => console.warn(`no signals: ${e.message}`));
   // the buildings' shadows by day (sun.js)
   const sunShadows = createSunShadows({ url: new URL('shadows/', base).href, query: VERSION || base.search, frame, renderer,
-    invalidate, after: firstView });
+    invalidate, after: firstTiles });
   const materials = { buildings: buildingsMaterial(reveal, extend), ground: groundMaterial(reveal, extend), water: water.material };
   const parkDoors = createParkDoors({ frame, material: materials.buildings });
   parkDoors.setTime(bern(new Date()));

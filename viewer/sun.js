@@ -1,99 +1,92 @@
 // The shadows the buildings throw by day, without drawing the city again from the sun, as a shadow
-// map would for every step the sun or the camera takes. The build has the height of the highest
-// roof in each square metre round the city and in each 8 m of all of it (build/shadows.mjs). From
-// those the GPU works out, for each spot, how high the shadow over it reaches (its ceiling): the
-// highest roof towards the sun, less what the sunlight falls on the way. What is below the
-// ceiling is in the shade.
+// map would for every step the sun or the camera takes. The build has the height of the roofs in cells of
+// 2 m, for all of the city (build/shadows.mjs). From those the GPU works out, for each cell, how high the shadow over
+// it reaches (its ceiling): the highest roof towards the sun, less what the sunlight falls on the way, while that is
+// no more than its building's own height and a little. What is below the ceiling is in the shade.
 //
-// The ceilings are on a grid turned to the sun, so that the way to it is along a row, and the
-// highest of 512 texels takes three passes of 8 (16 half steps, then every 8th and every 64th
-// texel). Two such grids: a fine one of 1 m round where the camera looks, and a coarse one of the
-// whole city beyond. They are made again when the sun has moved, the fine one also once the camera
-// looks somewhere else. Only the buildings throw shadows, each solid up to its roof.
+// There is one grid of ceilings, which stays where it is and has the same cells everywhere, so that neither moving nor
+// zooming changes a shadow. Sharper ones round the camera and coarser ones beyond gave whole walls and roofs another
+// colour as the one took over from the other: with cells of 4 m from 1.5 km on still 6% of the walls' pixels.
+//
+// The grid is in tiles of 500 m, those a shadow may lie in. When the sun has moved, the tiles in view are made again, a
+// few a frame, the others once they come into view or the sun is far from where it was for them. The way to the sun is a line of cells, one step along the axis
+// it is closer to and by the same rounding everywhere, so that the highest of 256 steps takes three passes (8, 8
+// and 4 of them), and a shadow goes on straight from tile to tile. Only the buildings throw shadows, each solid up to
+// its roof.
 import * as THREE from 'three';
 import { jsonHeader, loadGzip } from './layer.js';
 
-const FLOOR = 450, SPAN = 300;        // m above the sea, as in build/shadows.mjs
+const FLOOR = 450, SPAN = 450;        // m above the sea, as in build/shadows.mjs
+const STEPS = 4095, REACH = 8;        // its heights' steps, and m a step of how far below its roof a shadow reaches
+const CELL = 2, SIDE = 250;           // m, and cells a side of a tile
 const ORIGIN = [2600000, 1200000];    // its origin
-const SQUARE = 1000;                  // m, its squares, of 1 m a texel
-const FINE = [1024, 1024], COARSE = [2048, 1152];   // texels of the ceilings
-const AHEAD = 256;                    // m of the fine grid towards the sun kept for what throws the shadows
-const MOVE = 220;                     // m the camera's focus moves before the fine grid follows it
-const BLOCK = 2;                      // squares a side whose heights are on the GPU
-const EDGE = 350;                     // m from the block's edge at which another is loaded
-const KEEP = 16;                      // squares kept in memory once loaded, the BLOCK's on the GPU too
-const GROUND = 540;                   // m above the sea, about, to find where the camera looks
-const FAST = 300;                     // m/s of the focus, from which the coarse shadows have to do
-const HIGH = [2000, 3000];            // m of the eye over the ground between which the fine ones fade out:
-                                      // from there they are a small patch of what is in view
-const RETRY_MS = 10000, LOAD_AGAIN_MS = 60000;
+const FAR = 256;                      // cells towards the sun that are looked at
+const WIDEST = 4;                     // cells that the ceilings are averaged over at most, where a pixel is that large
+const PAD = WIDEST / 2;               // so many cells round a tile are in its ceilings too, so that it goes on into the next
+const EDGE = SIDE + 2 * PAD;          // cells a side of a tile's ceilings
+const AREA = EDGE + FAR;              // cells a side of what a tile's ceilings are made from
+const TILES_A_FRAME = 4;              // made again in a frame
+const OUT = 2;                        // cells out from a wall that its shadow is looked up, past those that its own roof is in
+const FAR_OFF = Math.cos(2.5 * Math.PI / 180);   // the sun moved by this much: ten minutes, so that a tile coming into view hardly changes
+const REVEAL_MS = 250;                // the shadows fade in once, as they are first there
+const LOAD_AGAIN_MS = 60000;
 const f = (v) => v.toFixed(3);        // a float in GLSL
 
-const heightTexture = (data, width, height) => {
-  const t = new THREE.DataTexture(data, width, height, THREE.RGFormat, THREE.UnsignedByteType);
-  t.needsUpdate = true;
-  return t;
-};
-const EMPTY = heightTexture(new Uint8Array(2), 1, 1);
+// whole numbers of 16 bits, a texel each
+const NUMBERS = { format: THREE.RedIntegerFormat, type: THREE.UnsignedShortType };
+const cellTexture = (data, width, height) => Object.assign(
+  new THREE.DataTexture(data, width, height, NUMBERS.format, NUMBERS.type), { needsUpdate: true });
+const NONE = Object.assign(new THREE.DataArrayTexture(new Uint16Array(1), 1, 1, 1), { ...NUMBERS, needsUpdate: true });
 
-// shared by every material that sunShadow changes; `sunShade` 0 (at night, or before the heights
-// are in) skips it all
+// shared by every material that sunShadow changes; `sunShade` 0 (at night, or before the shadows
+// are there) skips it all
 const sunLook = {
-  sunFine: { value: EMPTY },
-  sunCoarse: { value: EMPTY },
+  sunCeilings: { value: NONE },                    // the tiles' ceilings, four to a layer
+  sunTiles: { value: cellTexture(new Uint16Array(1), 1, 1) },   // which of them is where: from 1, 0 for none
+  sunCorner: { value: new THREE.Vector2() },       // the south-west one, in tiles from ORIGIN
   sunFrom: { value: new THREE.Matrix4() },         // the scene to LV95 from ORIGIN
   sunTowards: { value: new THREE.Vector3() },      // to the sun, there
-  sunFineMiddle: { value: new THREE.Vector2() },
-  sunCoarseMiddle: { value: new THREE.Vector2() },
-  sunCoarseStep: { value: new THREE.Vector2(1, 1) },   // m a texel, along and across the sun
-  sunFineIn: { value: 0 },
+  sunRise: { value: 0 },                           // m it rises in a m on the level
+  sunFall: { value: new THREE.Vector2() },         // and in a m east and north
   sunShade: { value: 0 },
 };
 
-// a height in two bytes
+// a ceiling's height in 16 bits, 0 for none
 const HEIGHT_GLSL = /* glsl */`
-  float sunHeight(vec2 bytes) {
-    float v = dot(floor(bytes * 255.0 + 0.5), vec2(256.0, 1.0));
-    return v < 0.5 ? -1e6 : ${f(FLOOR)} + v * ${(SPAN / 65535).toExponential(8)};
-  }`;
+  float sunHeight(highp uint v) { return v == 0u ? -1e6 : ${f(FLOOR)} + float(v) * ${(SPAN / 65535).toExponential(8)}; }`;
 
 const SHADOW_GLSL = /* glsl */`
-  uniform sampler2D sunFine, sunCoarse;
+  uniform highp usampler2DArray sunCeilings;
+  uniform highp usampler2D sunTiles;
   uniform mat4 sunFrom;
   uniform vec3 sunTowards;
-  uniform vec2 sunFineMiddle, sunCoarseMiddle, sunCoarseStep;
-  uniform float sunFineIn, sunShade;
+  uniform vec2 sunCorner, sunFall;
+  uniform float sunRise, sunShade;
   ${HEIGHT_GLSL}
-  // the share of the sun at height z, between the four ceilings round p, within \`soft\` m of each
-  float sunOver(sampler2D ceilings, vec2 p, float z, float soft) {
-    ivec2 i = clamp(ivec2(floor(p - 0.5)), ivec2(0), textureSize(ceilings, 0) - 2);
-    vec2 t = clamp(p - 0.5 - vec2(i), 0.0, 1.0);
-    vec4 c = vec4(sunHeight(texelFetch(ceilings, i, 0).rg), sunHeight(texelFetch(ceilings, i + ivec2(1, 0), 0).rg),
-      sunHeight(texelFetch(ceilings, i + ivec2(0, 1), 0).rg), sunHeight(texelFetch(ceilings, i + ivec2(1), 0).rg));
-    vec4 over = smoothstep(c - soft, c + soft, vec4(z));
-    return mix(mix(over.x, over.y, t.x), mix(over.z, over.w, t.x), t.y);
-  }
   // the share of the sun that reaches a point of the scene on a surface facing n
   float sunReaching(vec3 world, vec3 nWorld) {
-    vec3 n = normalize(mat3(sunFrom) * nWorld);
+    vec3 n = normalize(mat3(sunFrom) * nWorld), p = (sunFrom * vec4(world, 1.0)).xyz;
+    vec2 off = ${f(OUT * CELL)} * n.xy, at = (p.xy + off) / ${f(CELL)} - 0.5, wide = fwidth(p.xy) / ${f(CELL)};
     if (dot(n, sunTowards) <= 0.0) return 1.0;   // turned away, dark anyway
-    vec3 p = (sunFrom * vec4(world, 1.0)).xyz;
-    float along = length(sunTowards.xy), rise = sunTowards.z / along;
-    vec2 to = sunTowards.xy / along, across = vec2(-to.y, to.x);
-    // looked up out from a wall, as far as its own roof can be in the four texels round the point
-    // (√2 to a texel's middle, √½ to its corner): any nearer, sun along the wall left it in stripes
-    vec2 d = p.xy + 2.2 * n.xy - sunFineMiddle;
-    vec2 at = vec2(dot(d, to), dot(d, across)) + ${f(FINE[0] / 2)};
-    vec2 inside = min(at - 8.0, vec2(${f(FINE[0] - AHEAD - 8)}, ${f(FINE[1] - 8)}) - at);
-    float fine = smoothstep(0.0, 32.0, min(inside.x, inside.y)) * sunFineIn;
-    float near = fine > 0.0 ? sunOver(sunFine, at, p.z + 0.25 + 0.15 * rise, 0.22 + 0.35 * rise) : 1.0;
-    if (fine >= 1.0) return near;
-    float texel = max(sunCoarseStep.x, sunCoarseStep.y);
-    d = p.xy + 1.25 * texel * n.xy - sunCoarseMiddle;
-    at = vec2(dot(d, to), dot(d, across)) / sunCoarseStep + vec2(${f(COARSE[0] / 2)}, ${f(COARSE[1] / 2)});
-    float far = any(lessThan(at, vec2(1.0))) || any(greaterThan(at, vec2(${f(COARSE[0] - 2)}, ${f(COARSE[1] - 2)}))) ? 1.0
-      : sunOver(sunCoarse, at, p.z + 0.35 + 0.2 * texel * rise, 0.4 + 0.35 * texel * rise);
-    return mix(far, near, fine);
+    vec2 tile = floor(at / ${f(SIDE)});
+    ivec2 k = ivec2(tile - sunCorner);
+    if (any(lessThan(k, ivec2(0))) || any(greaterThanEqual(k, textureSize(sunTiles, 0)))) return 1.0;
+    int number = int(texelFetch(sunTiles, k, 0).r) - 1;
+    if (number < 0) return 1.0;
+    // between the four cells round it; from so far that a pixel is several cells, four spread over the pixel
+    vec2 i = floor(at), t = at - i;
+    float spread = clamp(floor(max(wide.x, wide.y)), 1.0, ${f(WIDEST)});
+    if (spread > 1.0) t = vec2(0.5);
+    i -= tile * ${f(SIDE)};
+    ivec2 corner = ivec2(number & 1, (number >> 1) & 1) * ${EDGE} + ${PAD};
+    ivec2 a = corner + ivec2(i - floor(0.5 * spread)), b = corner + ivec2(i + ceil(0.5 * spread));
+    int layer = number >> 2;
+    // the ceilings there are higher or lower than at the wall by what the sunlight falls on the way out from it
+    float z = p.z + dot(off, sunFall) + 0.25 + ${f(0.12 * CELL)} * sunRise, soft = 0.22 + ${f(0.22 * Math.sqrt(CELL))} * sunRise;
+    vec4 c = vec4(sunHeight(texelFetch(sunCeilings, ivec3(a, layer), 0).r), sunHeight(texelFetch(sunCeilings, ivec3(b.x, a.y, layer), 0).r),
+      sunHeight(texelFetch(sunCeilings, ivec3(a.x, b.y, layer), 0).r), sunHeight(texelFetch(sunCeilings, ivec3(b, layer), 0).r));
+    vec4 over = smoothstep(c - soft, c + soft, vec4(z));
+    return mix(mix(over.x, over.y, t.x), mix(over.z, over.w, t.x), t.y);
   }`;
 
 // Takes the sun from an outdoor MeshLambertMaterial where it is in the buildings' shadow; before
@@ -108,245 +101,212 @@ export function sunShadow(shader) {
       #include <lights_fragment_end>`);
 }
 
-const pass = (uniforms, body) => new THREE.ShaderMaterial({
-  glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false, uniforms,
+// The build's file: its head, and `heights(cells, width, height, x0, y0)`, which fills `cells` with the heights of the
+// cells from (x0, y0) on, counted from ORIGIN, row by row from the south-west, 0 where there is no roof.
+export function readHeights(buffer) {
+  const { head, at } = jsonHeader(buffer, 'CSUN', 'shadows/heights');
+  if (head.floor !== FLOOR || head.span !== SPAN || head.reach !== REACH || head.cell !== CELL || head.side !== SIDE
+    || head.origin.join() !== ORIGIN.join())
+    throw new Error('shadows/heights.bin: other heights than sun.js reads');
+  const numbers = new Uint16Array(buffer, at), rows = new Map();
+  let k = 0;
+  for (const tile of head.tiles) {
+    const starts = new Uint32Array(SIDE);
+    for (let y = 0; y < SIDE; y++) {
+      starts[y] = k;
+      for (let runs = numbers[k++]; runs; runs--) k += 2 + numbers[k + 1];
+    }
+    rows.set(tile.join(), starts);
+  }
+  return { head, heights(cells, width, height, x0, y0) {
+    cells.fill(0);
+    for (let n = Math.floor(y0 / SIDE); n * SIDE < y0 + height; n++) for (let e = Math.floor(x0 / SIDE); e * SIDE < x0 + width; e++) {
+      const starts = rows.get(`${e},${n}`), left = e * SIDE - x0;
+      if (!starts) continue;
+      for (let y = Math.max(0, y0 - n * SIDE); y < SIDE && n * SIDE + y < y0 + height; y++) {
+        const row = (n * SIDE + y - y0) * width;
+        let k = starts[y];
+        for (let runs = numbers[k++]; runs; runs--) {
+          const from = left + numbers[k++], length = numbers[k++], end = Math.min(length, width - from);
+          for (let i = Math.max(0, -from); i < end; i++) cells[row + from + i] = numbers[k + i];
+          k += length;
+        }
+      }
+    }
+  } };
+}
+
+// Each pass takes, for a cell, the highest of the ceilings before it at `count` steps of `stride` cells towards the sun.
+// The first takes the build's heights. Between the passes a ceiling's height is in the upper 16 bits, and in the lower how
+// many 256ths of a m its shadow may still fall. The last leaves the height alone.
+const sweepMaterial = () => new THREE.ShaderMaterial({
+  glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false,
+  uniforms: { before: { value: null }, area: { value: new THREE.Vector2() }, from: { value: new THREE.Vector2() }, to: { value: new THREE.Vector2() },
+    fall: { value: 0 }, stride: { value: 1 }, count: { value: 8 }, first: { value: true }, last: { value: false } },
   vertexShader: 'void main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }',
   fragmentShader: /* glsl */`
-    out vec4 result;
-    uniform float fall;   // m the sunlight falls in a texel
+    out highp uint result;
+    uniform highp usampler2D before;
+    uniform vec2 area, from, to;   // the cell from ORIGIN that \`before\` starts at, the pixel's in it, and the way to the sun
+    uniform float fall;            // m the sunlight falls in a step
+    uniform int stride, count;
+    uniform bool first, last;
     ${HEIGHT_GLSL}
-    ${body}
     void main() {
-      float v = floor(clamp((highest() - ${f(FLOOR)}) / ${f(SPAN)}, 0.0, 1.0) * 65535.0 + 0.5);
-      result = vec4(vec2(floor(v / 256.0), mod(v, 256.0)) / 255.0, 0.0, 1.0);
+      ivec2 p = ivec2(gl_FragCoord.xy + from);
+      bool east = abs(to.x) >= abs(to.y);
+      vec2 way = east ? to : to.yx;
+      int turn = way.x > 0.0 ? 1 : -1, u = turn * (east ? p.x + int(area.x) : p.y + int(area.y));
+      float slope = way.y / abs(way.x), here = floor(float(u) * slope);
+      // The highest and how far it may still fall. A shadow ends where it has fallen past its building's reach: the hills throw none, so one from a
+      // house on the Gurten would lie on the valley with nothing to be seen that throws it. The reach goes with the
+      // highest, so a lower house's shadow behind a hillside one's may be cut short.
+      vec2 best = vec2(-1e6, 0.0);
+      for (int k = 0; k < count; k++) {
+        int d = k * stride;
+        ivec2 q = ivec2(turn * d, int(floor(float(u + d) * slope) - here));
+        highp uint v = texelFetch(before, p + (east ? q : q.yx), 0).r;
+        if (v == 0u) continue;
+        vec2 found = first ? vec2(${f(FLOOR)} + float(v >> 4) * ${(SPAN / STEPS).toExponential(8)}, float(v & 15u) * ${f(REACH)})
+          : vec2(sunHeight(v >> 16), float(v & 65535u) / 256.0);
+        found -= float(d) * fall;
+        if (found.x > best.x && found.y >= 0.0) best = found;
+      }
+      highp uint v = uint(clamp((best.x - ${f(FLOOR)}) / ${f(SPAN)}, 0.0, 1.0) * 65535.0 + 0.5);
+      result = v == 0u || last ? v : v << 16 | uint(best.y * 256.0);
     }`,
 });
 
-// `after` is waited for before the heights are downloaded, and `setSun` for the sun to be up.
+// `after` is waited for before the heights are downloaded, and `setSun` for the sun to be up. They are asked for before
+// more tiles: shadows that come long after the houses change the colour of whole walls and roofs.
 export function createSunShadows({ url, query = '', frame, renderer, invalidate, after }) {
   const from = sunLook.sunFrom.value.makeTranslation(-ORIGIN[0], -ORIGIN[1], 0).multiply(frame.clone().invert());
-  // the first pass: from the heights, 16 half steps towards the sun, the block's where it has them
-  const first = pass({
-    fall: { value: 0 }, block: { value: Array(BLOCK * BLOCK).fill(EMPTY) }, city: { value: EMPTY }, blockCorner: { value: new THREE.Vector2() },
-    cityCorner: { value: new THREE.Vector2() }, cell: { value: 1 }, useBlock: { value: false },
-    middle: { value: new THREE.Vector2() }, size: { value: new THREE.Vector2() }, texel: { value: new THREE.Vector2() },
-    to: { value: new THREE.Vector2() },
-  }, /* glsl */`
-    uniform sampler2D block[${BLOCK * BLOCK}], city;
-    uniform vec2 blockCorner, cityCorner, middle, size, texel, to;
-    uniform float cell;
-    uniform bool useBlock;
-    float roof(vec2 p) {
-      ivec2 i = ivec2(floor(p - blockCorner));
-      if (useBlock && all(greaterThanEqual(i, ivec2(0))) && all(lessThan(i, ivec2(${BLOCK * SQUARE})))) {
-        ivec2 square = i / ${SQUARE}, t = i % ${SQUARE};
-        // a square without buildings is EMPTY, a texel of no height
-        ${[...Array(BLOCK * BLOCK).keys()].map((k) => `if (square == ivec2(${k % BLOCK}, ${Math.floor(k / BLOCK)}))
-          return all(lessThan(t, textureSize(block[${k}], 0))) ? sunHeight(texelFetch(block[${k}], t, 0).rg) : -1e6;`).join('\n        ')}
-      }
-      i = ivec2(floor((p - cityCorner) / cell));
-      return all(greaterThanEqual(i, ivec2(0))) && all(lessThan(i, textureSize(city, 0))) ? sunHeight(texelFetch(city, i, 0).rg) : -1e6;
-    }
-    float highest() {
-      vec2 d = (gl_FragCoord.xy - 0.5 * size) * texel, p = middle + d.x * to + d.y * vec2(-to.y, to.x);
-      float h = -1e6;
-      for (float k = 0.5; k <= 8.0; k += 0.5) h = max(h, roof(p + k * texel.x * to) - k * fall);
-      return h;
-    }`);
-  const next = pass({ fall: { value: 0 }, before: { value: null }, stride: { value: 8 } }, /* glsl */`
-    uniform sampler2D before;
-    uniform int stride;
-    float highest() {
-      ivec2 p = ivec2(gl_FragCoord.xy);
-      float h = -1e6;
-      for (int k = 0; k < 8 && p.x < textureSize(before, 0).x; k++, p.x += stride)
-        h = max(h, sunHeight(texelFetch(before, p, 0).rg) - float(k * stride) * fall);
-      return h;
-    }`);
-  const screen = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3)), first);
-  screen.frustumCulled = false;
-  const camera = new THREE.Camera();
-
-  // one of the two grids: its ceilings, and a second target the passes go through
-  const grid = (size) => {
-    const [ceilings, between] = [0, 1].map(() => new THREE.WebGLRenderTarget(...size, { format: THREE.RGFormat,
-      minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false }));
-    return { size, ceilings, between, dirty: true };
-  };
-  let fine = null, coarse = null;
-  function sweep({ size, ceilings, between }, middle, texel, useBlock) {
-    const u = first.uniforms, target = renderer.getRenderTarget();
-    const along = Math.hypot(towards.x, towards.y);
-    u.fall.value = next.uniforms.fall.value = towards.z / along * texel.x;
-    u.to.value.set(towards.x, towards.y).divideScalar(along);
-    u.size.value.set(...size);
-    u.middle.value.copy(middle);
-    u.texel.value.copy(texel);
-    u.useBlock.value = useBlock;
-    const draw = (material, into) => {
-      screen.material = material;
-      renderer.setRenderTarget(into);
-      renderer.render(screen, camera);
-    };
-    draw(first, ceilings);
-    next.uniforms.before.value = ceilings.texture;
-    next.uniforms.stride.value = 8;
-    draw(next, between);
-    next.uniforms.before.value = between.texture;
-    next.uniforms.stride.value = 64;
-    draw(next, ceilings);
-    renderer.setRenderTarget(target);
-  }
-
   const towards = sunLook.sunTowards.value;   // to the sun, in LV95
+  const targets = { ...NUMBERS, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false };
+  const material = sweepMaterial(), camera = new THREE.Camera();
+  const screen = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3)), material);
+  screen.frustumCulled = false;
+
   let share = 0;        // how much of the shadows to show, 0 with the sun down
+  let tiles = null;     // [{ e, n, number, box in the scene, sun: where it was when its ceilings were made }]
+  let heights, cells, roofs, between, ceilings;
   // heights that failed are asked for again as setSun is called, LOAD_AGAIN_MS later at the earliest,
   // without the view counting as loading
-  let head = null, asked = false, retryAt = 0, waiting = false;
+  let asked = false, retryAt = 0, waiting = false;
   function load() {
     asked = true;
     waiting = !retryAt;
-    Promise.resolve(after).then(() => loadGzip(`${url}heights.bin.gz${query}`)).then((buffer) => {
-      const file = jsonHeader(buffer, 'CSUN', 'shadows/heights');
-      if (file.head.floor !== FLOOR || file.head.span !== SPAN) throw new Error('shadows/heights.bin: other heights than sun.js reads');
-      first.uniforms.city.value = heightTexture(new Uint8Array(buffer, file.at), ...file.head.size);
-      first.uniforms.cityCorner.value.set(...file.head.corner);
-      first.uniforms.cell.value = file.head.cell;
-      fine = grid(FINE);
-      coarse = grid(COARSE);
-      head = file.head;
-      // `waiting` goes on until the first block is in
+    Promise.resolve(after).then(() => loadGzip(`${url}heights.bin.gz${query}`, 'high')).then((buffer) => {
+      const file = readHeights(buffer), found = file.head.tiles;
+      if (!found.length) return;
+      heights = file.heights;
+      cells = new Uint16Array(AREA * AREA);
+      roofs = cellTexture(cells, AREA, AREA);
+      between = [0, 1].map(() => new THREE.WebGLRenderTarget(AREA, AREA, { ...targets, type: THREE.UnsignedIntType }));
+      ceilings = new THREE.WebGLArrayRenderTarget(2 * EDGE, 2 * EDGE, Math.ceil(found.length / 4), targets);
+      const [low, high] = [Math.min, Math.max].map((most) => [0, 1].map((k) => most(...found.map((tile) => tile[k]))));
+      const width = high[0] - low[0] + 1, numbers = new Uint16Array(width * (high[1] - low[1] + 1));
+      tiles = found.map(([e, n], number) => {
+        numbers[(n - low[1]) * width + e - low[0]] = number + 1;
+        const west = ORIGIN[0] + e * SIDE * CELL, south = ORIGIN[1] + n * SIDE * CELL, size = SIDE * CELL;
+        const box = new THREE.Box3(new THREE.Vector3(west, south, FLOOR), new THREE.Vector3(west + size, south + size, FLOOR + SPAN)).applyMatrix4(frame);
+        return { e, n, number, box, sun: null };
+      });
+      sunLook.sunTiles.value = cellTexture(numbers, width, high[1] - low[1] + 1);
+      sunLook.sunCorner.value.set(...low);
+      sunLook.sunCeilings.value = ceilings.texture;
     }).catch((e) => {
       console.warn(`no sun shadows: ${e.message}`);
-      waiting = asked = false;
+      asked = false;
       retryAt = performance.now() + LOAD_AGAIN_MS;
-    }).finally(() => invalidate?.());
-  }
-
-  // the heights of the BLOCK × BLOCK squares round the focus, a texture each. They go to the GPU one
-  // a frame, as all at once held a frame up for 75 ms, and the block is changed once they are there.
-  const squares = new Map();   // the last used last
-  let blockAt = null, blockWanted = '', coming = null;
-  async function square(name) {
-    if (!head.squares.includes(name)) return EMPTY;
-    const texture = squares.get(name) ?? heightTexture(new Uint8Array(await loadGzip(`${url}${name}.bin.gz${query}`)), SQUARE, SQUARE);
-    squares.delete(name);
-    squares.set(name, texture);
-    return texture;
-  }
-  async function loadBlock(e, n) {
-    const wanted = `${e},${n}`;
-    if (wanted === blockWanted) return;
-    blockWanted = wanted;
-    waiting = true;
-    try {
-      const textures = await Promise.all([...Array(BLOCK * BLOCK).keys()].map((k) => square(`${e + k % BLOCK}-${n + Math.floor(k / BLOCK)}`)));
-      if (wanted === blockWanted) coming = { wanted, textures, sent: 0, corner: [e * SQUARE - ORIGIN[0], n * SQUARE - ORIGIN[1]] };
-    } catch (error) {
-      if (wanted !== blockWanted) return;
-      console.warn(`sun shadows: ${error.message}`);
+    }).finally(() => {
       waiting = false;
-      // the coarse ones meanwhile
-      setTimeout(() => { if (wanted === blockWanted) { blockWanted = ''; invalidate?.(); } }, RETRY_MS);
-    }
-    invalidate?.();
-  }
-  function sendBlock() {
-    if (coming.sent < coming.textures.length) {
-      renderer.initTexture(coming.textures[coming.sent++]);
       invalidate?.();
-      return;
-    }
-    const { wanted, textures, corner } = coming, block = first.uniforms.block;
-    for (const t of block.value) if (t !== EMPTY && !textures.includes(t)) t.dispose();   // off the GPU
-    block.value = textures;
-    blockAt = first.uniforms.blockCorner.value.set(...corner);
-    for (const [name, t] of squares) {
-      if (squares.size <= KEEP) break;
-      if (textures.includes(t)) continue;
-      t.dispose();
-      squares.delete(name);
-    }
-    fine.dirty = true;
-    coming = null;
-    if (wanted === blockWanted) waiting = false;   // else the next is on its way
+    });
   }
 
-  // where the camera looks at the ground, but no farther off than its height tells: from near the
-  // ground what is close by matters, however far the view goes
-  const eye = new THREE.Vector3(), look = new THREE.Vector3(), looksAt = new THREE.Vector2(), focus = new THREE.Vector2(Infinity, 0);
-  let followed = 0, seen = 1;   // when follow last ran, and how much of the fine shadows to show
-  function follow(camera) {
-    eye.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(from);
-    camera.getWorldDirection(look).transformDirection(from);
-    const height = Math.max(eye.z - GROUND, 20);
-    const far = Math.min(look.z < 0 ? height / -look.z : Infinity, 4 * height + 300);
-    const now = performance.now(), wasX = looksAt.x, wasY = looksAt.y;
-    looksAt.set(eye.x + look.x * far, eye.y + look.y * far);
-    const speed = Math.hypot(looksAt.x - wasX, looksAt.y - wasY) / Math.max(now - followed, 1) * 1000;
-    followed = now;
-    seen = 1 - Math.min(Math.max((height - HIGH[0]) / (HIGH[1] - HIGH[0]), 0), 1);
-    // the squares and the fine grid would be behind before they are drawn, and the uploads hold up
-    // the frames: once it is slower
-    if (blockAt && speed > FAST) { invalidate?.(); return; }
-    if (!seen) { waiting = false; return; }
-    const off = blockAt ? Math.max(Math.abs(looksAt.x - blockAt.x - BLOCK * SQUARE / 2), Math.abs(looksAt.y - blockAt.y - BLOCK * SQUARE / 2)) : Infinity;
-    if (off > BLOCK * SQUARE / 2 - EDGE)
-      loadBlock(...[looksAt.x + ORIGIN[0], looksAt.y + ORIGIN[1]].map((v) => Math.round(v / SQUARE) - BLOCK / 2));
-    if (!(focus.distanceTo(looksAt) < MOVE)) {
-      focus.copy(looksAt);
-      fine.dirty = true;
-    }
+  // a tile's ceilings
+  function sweep(tile) {
+    const u = material.uniforms, most = Math.max(Math.abs(towards.x), Math.abs(towards.y));
+    // what they are made from reaches from it towards the sun
+    const west = towards.x < 0 ? FAR : 0, south = towards.y < 0 ? FAR : 0;
+    u.area.value.set(tile.e * SIDE - PAD - west, tile.n * SIDE - PAD - south);
+    heights(cells, AREA, AREA, u.area.value.x, u.area.value.y);
+    roofs.needsUpdate = true;
+    u.to.value.copy(towards);
+    u.fall.value = towards.z / most * CELL;
+    const draw = (before, stride, count, into, layer) => {
+      u.before.value = before;
+      u.stride.value = stride;
+      u.count.value = count;
+      u.first.value = before === roofs;
+      u.last.value = into === ceilings;
+      renderer.setRenderTarget(into, layer);
+      renderer.render(screen, camera);
+    };
+    u.from.value.set(0, 0);
+    draw(roofs, 1, 8, between[0]);
+    draw(between[0].texture, 8, 8, between[1]);
+    const x = (tile.number & 1) * EDGE, y = ((tile.number >> 1) & 1) * EDGE;
+    u.from.value.set(west - x, south - y);
+    ceilings.viewport.set(x, y, EDGE, EDGE);
+    draw(between[1].texture, 64, FAR / 64, ceilings, tile.number >> 2);
+    tile.sun = towards.clone();
   }
 
-  const middle = new THREE.Vector2(), texel = new THREE.Vector2(1, 1), sunNow = new THREE.Vector3();
+  const frustum = new THREE.Frustum(), seen = new THREE.Matrix4(), eye = new THREE.Vector3(), sunNow = new THREE.Vector3();
+  let making = false, shownAt = 0;   // whether there are tiles still to be made, and when they were first shown
+  // how close to where it is the sun was for a tile, as a cosine
+  const fit = (tile) => (tile.sun ? tile.sun.dot(towards) : -1);
   return {
-    // the heights for the view still to come
-    get loading() { return waiting && share > 0; },
-    // whether they are drawn, in full detail where the camera looks
-    get shown() { return sunLook.sunShade.value > 0 && sunLook.sunFineIn.value > 0; },
+    // the heights or the shadows of the view still to come
+    get loading() { return share > 0 && (waiting || making); },
+    // whether they are drawn
+    get shown() { return sunLook.sunShade.value > 0; },
     // the direction to the sun in the scene, and its altitude in degrees
     setSun(dir, deg) {
       sunNow.copy(dir).transformDirection(from);
-      // close to the horizon, where the shadows are longer than the grids reach, they fade out;
+      // close to the horizon, where the shadows are longer than FAR, they fade out;
       // straight overhead there are none
       const t = Math.min(Math.max((deg - 0.2) / 2.3, 0), 1);
       share = Math.hypot(sunNow.x, sunNow.y) > 1e-3 ? t * t * (3 - 2 * t) : 0;
       if (!share) sunLook.sunShade.value = 0;
       else if (sunNow.dot(towards) < 0.9999995) {   // 0.06°
         towards.copy(sunNow);
-        if (coarse) fine.dirty = coarse.dirty = true;
+        const along = Math.hypot(towards.x, towards.y);
+        sunLook.sunRise.value = towards.z / along;
+        sunLook.sunFall.value.copy(towards).multiplyScalar(towards.z / along ** 2);
+        making = !!tiles;
       }
       if (share && !asked && performance.now() >= retryAt) load();
       invalidate?.();
     },
     // before each frame, with the camera's matrices up to date
     update(camera) {
-      if (!share || !head) return;
-      follow(camera);
-      if (coming) sendBlock();
-      if (coarse.dirty) {
-        const { corner, size, cell } = head, half = size.map((s) => s * cell / 2), along = Math.hypot(towards.x, towards.y);
-        const x = Math.abs(towards.x / along), y = Math.abs(towards.y / along);
-        middle.set(corner[0] + half[0], corner[1] + half[1]);
-        // the whole city, turned
-        texel.set(2 * (half[0] * x + half[1] * y + 128) / COARSE[0], 2 * (half[0] * y + half[1] * x + 128) / COARSE[1]);
-        sweep(coarse, middle, texel, false);
-        sunLook.sunCoarse.value = coarse.ceilings.texture;
-        sunLook.sunCoarseMiddle.value.copy(middle);
-        sunLook.sunCoarseStep.value.copy(texel);
-        coarse.dirty = false;
-      }
-      if (fine.dirty && blockAt && seen) {
-        const along = Math.hypot(towards.x, towards.y);
-        middle.set(focus.x + towards.x / along * AHEAD / 2, focus.y + towards.y / along * AHEAD / 2);
-        sweep(fine, middle, texel.set(1, 1), true);
-        sunLook.sunFine.value = fine.ceilings.texture;
-        sunLook.sunFineMiddle.value.copy(middle);
-        fine.dirty = false;
-      }
-      sunLook.sunFineIn.value = blockAt ? seen : 0;
-      sunLook.sunShade.value = share;
+      if (!share || !tiles) return;
+      const old = tiles.filter((tile) => !tile.sun?.equals(towards));
+      if (old.length) {
+        frustum.setFromProjectionMatrix(seen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+        eye.setFromMatrixPosition(camera.matrixWorld);
+        const inView = old.filter((tile) => frustum.intersectsBox(tile.box));
+        // those in view, the farthest off first and of the same the nearest; then the others that are far off or were never
+        // made, so that they are there when the view gets to them
+        const next = inView.length ? inView.sort((a, b) => fit(a) - fit(b) || a.box.distanceToPoint(eye) - b.box.distanceToPoint(eye))
+          : old.filter((tile) => fit(tile) < FAR_OFF);
+        const target = renderer.getRenderTarget(), { autoClear } = renderer;
+        renderer.autoClear = false;
+        for (const tile of next.slice(0, TILES_A_FRAME)) sweep(tile);
+        renderer.setRenderTarget(target);
+        renderer.autoClear = autoClear;
+        making = next.length > TILES_A_FRAME || old.some((tile) => fit(tile) < FAR_OFF);
+        // no redraw is asked for until all in view are there
+        if (inView.length && inView.length <= TILES_A_FRAME) invalidate?.();
+        if (!shownAt && inView.some((tile) => !tile.sun)) return;
+      } else making = false;
+      shownAt ||= performance.now();
+      const shade = share * Math.min((performance.now() - shownAt) / REVEAL_MS, 1);
+      if (shade !== sunLook.sunShade.value) invalidate?.();
+      sunLook.sunShade.value = shade;
     },
   };
 }

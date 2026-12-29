@@ -56,7 +56,7 @@ export function installStorage() {
   });
   const sizes = new Map();
   for (const [bytes, names] of [
-    [1, 'R8 RED'], [2, 'RG8 R16F DEPTH_COMPONENT16'], [3, 'RGB RGB8 SRGB8 DEPTH_COMPONENT24'],
+    [1, 'R8 RED'], [2, 'RG8 R16F R16UI DEPTH_COMPONENT16'], [3, 'RGB RGB8 SRGB8 DEPTH_COMPONENT24'],
     [4, 'RGBA RGBA8 SRGB8_ALPHA8 RG16F R32F R32UI R11F_G11F_B10F DEPTH24_STENCIL8 DEPTH_COMPONENT32F'],
     [6, 'RGB16F'], [8, 'RGBA16F RG32F DEPTH32F_STENCIL8'], [16, 'RGBA32F'],
   ]) for (const name of names.split(' ')) sizes.set(proto[name], bytes);
