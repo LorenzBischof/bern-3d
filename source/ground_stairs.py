@@ -13,6 +13,9 @@ Sources combined (without duplicating any stair):
 Architectural rules:
 - Each stair is decomposed and solved from the whole object inside the square's margin before
   clipping to the 1 km square, so two squares meet seamlessly at the exact same step heights.
+- Surveyed areas that share an edge are one stair: those without step edges between the flights are flat
+  landings, and narrow strips on which the steps end are cheek walls.
+- An OpenStreetMap stair along a surveyed path is as wide as the path; any other ends at the street.
 - Steps within a flight are strictly horizontal, monotonic and evenly spaced in height.
 - Synthesized stairs (surveyed without SOLI, OSM or TLM) follow Blondel's rule (2R + T ~ 63 cm,
   target riser 16.5 cm, min tread 26 cm), align cuts square to the stair's straight walls or
@@ -26,7 +29,8 @@ from pathlib import Path
 
 import numpy as np
 import shapely
-from scipy.sparse import lil_matrix
+from scipy.sparse import coo_matrix, lil_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import spsolve
 from scipy.spatial import cKDTree
 from shapely.ops import polygonize
@@ -35,6 +39,7 @@ from swissdata import to_lv95, union
 
 SNAP = 0.01              # m: coordinate snap grid (matches ground_tin.py)
 EXTEND = 0.03            # m: extend SOLI endpoints to close mm-scale digitization gaps
+MAX_GAP = 0.5            # m: further than this from the next edge, a SOLI endpoint is meant to be loose
 MIN_CELL_AREA = 0.02     # m²: ignore degenerate sliver polygons from polygonize
 MIN_EDGE_LEN = 0.08      # m: minimum shared step-edge length between adjacent treads
 MIN_RISER = 0.025        # m: below this height difference, treat adjacent cells as flush
@@ -42,19 +47,26 @@ MIN_STAIR_DROP = 0.15    # m: leave nearly flat polygons on the smooth ground TI
 TARGET_RISER = 0.165     # m: estimated outdoor riser height
 MIN_TREAD = 0.26         # m: architectural minimum tread depth (Blondel 2R + T ~ 63 cm)
 MAX_RISER = 0.22         # m: architectural maximum synthesized riser height
-CHEEK_WIDTH = 0.65       # m: narrow flank strip touching >= 4 treads is a sloped cheek wall
+CHEEK_WIDTH = 0.65       # m: narrow flank strip on whose side >= 4 treads end is a sloped cheek wall
 CHEEK_NEIGHBORS = 4
-CHEEK_DROP = 0.60        # m: minimum elevation span along a cheek-wall strip
 CHEEK_RAISE = 0.10       # m: stone coping height above adjacent treads on surveyed cheek walls
 DEFAULT_WIDTH = 1.3      # m: usual park/footpath stair width when unmapped (a guess)
 URBAN_WIDTH = 1.8        # m: usual urban/sidewalk stair width when unmapped (a guess)
 URBAN_COVER = {'Trottoir', 'uebrige_befestigte', 'Verkehrsinsel'}
 TLM_WIDTHS = {'1m Weg': 1.2, '2m Weg': 2.0, '3m Strasse': 2.6, '4m Strasse': 3.2, '6m Strasse': 4.0}
-EXCLUDED_COVER = {'Gebaeude', 'Strasse_Weg', 'Bahn', 'Wasserbecken',
+STREET = 'Strasse_Weg'
+EXCLUDED_COVER = {'Gebaeude', 'Bahn', 'Wasserbecken',
                   'Gewaesser_stehendes', 'Gewaesser_fliessendes'}
 TURN_ANGLE_DEG = 25.0    # deg: split multi-segment OSM/TLM stairs into straight flights + landing
 MAX_FLIGHT_STEPS = 18    # insert an intermediate landing on longer synthesized flights
 FLIGHT_CHUNK = 16        # steps per flight between synthesized landings
+SHARED_EDGE = 0.3        # m: surveyed areas with this much edge in common are one stair
+LANDING_LENGTH = 4.5     # m: a surveyed area without step edges that is longer than this
+LANDING_DROP = 1.2       # m: and falls this much is a flight whose edges are missing, and one this
+                         # far over or under its neighbours doesn't belong to them
+ON_PATH = 0.7            # share of an OSM stair's line on a surveyed street or path: the path is the stair
+PAINT_CLEAR = 1.0        # m: more than between a crossing's stripes, so that no step is left between them
+MAX_PATH = 5.0           # m: a wider street than this doesn't give the stair's width
 
 
 def read_osm_steps(path):
@@ -143,9 +155,38 @@ def _clean_poly(rings):
     return max(parts, key=lambda q: q.area) if parts else None
 
 
-def collect_stairs(reach, survey_sosf, survey_soli, land_covers, osm_steps=(), tlm_stairs=()):
+def path_sides(line, street):
+    """How far the surveyed path that a stair's line runs on reaches to its (right, left), the medians along
+    it; None where the line isn't on a path (ON_PATH), or on one too wide to be the stair (MAX_PATH)."""
+    if line.intersection(street).length < ON_PATH * line.length:
+        return None
+    sides = []
+    coords = np.asarray(line.coords, float)[:, :2]
+    for a, b in zip(coords, coords[1:]):
+        length = math.hypot(*(b - a))
+        if length < 0.1:
+            continue
+        across = np.array([a[1] - b[1], b[0] - a[0]]) / length   # to the left
+        for t in np.linspace(0, 1, max(2, math.ceil(length)) + 1)[1:-1]:
+            at = a + t * (b - a)
+            if not shapely.intersects_xy(street, *at):
+                continue
+            here = []
+            for side in (-1, 1):
+                ray = shapely.LineString([at, at + side * MAX_PATH * across])
+                hit = shapely.get_parts(ray.intersection(street))
+                here.append(max((h.length for h in hit if h.distance(shapely.Point(at)) < SNAP), default=0.0))
+            sides.append(here)
+    if not sides:
+        return None
+    right, left = np.median(sides, axis=0)
+    return (float(right), float(left)) if 0.6 <= right + left <= MAX_PATH else None
+
+
+def collect_stairs(reach, survey_sosf, survey_soli, land_covers, osm_steps=(), tlm_stairs=(), paint=()):
     """Collect mutually disjoint stair specs intersecting `reach`: survey SOSF+SOLI first, then
-    non-overlapping outdoor OSM steps, then non-overlapping swissTLM3D stairs.
+    non-overlapping outdoor OSM steps, then non-overlapping swissTLM3D stairs. These two keep PAINT_CLEAR off
+    the street's `paint` (areas): where it has crossings or parking spaces, no steps are.
     Returns list of dicts: {poly, soli, osm_line, step_count, width, source}."""
     reach_box = shapely.box(*reach)
     specs = []
@@ -187,7 +228,7 @@ def collect_stairs(reach, survey_sosf, survey_soli, land_covers, osm_steps=(), t
             for idx in soli_tree.query(poly, predicate='intersects'):
                 line = soli_lines[idx]
                 inter = line.intersection(poly)
-                if inter.length > 0.05 and not poly.boundary.contains(inter):
+                if inter.length > 0.05 and not shapely.buffer(poly.boundary, EXTEND).contains(inter):
                     hits.append(line)
         step_count, osm_line = None, None
         if osm_tree is not None:
@@ -203,7 +244,10 @@ def collect_stairs(reach, survey_sosf, survey_soli, land_covers, osm_steps=(), t
         return specs
 
     # Exclusion area for synthesized OSM / TLM stairs: buildings, roads, water, rail, and all prior stairs
+    street = union(land_covers.get(STREET, []))
+    paint = [p for p in paint if shapely.intersects(p, reach_box)]
     excl_parts = [union(land_covers[k]) for k in EXCLUDED_COVER if k in land_covers and land_covers[k]]
+    excl_parts.extend(shapely.buffer(paint, PAINT_CLEAR))
     if not taken_union.is_empty:
         excl_parts.append(taken_union)
     excluded = shapely.union_all(excl_parts) if excl_parts else shapely.Polygon()
@@ -236,9 +280,18 @@ def collect_stairs(reach, survey_sosf, survey_soli, land_covers, osm_steps=(), t
             outside = shapely.difference(line, existing_buf)
             if outside.length < 0.7 * line.length:
                 return
+        # not swissTLM3D's, whose lines run on over the paths between the flights
+        on_path = source == 'osm' and line.intersection(street).length >= ON_PATH * line.length
+        sides = path_sides(line, street) if on_path and width is None else None
         w = infer_width(line, width)
-        raw_poly = shapely.buffer(line, w / 2, cap_style='flat', join_style='mitre', mitre_limit=2.0)
-        poly = shapely.difference(raw_poly, excluded) if not excluded.is_empty else raw_poly
+        poly = shapely.buffer(line, w / 2, cap_style='flat', join_style='mitre', mitre_limit=2.0)
+        if sides:   # the path's width on it, the usual one where the stair goes on beyond
+            filled = shapely.buffer(line, max(sides), cap_style='flat', join_style='mitre', mitre_limit=2.0)
+            poly = shapely.union(shapely.intersection(filled, street), shapely.difference(poly, street))
+            w = max(w, 2 * max(sides))
+        elif not on_path:
+            poly = shapely.difference(poly, street)
+        poly = shapely.difference(poly, excluded)
         for part in _as_polygons(poly):
             if part.area < 0.8:
                 continue
@@ -271,21 +324,75 @@ def collect_stairs(reach, survey_sosf, survey_soli, land_covers, osm_steps=(), t
     return specs
 
 
-def _extend_lines(lines, tol=EXTEND):
-    out = []
-    for line in lines:
-        coords = list(line.coords)
-        if len(coords) < 2:
+def join_surveyed(specs, surface_fn):
+    """The specs with the surveyed areas that share an edge joined to one stair, so that its heights are solved
+    together. The survey often has each flight, landing and side wall of a stair as an area of its own. One without
+    step edges beside one that has them is a landing or a wall, not a flight to make up steps for, unless it is
+    long and steep (LANDING_LENGTH, LANDING_DROP), or lies at the foot of the others rather than at their level."""
+    surveyed = [s for s in specs if s.get('source', 'survey') == 'survey']
+    polys = [s['poly'] for s in surveyed]
+    if not polys:
+        return specs
+    tree = shapely.STRtree(polys)
+    near = [[] for _ in polys]
+    for i, j in zip(*tree.query(polys, predicate='dwithin', distance=SNAP)):
+        if i < j and shapely.buffer(polys[i], SNAP).intersection(polys[j].boundary).length >= SHARED_EDGE:
+            near[i].append(int(j))
+            near[j].append(int(i))
+    stepped = [len(s['soli']) >= 2 for s in surveyed]
+
+    def separate(i):
+        if stepped[i]:
+            return False
+        edges = {line for j in near[i] for line in surveyed[j]['soli']}
+        if sum(shapely.dwithin(polys[i], line, 2 * EXTEND) for line in edges) >= CHEEK_NEIGHBORS:
+            return False   # a wall beside the steps
+        corners = np.asarray(polys[i].minimum_rotated_rectangle.exterior.coords)
+        long = np.linalg.norm(np.diff(corners[:3], axis=0), axis=1).max()
+        if long > LANDING_LENGTH and _cell_ext_drop(polys[i], surface_fn) > LANDING_DROP:
+            return True
+        level = _sample_cells_heights([polys[i]], surface_fn)[0]
+        beside = [part for j in near[i] if stepped[j] for part in _as_polygons(shapely.buffer(polys[i], 0.6).intersection(polys[j]))]
+        return bool(beside) and np.abs(_sample_cells_heights(beside, surface_fn) - level).min() > LANDING_DROP
+    alone = [separate(i) for i in range(len(polys))]
+    pairs = np.array([(i, j) for i in range(len(polys)) for j in near[i] if not alone[i] and not alone[j]], int).reshape(-1, 2)
+    count, label = connected_components(coo_matrix((np.ones(len(pairs)), pairs.T), shape=(len(polys),) * 2))
+    out = [s for s in specs if s.get('source', 'survey') != 'survey']
+    for one in range(count):
+        group = np.flatnonzero(label == one)
+        whole = shapely.union_all([polys[k] for k in group], grid_size=SNAP)
+        if len(group) == 1 or not any(stepped[k] for k in group) or whole.geom_type != 'Polygon':
+            out.extend(surveyed[k] for k in group)
             continue
-        nc = list(coords)
-        for idx, nb in ((0, 1), (-1, -2)):
-            p = np.array(coords[idx][:2], float)
-            q = np.array(coords[nb][:2], float)
-            v = p - q
-            L = math.hypot(v[0], v[1])
-            if L > 1e-6:
-                nc[idx] = (float(p[0] + tol * v[0] / L), float(p[1] + tol * v[1] / L))
-        out.append(shapely.LineString(nc))
+        # each edge once, also where it runs through two of the areas
+        edges = list(dict.fromkeys(line for k in group for line in surveyed[k]['soli']))
+        out.append({**surveyed[group[0]], 'poly': whole, 'soli': edges, 'parts': [polys[k] for k in group], 'osm_line': None, 'step_count': None})
+    return out
+
+
+def _extend_lines(lines, outlines):
+    """The step edges, longer by EXTEND at both ends, and by up to MAX_GAP where one ends short of the `outlines` or
+    another edge: an edge with a loose end divides nothing, and its steps would become one."""
+    tree = shapely.STRtree([*outlines, *lines])
+    out = []
+    for k, line in enumerate(lines):
+        coords = np.asarray(line.coords, float)[:, :2]
+        ends = []
+        for p, q in ((coords[0], coords[1]), (coords[-1], coords[-2])):
+            length = math.hypot(*(p - q))
+            if length < 1e-6:
+                ends.append(p)
+                continue
+            ahead = (p - q) / length
+            others = [i for i in tree.query(shapely.Point(p), predicate='dwithin', distance=MAX_GAP) if i != len(outlines) + k]
+            near = shapely.union_all(tree.geometries.take(others))
+            gap = EXTEND
+            if not shapely.dwithin(near, shapely.Point(p), EXTEND):
+                hit = shapely.LineString([p, p + MAX_GAP * ahead]).intersection(near)
+                if not hit.is_empty:
+                    gap += hit.distance(shapely.Point(p))
+            ends.append(p + gap * ahead)
+        out.append(shapely.LineString([ends[0], *coords[1:-1], ends[1]]))
     return out
 
 
@@ -327,8 +434,8 @@ def _cell_ext_drop(cell, surface_fn):
 
 
 def _adjacency(cells):
-    """Return `(step_edges, all_edges)` as pairs (i, j) with i < j where cells share >= MIN_EDGE_LEN.
-    `all_edges` includes every touching pair (so risers/side faces seal cleanly with no gaps).
+    """Return `(step_edges, all_edges)`: pairs (i, j) with i < j where cells share >= MIN_EDGE_LEN, and
+    all of them as (i, j, shared length). `all_edges` includes every touching pair (so risers/side faces seal cleanly with no gaps).
     `step_edges` excludes short side-end touches (e.g., a 35 cm tread end touching a flanking terrace
     when the tread's real nosings are several metres long), while never isolating any cell."""
     n = len(cells)
@@ -349,7 +456,6 @@ def _adjacency(cells):
                 max_e[i] = L
             if L > max_e[j]:
                 max_e[j] = L
-    all_edges = [(i, j) for i, j, _ in elens]
     step_edges = [
         (i, j) for i, j, L in elens
         if not (L < 0.85 and (L < 0.35 * max_e[i] or L < 0.35 * max_e[j]))
@@ -368,7 +474,7 @@ def _adjacency(cells):
                 if (i, j) not in step_set:
                     step_edges.append((i, j))
                     step_set.add((i, j))
-    return step_edges, all_edges
+    return step_edges, elens
 
 
 def _flight_cut_positions(L, dz, width, step_count=None):
@@ -596,8 +702,8 @@ def decompose_stair(spec, surface_fn):
     poly, soli = spec['poly'], spec['soli']
     cells = []
     if len(soli) >= 2:
-        ext = _extend_lines(soli, EXTEND)
-        net = shapely.union_all([poly.boundary, *ext], grid_size=SNAP)
+        outlines = [p.boundary for p in spec.get('parts', [poly])]
+        net = shapely.union_all([*outlines, *_extend_lines(soli, outlines)], grid_size=SNAP)
         cells = [c for c in polygonize(net) if poly.contains(c.representative_point()) and c.area >= MIN_CELL_AREA]
 
     if len(cells) < 2:
@@ -609,15 +715,17 @@ def decompose_stair(spec, surface_fn):
 
     # Detect long narrow cheek-wall strips that flank a flight of steps
     _, all_edges = _adjacency(cells)
-    deg = np.zeros(len(cells), int)
-    for i, j in all_edges:
-        deg[i] += 1
-        deg[j] += 1
+    # how many others end on each one's side: a tread between two walls touches four cells too, but the next treads
+    # along its whole length
+    span = [math.dist(b[:2], b[2:]) for b in shapely.bounds(cells)]
+    ends = np.zeros(len(cells), int)
+    for i, j, shared in all_edges:
+        ends[i] += shared < 0.5 * span[i]
+        ends[j] += shared < 0.5 * span[j]
     treads, cheeks = [], []
     for idx, c in enumerate(cells):
         width = 2.0 * c.area / c.length if c.length > 0 else 0.0
-        if (deg[idx] >= CHEEK_NEIGHBORS and width < CHEEK_WIDTH
-                and _cell_ext_drop(c, surface_fn) > CHEEK_DROP):
+        if ends[idx] >= CHEEK_NEIGHBORS and width < CHEEK_WIDTH:
             cheeks.append(c)
         else:
             treads.append(c)
@@ -760,7 +868,7 @@ def solve_step_heights(treads, surface_fn):
 
     if float(z.max() - z.min()) < MIN_STAIR_DROP:
         return None
-    if not any(abs(z[j] - z[i]) >= MIN_RISER for i, j in all_edges):
+    if not any(abs(z[j] - z[i]) >= MIN_RISER for i, j, _ in all_edges):
         return None
     return z
 
@@ -888,7 +996,7 @@ def build_stairs_mesh(specs, tin, box, kinds_map, kerb_down=0.05):
 
     # 1. Solve every stair WHOLE (over reach) before clipping to box
     solved = []
-    for spec in specs:
+    for spec in join_surveyed(specs, surface_fn):
         if not spec['poly'].intersects(square):
             continue
         treads, cheeks = decompose_stair(spec, surface_fn)
