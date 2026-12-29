@@ -116,6 +116,23 @@ for (const far of [64, 80]) test(`a park railway's tunnel of ${far - 40} m is op
   assert.ok(end > 50 && end < 54, `${end}`);
 });
 
+test('a wide joined park railway arch keeps its voussoirs on the opening profile', () => {
+  const TOP = 502.4, rows = [[0, ROAD], [40, ROAD], [41, TOP], [63, TOP], [64, ROAD], [100, ROAD]], raw = [], tris = [];
+  for (const [x, h] of rows) raw.push(x * 1000, 0, h * 1000, x * 1000, ACROSS * 1000, h * 1000);
+  for (let i = 0; i + 1 < rows.length; i++) tris.push(2 * i, 2 * i + 2, 2 * i + 3, 2 * i, 2 * i + 3, 2 * i + 1);
+  const ground = { raw: Int32Array.from(raw), tris: Uint32Array.from(tris), cover: new Uint8Array(tris.length / 3), e0: 0, n0: 0 };
+  const track = (seen, n, ...xs) => xs.map((x) => [x, n, ROAD, seen]);
+  const tracks = [30, 30.5].flatMap((n) => [track(1, n, 0, 40), track(0, n, 40, 64), track(1, n, 64, 100)]);
+  const { mouths, buildings } = prepareTunnels([ground], parkTunnels({ meta: tracks.flatMap(() => [3, 3]), tracks }), [0, 0], [], tracks);
+  const m = mouths.find((x) => x.d[0] > 0.5);
+  assert.ok(m && m.width > m.height * 0.9, `expected wide joined mouth, got width=${m?.width}`);
+  const crown = builtTriangles(buildings[mouths.indexOf(m)]).flat()
+    .filter(([e, n]) => Math.abs(e - (m.e - m.wall - 0.04)) < 1e-3 && Math.abs(n - m.n) < 1e-3)
+    .map(([, , z]) => z - m.z);
+  assert.ok(crown.length > 0);
+  assert.ok(Math.abs(Math.min(...crown) - m.height) < 1e-3, `inner crown ${Math.min(...crown)} != ${m.height}`);
+});
+
 test('park railway tunnel doors follow weekday and weekend opening hours', () => {
   // 2026-07-01 is a Wednesday (13:30–16:00), 2026-07-04 is a Saturday (10:30–16:00)
   assert.equal(parkRailwayOpen('2026-07-01', 12 * 3600), false);

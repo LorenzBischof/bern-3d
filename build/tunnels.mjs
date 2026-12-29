@@ -612,16 +612,16 @@ function parkPortal(mesh, m, shed, ground) {
   for (let k = 0; k < ARCH_SEGMENTS; k++) {
     const a0 = Math.PI * (1 - k / ARCH_SEGMENTS), a1 = Math.PI * (1 - (k + 1) / ARCH_SEGMENTS);
     const key = k === (ARCH_SEGMENTS >> 1) - 1 || k === (ARCH_SEGMENTS >> 1);
-    const r0 = hw, r1 = hw + (key ? band + 0.05 : band), col = stones[k % 2];
-    const p = (s, r, a) => at(s, r * Math.cos(a), m.z + spring + r * Math.sin(a));
+    const dr = key ? band + 0.05 : band, col = stones[k % 2];
+    const p = (s, i, a, d) => at(s, outline[i][0] + d * Math.cos(a), m.z + outline[i][1] + d * Math.sin(a));
     const midA = (a0 + a1) / 2, rad = [nrm[0] * Math.cos(midA), nrm[1] * Math.cos(midA), Math.sin(midA)];
     const t0 = [-nrm[0] * Math.sin(a0), -nrm[1] * Math.sin(a0), Math.cos(a0)];
     const t1 = [nrm[0] * Math.sin(a1), nrm[1] * Math.sin(a1), -Math.cos(a1)];
-    mesh.quad(p(front - proud, r0, a0), p(front - proud, r1, a0), p(front - proud, r1, a1), p(front - proud, r0, a1), col, out);
-    mesh.quad(p(front - proud, r1, a0), p(front, r1, a0), p(front, r1, a1), p(front - proud, r1, a1), col, rad);
-    mesh.quad(p(front - proud, r0, a0), p(front, r0, a0), p(front, r0, a1), p(front - proud, r0, a1), shade(col, 0.8), rad.map((v) => -v));
-    mesh.quad(p(front - proud, r0, a0), p(front - proud, r1, a0), p(front, r1, a0), p(front, r0, a0), shade(col, 0.9), t0);
-    mesh.quad(p(front - proud, r0, a1), p(front - proud, r1, a1), p(front, r1, a1), p(front, r0, a1), shade(col, 0.9), t1);
+    mesh.quad(p(front - proud, k + 1, a0, 0), p(front - proud, k + 1, a0, dr), p(front - proud, k + 2, a1, dr), p(front - proud, k + 2, a1, 0), col, out);
+    mesh.quad(p(front - proud, k + 1, a0, dr), p(front, k + 1, a0, dr), p(front, k + 2, a1, dr), p(front - proud, k + 2, a1, dr), col, rad);
+    mesh.quad(p(front - proud, k + 1, a0, 0), p(front, k + 1, a0, 0), p(front, k + 2, a1, 0), p(front - proud, k + 2, a1, 0), shade(col, 0.8), rad.map((v) => -v));
+    mesh.quad(p(front - proud, k + 1, a0, 0), p(front - proud, k + 1, a0, dr), p(front, k + 1, a0, dr), p(front, k + 1, a0, 0), shade(col, 0.9), t0);
+    mesh.quad(p(front - proud, k + 2, a1, 0), p(front - proud, k + 2, a1, dr), p(front, k + 2, a1, dr), p(front, k + 2, a1, 0), shade(col, 0.9), t1);
   }
   if (!shed) {
     // SW exit: weathered stone coping cap on top of the low parapet
