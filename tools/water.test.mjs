@@ -34,7 +34,7 @@ function prepared(t, level, { lines = {}, drops = {}, weirs = { weir: { kind: 'w
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = (name, data) => { writeFileSync(join(dir, name), JSON.stringify(data)); return join(dir, name); };
   const g = river(level);
-  const found = prepareWater([g], KINDS, file('lines.json', { ...lines, river: { name: '', gwl: '', line: [[0, 300], [10 * LENGTH, 300]] } }),
+  const found = prepareWater([g], KINDS, file('lines.json', { river: { name: '', gwl: '', line: [[0, 300], [10 * LENGTH, 300]] }, ...lines }),
     file('ecomorphology.json', { reaches: {}, drops }), file('weirs.json', weirs));
   const wet = [...g.cover.keys()].filter((i) => g.cover[i] === 0);
   return { g, falls: found.falls, surface: waterParts(g, wet, 0).surface };
@@ -73,4 +73,15 @@ test('a coarse tile simplifies a tall fall to crest and foot', (t) => {
   const fine = waterParts(g, wet, 0).surface, coarse = waterParts(g, wet, 1.5).surface;
   assert.ok(coarse.position.every(Number.isFinite) && coarse.water.every(Number.isFinite));
   assert.ok(coarse.index.length < fine.index.length, `coarse ${coarse.index.length / 3} vs fine ${fine.index.length / 3}`);
+});
+
+test('a tributary shows no wedges in the river it runs into', (t) => {
+  // the Aare along x, and a line across it that ends in its middle
+  const { surface } = prepared(t, () => 500, { weirs: {}, lines: {
+    aare: { name: '', gwl: 'CH0000370000', line: [[0, 300], [10 * LENGTH, 300]] },
+    river: { name: '', gwl: '', line: [[500, 0], [500, 300]] } } });
+  assert.ok(surface.colour.every((v, i) => v === surface.colour[i % 4]));
+  const flow = [0, 2].map((k) => surface.water.filter((_, i) => i % 3 === k));
+  assert.ok(flow[0].some((v) => v > 0), 'flow along the river');
+  assert.ok(flow[1].every((v) => v === 0), 'no flow across it');
 });

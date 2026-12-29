@@ -11,7 +11,7 @@
 // clear each kind of water is. The viewer draws all water as if 1.5 m deep; the bed hardly shows.
 //
 // The water flows the way swissTLM3D's line of its watercourse runs (tiles/water/lines.json,
-// drawn downstream): each corner of flowing water takes the direction of the nearest line, and a
+// drawn downstream): each corner of flowing water takes the direction of the nearest line (see `AARE_HALF`), and a
 // speed from the Aare's mean discharge at Bern, Schönau (FOEN station 2135, 122 m³/s over
 // 1935-2025) over its cross-section, the survey's width times the mean depth (some 1.6 m/s);
 // slower towards the banks. The viewer scales it with the month's mean discharge.
@@ -34,10 +34,14 @@ const Q_MEAN = 122;            // m³/s, the Aare at Bern, Schönau, mean 1935-2
 // By kind (and the Aare apart): the bed's depth in m (estimated), the speed of a stream other than
 // the Aare in m/s (guessed), the colour light keeps going through it and the distance over which
 // it keeps that colour's share (sRGB, m; three.js's attenuationColor and attenuationDistance), and
-// the bed's colour (sRGB). The Aare is green-blue with glacial silt, a couple of metres of sight.
+// the bed's colour (sRGB).
+// All flowing water looks the same: a tributary's line runs on to the middle of the Aare, so a colour of its
+// own would show as wedges there. Green-blue with glacial silt, and opaque, as the shadows on the bed would
+// show through.
+const FLOWING = { attenuation: '#2f726a', distance: 0.3, bed: '#8a8576' };   // the bed: stones
 const BODY = {
-  aare: { depth: 1.5, attenuation: '#2f7a66', distance: 1.1, bed: '#8a8576' },   // stones
-  stream: { depth: 0.3, speed: 0.5, attenuation: '#6f8f6a', distance: 1.2, bed: '#8a8576' },
+  aare: { depth: 1.5, ...FLOWING },
+  stream: { depth: 0.3, speed: 0.5, ...FLOWING },
   Gewaesser_stehendes: { depth: 1, attenuation: '#4f6f3f', distance: 0.8, bed: '#5f5a48' },
   Wasserbecken: { depth: 1.5, attenuation: '#8fd0e0', distance: 12, bed: '#a9c9d2' },
 };
@@ -69,6 +73,8 @@ const LEVEL_BIN = 25;   // m along a watercourse's line over which the pool's le
 const SIDES = 100;      // m from a fall's line within which the pools above and below it are told apart
 const NEAR = 30;    // m: how far a corner looks for one inside water to take its height from
 const LINE = 80;    // m: how far a corner of flowing water looks for its watercourse's line
+const AARE_HALF = 25;   // m, half the Aare's mean width, taken off the distance to its line, so that its water
+                        // doesn't follow a tributary's line that ends in it
 const CELL = 25;    // m: the spatial hash's cells
 const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 
@@ -119,11 +125,11 @@ export function prepareWater(squares, kinds, linesPath, ecologyPath, weirsPath) 
       start += len;
     }
   });
-  const nearestSegment = (e, n) => {
+  const nearestSegment = (e, n, half = 0) => {
     let best = LINE, along = null;
     for (const s of segments.near(e, n, LINE)) {
-      const dist = segmentDistance(e, n, s.a, s.b);
-      if (dist < best) { best = dist; along = s; }
+      const away = segmentDistance(e, n, s.a, s.b), dist = away - (s.aare ? half : 0);
+      if (away < LINE && dist < best) { best = dist; along = s; }
     }
     return along;
   };
@@ -179,7 +185,9 @@ export function prepareWater(squares, kinds, linesPath, ecologyPath, weirsPath) 
   for (const g of squares) {
     for (const corner of g.water.values()) {
       if (corner.kind !== flowing) continue;
-      corner.segment = nearestSegment(corner.e, corner.n);
+      // the level goes by the nearest line itself (flatten): a stream falls to the Aare's up to its mouth
+      corner.nearest = nearestSegment(corner.e, corner.n);
+      corner.segment = nearestSegment(corner.e, corner.n, AARE_HALF);
       if (corner.segment?.aare) aareSegments.add(corner.segment);
     }
     for (let t = 0; t < g.cover.length; t++) {
@@ -452,7 +460,7 @@ function flatten(squares, flowing, acrossDrop, falls, fallsNear) {
   }
   // where each corner lies along its line, in bins
   const place = (c) => {
-    const { a, b, start, line } = c.segment, de = b[0] - a[0], dn = b[1] - a[1], len = Math.hypot(de, dn) || 1;
+    const { a, b, start, line } = c.nearest, de = b[0] - a[0], dn = b[1] - a[1], len = Math.hypot(de, dn) || 1;
     const t = Math.max(0, Math.min(1, ((c.e - a[0]) * de + (c.n - a[1]) * dn) / (len * len)));
     return [line, (start + t * len) / LEVEL_BIN];
   };
