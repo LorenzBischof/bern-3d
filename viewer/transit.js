@@ -24,7 +24,7 @@ const STEP = 0.5;            // px a vehicle or its doors move before a new pict
 const LAMPS = 4;             // px a metre is large, from which blinkers and brake lights call for one
 const MAX_INSTANCES = 2000;
 // of the models, and their triangles' corners, which tools/vehicles.test.mjs counts: with one that doesn't fit there are no vehicles at all
-export const MAX_VERTICES = 160000, MAX_INDICES = 465000;
+export const MAX_VERTICES = 215000, MAX_INDICES = 650000;
 
 // 2D world-space light grid (Forward+ in XZ) for vehicle headlights at night: a 64×64 RGBA8 grid
 // holds up to 4 headlight indices per cell (16 KB), and a 256×2 RGBA32F table holds each light's

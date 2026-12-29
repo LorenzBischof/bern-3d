@@ -50,3 +50,19 @@ test('a train is as long as published, and its cars and bogies follow each other
     }
   }
 });
+
+test('the skirts are open over every bogie, on both cars at a joint with one under it', () => {
+  for (const name of ['mika', 'nina', 'worbla', 'mutz', 'ic2000']) {
+    const made = [], v = vehicle(`${name} bernmobil 1`, (key, make) => made.push(make()) - 1);
+    const at = v.bodies.flatMap((b) => b.pivots.map((x) => b.front + b.length / 2 - x));
+    for (const b of v.bodies) {
+      const { index, attributes: { position } } = made[b.id], wide = Math.max(...position.array.filter((_, i) => i % 3 === 1));
+      for (let i = 0; i < index.count; i += 3) {
+        const corners = [0, 1, 2].map((k) => index.getX(i + k)), xs = corners.map((c) => b.front + b.length / 2 - position.getX(c));
+        // only what is low on the side's skin
+        if (corners.some((c) => position.getY(c) < wide - 0.2) || corners.every((c) => position.getZ(c) > 0.7)) continue;
+        for (const x of at) assert.ok(Math.min(...xs) > x + 0.8 || Math.max(...xs) < x - 0.8, `${name}: skirt over the bogie at ${x}`);
+      }
+    }
+  }
+});

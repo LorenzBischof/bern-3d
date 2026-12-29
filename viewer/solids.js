@@ -179,12 +179,9 @@ export function indexed(g) {
   return out;
 }
 
-export function clip(points, k, from, to) {
-  for (const [at, s] of [[from, 1], [to, -1]]) {
-    points = points.flatMap((p, i) => {
-      const q = points[(i + 1) % points.length], a = s * (p[k] - at), b = s * (q[k] - at);
-      return [...(a >= 0 ? [p] : []), ...(a * b < 0 ? [p.map((v, n) => v + (q[n] - v) * a / (a - b))] : [])];
-    });
-  }
-  return points;
-}
+// the part of a convex outline where `over`, linear in its points, isn't negative
+export const trim = (points, over) => points.flatMap((p, k) => {
+  const q = points[(k + 1) % points.length], a = over(p), b = over(q);
+  return [...(a >= -1e-9 ? [p] : []), ...(a * b < -1e-12 ? [p.map((v, n) => v + (q[n] - v) * a / (a - b))] : [])];
+});
+export const clip = (points, k, from, to) => trim(trim(points, (p) => p[k] - from), (p) => to - p[k]);
