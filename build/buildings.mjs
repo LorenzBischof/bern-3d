@@ -58,10 +58,15 @@ function building(egid, roof, corners, tris, kinds) {
   return { egid, position: new Float32Array(position), colour: new Uint8Array(colour), index, min, max, middle };
 }
 
-// The building as it is drawn in a square with that error: the same, or simplified, or nothing.
-export function simplified(b, error) {
+// The building as it is drawn in a square with that error: the same, or simplified to within `shape` m,
+// or nothing where nothing would be left of it within the error. The shape is kept closer than the error, as
+// a face is shaded flat: a roof a little off its slope changes its brightness all over, and a square is also
+// seen from nearer than its error allows, while its finer ones load. Within the error alone, 1 to 25% of the
+// roofs' pixels changed as the finer squares came in; with SHAPE (build.mjs), less than 0.2%, for 13 to 47% more triangles.
+export function simplified(b, error, shape) {
   if (error === 0) return b;
-  const [index] = MeshoptSimplifier.simplify(b.index, b.position, 3, 0, error, ['ErrorAbsolute', 'Prune']);
+  const within = (e) => MeshoptSimplifier.simplify(b.index, b.position, 3, 0, e, ['ErrorAbsolute', 'Prune'])[0];
+  const index = within(error).length ? within(shape) : [];
   return index.length ? { ...b, index } : null;   // glb.mjs drops the corners no longer used
 }
 
