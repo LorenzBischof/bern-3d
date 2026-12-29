@@ -358,16 +358,28 @@ class Tin:
         out[cross < 0] = simplices[cross < 0][:, [0, 2, 1]]
         return out
 
-    def mesh(self):
+    def mesh(self, skip=None):
         """The ground as drawn: corners (n x 3: east, north, height) and triangles (counter-clockwise
         seen from above or from the lower side of a kerb). A sidewalk's top and its kerbs have
-        corners of their own, so the viewer's smooth normals don't bend round the kerb's edge."""
+        corners of their own, so the viewer's smooth normals don't bend round the kerb's edge.
+        `skip`, if given, marks TIN triangles replaced by 3D stairs (ground_stairs.py)."""
         nv = len(self.points)
-        top = self.triangles + self.walk[:, None] * nv
-        walk = self.triangles[self.walk]
+        keep = ~skip if skip is not None else np.ones(len(self.triangles), bool)
+        kept_tris = self.triangles[keep]
+        kept_walk = self.walk[keep]
+        top = kept_tris + kept_walk[:, None] * nv
+        walk = kept_tris[kept_walk]
         sides = np.column_stack((walk.ravel(), walk[:, [1, 2, 0]].ravel()))
         _, first, counts = np.unique(np.sort(sides, axis=1), axis=0, return_index=True, return_counts=True)
         rim = sides[first[counts == 1]]
+        # Edges between a sidewalk and a replaced 3D stair get their skirt from ground_stairs.py
+        if skip is not None and skip.any():
+            rep = self.triangles[skip]
+            rep_edges = np.sort(np.column_stack((rep.ravel(), rep[:, [1, 2, 0]].ravel())), axis=1)
+            rep_keys = rep_edges[:, 0].astype(np.int64) * nv + rep_edges[:, 1]
+            rim_s = np.sort(rim, axis=1)
+            rim_keys = rim_s[:, 0].astype(np.int64) * nv + rim_s[:, 1]
+            rim = rim[~np.isin(rim_keys, rep_keys)]
         xy = self.points[rim]
         # Only edges between a sidewalk and a different surface get kerbs. The square's
         # perimeter meets another independently generated square.
@@ -385,4 +397,4 @@ class Tin:
         used, remap = np.unique(indices.ravel(), return_inverse=True)
         layers = np.concatenate((g, w, np.minimum(g, w) - KERB_DOWN, np.maximum(g, w)))
         corners = np.column_stack((self.points[used % nv], layers[used]))
-        return corners, remap.reshape(-1, 3)
+        return corners, remap.reshape(-1, 3), len(top)

@@ -173,17 +173,17 @@ export function finishGround(g, kinds, crossings) {
   const { raw, tris, cover, e0, n0, underDeck } = g;
   const phase = crossingPhases(g, kinds, crossings), road = rgb(COVER.Strasse_Weg);
   const nv = raw.length / 3, nt = tris.length / 3;
-  const kerb = kinds.indexOf('Randstein');
+  const kerb = kinds.indexOf('Randstein'), riser = kinds.indexOf('Stufenkante');
   const at = (c) => [e0 + raw[3 * c] / 1000, raw[3 * c + 2] / 1000, -(n0 + raw[3 * c + 1] / 1000)];
-  const sideOf = (t) => (cover[t] === kerb ? 1 : underDeck?.[t] ? 2 : 0);
-  // normals by corner, kerbs and under-bridge slopes apart
-  const normals = new Float64Array(9 * nv);
+  const sideOf = (t) => (cover[t] === kerb ? 1 : underDeck?.[t] ? 2 : cover[t] === riser ? 3 : 0);
+  // normals by corner, kerbs, stair risers and under-bridge slopes apart
+  const normals = new Float64Array(12 * nv);
   for (let t = 0; t < nt; t++) {
     const [a, b, c] = [0, 1, 2].map((k) => at(tris[3 * t + k]));
     const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
     const nrm = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
     const side = 3 * sideOf(t);
-    for (let k = 0; k < 3; k++) for (let i = 0; i < 3; i++) normals[9 * tris[3 * t + k] + side + i] += nrm[i];
+    for (let k = 0; k < 3; k++) for (let i = 0; i < 3; i++) normals[12 * tris[3 * t + k] + side + i] += nrm[i];
   }
   const ids = new Map(), position = [], normal = [], colour = [], sides = [];
   const index = new Uint32Array(3 * nt), middle = new Float64Array(2 * nt);
@@ -197,13 +197,13 @@ export function finishGround(g, kinds, crossings) {
       const c = tris[3 * t + k];
       // a crossing's corners apart from the ground round it, and by where they are in its rhythm
       const alpha = crossing[t] ? Math.round(PAINT_ALPHA[0] + phase[3 * t + k] * (PAINT_ALPHA[1] - PAINT_ALPHA[0])) : 255;
-      const key = (c * 768 + tag) * 256 + alpha;
+      const key = (c * 1024 + tag) * 256 + alpha;
       me += raw[3 * c] / 3000;
       mn += raw[3 * c + 1] / 3000;
       if (!ids.has(key)) {
         ids.set(key, ids.size);
         position.push(...at(c));
-        const o = 9 * c + 3 * side, len = Math.hypot(normals[o], normals[o + 1], normals[o + 2]) || 1;
+        const o = 12 * c + 3 * side, len = Math.hypot(normals[o], normals[o + 1], normals[o + 2]) || 1;
         normal.push(normals[o] / len, normals[o + 1] / len, normals[o + 2] / len);
         const own = crossing[t] ? road : colours[cover[t]];
         colour.push(own[0], own[1], own[2], alpha);

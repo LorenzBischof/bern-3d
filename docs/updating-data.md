@@ -29,8 +29,8 @@ and some:
 
 | Tool | For |
 |---|---|
-| [osmium-tool](https://osmcode.org/osmium-tool/) (`osmium`) | the scripts that read OpenStreetMap: `swisscrossings.py`, `bernmarkings.py`, `swisswater.py`, `bernsignals.py`, `streetfurniture.py`, `transit_network.py`, `facades.py` |
-| [GDAL](https://gdal.org/) (`gdal_translate`, `ogr2ogr`) | `swissregion.py`, `swissforest.py`, `swisstunnels.py`, `mountain_relief.py`, `survey.py` |
+| [osmium-tool](https://osmcode.org/osmium-tool/) (`osmium`) | the scripts that read OpenStreetMap: `swissground.py`, `swisscrossings.py`, `bernmarkings.py`, `swisswater.py`, `bernsignals.py`, `streetfurniture.py`, `transit_network.py`, `facades.py` |
+| [GDAL](https://gdal.org/) (`gdal_translate`, `ogr2ogr`) | `swissregion.py`, `swissforest.py`, `swisstunnels.py`, `swissstairs.py`, `mountain_relief.py`, `survey.py` |
 | Node.js, the npm modules and Chromium | `tree_models.mjs` |
 
 The default flake shell supplies these tools on Linux. On macOS set `CHROME` to a local browser.
@@ -45,6 +45,7 @@ nix develop -c python3 source/bernsignals.py
 nix develop -c python3 source/swissfountains.py --bfs 351
 nix develop -c python3 source/swisswater.py
 nix develop -c python3 source/swisstunnels.py
+nix develop -c python3 source/swissstairs.py
 nix develop -c python3 source/swisstrees.py --bfs 351
 nix develop -c python3 source/swissforest.py --bfs 351
 nix develop -c python3 source/mountain_relief.py
@@ -133,3 +134,12 @@ nix develop -c python3 source/survey.py
 
 It downloads 780 MB (delete `~/.cache/bern-3d/downloads/mopube.gpkg.zip` first if it is there from an earlier
 time, or it is read again), cuts out the city and writes a line for each object, so that the diff shows which changed.
+
+## Outdoor stairs
+
+Run `swissstairs.py` before the ground, which reads what it writes. For the city's squares it
+extracts the stair lines from [swissTLM3D](https://www.swisstopo.admin.ch/dam/de/sd-web/A3kQ2dAgenqG/2026-02%20swissTLM3D%202.4%20OK-DE.pdf)
+(`TLM_STRASSE.KUNSTBAUTE`). The ground skips
+bridges and underpasses and gives the cadastral survey and OpenStreetMap priority.
+The survey often has the individual step edges. Elsewhere the build estimates the
+treads from the slope and any mapped step count.

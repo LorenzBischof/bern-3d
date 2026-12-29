@@ -71,3 +71,42 @@ test('a coarse square bakes zebra crossings to solid colour so they can simplify
   assert.ok(alphas(fine).some((a) => a < 255), 'fine keeps shader stripe alpha');
   assert.ok(alphas(coarse).every((a) => a === 255), 'coarse bakes crossing to solid colour');
 });
+
+test('3D stairs keep flat tread and vertical riser normals in leaf tiles and weld cleanly in coarse tiles', () => {
+  const kinds = ['Strasse_Weg', 'Treppe', 'Stufenkante', 'Randstein'];
+  const raw = [], tris = [], cover = [];
+  const N = 10, tread = 300, riser = 170, width = 2000;   // mm
+  const addQuad = (p0, p1, p2, p3, k) => {
+    const base = raw.length / 3;
+    raw.push(...p0, ...p1, ...p2, ...p3);
+    tris.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    cover.push(k, k);
+  };
+  for (let i = 0; i < N; i++) {
+    const x0 = 10000 + i * tread, x1 = x0 + tread, z = i * riser;
+    // horizontal tread facing up
+    addQuad([x0, 10000, z], [x1, 10000, z], [x1, 10000 + width, z], [x0, 10000 + width, z], 1);
+    if (i + 1 < N) {
+      // vertical riser facing west (-x) toward lower tread
+      const zHi = (i + 1) * riser;
+      addQuad([x1, 10000 + width, z], [x1, 10000, z], [x1, 10000, zHi], [x1, 10000 + width, zHi], 2);
+    }
+  }
+  const g = finishGround({ raw: Int32Array.from(raw), tris: Uint32Array.from(tris), cover: Uint8Array.from(cover), e0: 0, n0: 0 }, kinds, []);
+  // In the leaf (error 0.03), all N tread heights and vertical risers are preserved with crisp normals
+  const leaf = groundPart(g, all(g), 0.03);
+  const ys = new Set();
+  let upNormals = 0, horizNormals = 0;
+  for (let v = 0; v < leaf.position.length / 3; v++) {
+    ys.add(Math.round(leaf.position[3 * v + 1] * 1000));
+    const ny = leaf.normal[3 * v + 1];
+    if (ny > 0.99) upNormals++;
+    if (Math.abs(ny) < 0.01) horizNormals++;
+  }
+  assert.equal(ys.size, N, `expected ${N} distinct step heights, got ${ys.size}`);
+  assert.ok(upNormals > 0 && horizNormals > 0, `expected separate flat tread (${upNormals}) and vertical riser (${horizNormals}) normals`);
+  // In a coarse square (error 0.5), risers (17 cm <= 20 cm STEP) weld and drop
+  const coarse = groundPart(g, all(g), 0.5);
+  assert.ok(coarse.index.length / 3 < leaf.index.length / 3 * 0.6,
+    `coarse stair kept ${coarse.index.length / 3} of ${leaf.index.length / 3} triangles`);
+});
