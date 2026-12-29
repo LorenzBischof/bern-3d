@@ -41,6 +41,8 @@ const BODY = {
   Gewaesser_stehendes: { depth: 1, attenuation: '#4f6f3f', distance: 0.8, bed: '#5f5a48' },
   Wasserbecken: { depth: 1.5, attenuation: '#8fd0e0', distance: 12, bed: '#a9c9d2' },
 };
+// each kind's bed, where the ground's own grid is it (land.mjs)
+export const BEDS = Object.fromEntries(WATER_KINDS.map((kind) => [kind, (BODY[kind] ?? BODY.stream).bed]));
 // The falls: OpenStreetMap's weirs drawn as lines (weirs.json), each along its crest, and its weirs
 // and waterfalls drawn as points and the FOEN's drops (ecomorphology.json), each a line across its
 // watercourse, square to its nearest line, as wide as the reach's bed (or DROP_WIDTH m where no

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { MeshoptSimplifier } from 'meshoptimizer';
 import { ORIGIN } from './grid.mjs';
 import { COVER, compact, rgb, skirt } from './ground.mjs';
+import { BEDS } from './water.mjs';
 
 // The heights of tiles/region/ as one grid: `at(e, n)` (LV95 m from ORIGIN) between its points.
 export function readRegion(dir) {
@@ -43,30 +44,42 @@ export function readRegion(dir) {
 // normal and colour agree so flat uniform regions take few triangles while roads, banks and hills
 // stay sharp. Its error is half a cell (`PREVIEW_SHOWN`, ~3.9 m at 2 km; `OVERVIEW_SHOWN`, ~15.6 m
 // at 4 km), closing the cliff above 1 km tiles so high/distant views draw these instead of 1 km tiles.
+// Under the water drawn over it (`water`, the surfaces of waterParts) the grid is its bed: the terrain
+// model has the water's surface there, and a surface at the same height would come through it in patches
+// that change as the camera moves. So the corners of each cell the water reaches into lie UNDER m below
+// the lowest water round them, more than the depth buffer's steps and than the simplification moves
+// them; those at the shore are locked, as the bank next to them would lift them. The bed's colour is
+// only where a corner's cell is all water, so that the shore is the water's own edge.
 export const PREVIEW = 2000;
 const PREVIEW_CELLS = 256, PREVIEW_SAMPLES = 2;
 export const PREVIEW_SHOWN = PREVIEW / PREVIEW_CELLS / 2, PREVIEW_ERROR = 2;
 export const OVERVIEW = 4000;
 const OVERVIEW_CELLS = 128, OVERVIEW_SAMPLES = 4;
 export const OVERVIEW_SHOWN = OVERVIEW / OVERVIEW_CELLS / 2, OVERVIEW_ERROR = 6;
-export function previewPart(region, cover, kinds, e, n, size, taken) {
-  const [cells, samples, error] = size === OVERVIEW ? [OVERVIEW_CELLS, OVERVIEW_SAMPLES, OVERVIEW_ERROR] : [PREVIEW_CELLS, PREVIEW_SAMPLES, PREVIEW_ERROR];
-  const cell = size / cells;
+const PREVIEW_UNDER = 3, OVERVIEW_UNDER = 16;
+// m the stand-ins' skirts reach down: past a neighbour's corner lowered under water, its bank's height too
+const SKIRT_WET = 3 * OVERVIEW_UNDER;
+export function previewPart(region, cover, kinds, e, n, size, taken, water) {
+  const [cells, samples, error, under] = size === OVERVIEW ? [OVERVIEW_CELLS, OVERVIEW_SAMPLES, OVERVIEW_ERROR, OVERVIEW_UNDER]
+    : [PREVIEW_CELLS, PREVIEW_SAMPLES, PREVIEW_ERROR, PREVIEW_UNDER];
+  const cell = size / cells, lowest = lowestWater(water, cells, cell, e, n);
   const lin = (c) => ((c / 255) <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4);
   const srgb = (l) => Math.round(255 * (l <= 0.0031308 ? 12.92 * l : 1.055 * l ** (1 / 2.4) - 0.055));
-  const colours = Object.fromEntries(Object.entries(COVER).map(([kk, hex]) => [kk, rgb(hex).map(lin)]));
-  const position = [], normal = [], colour = [];
+  const colours = Object.fromEntries(Object.entries({ ...COVER, ...BEDS }).map(([kk, hex]) => [kk, rgb(hex).map(lin)]));
+  const position = [], normal = [], colour = [], lock = [];
   const height = (x, y) => cover(x, y)?.z ?? region.at(x, y);
   const index = gridOf(cells, cell, e, n, taken, (x, y) => {
-    position.push(x, height(x, y), -y);
+    const level = lowest[Math.round((y - n) / cell) * (cells + 1) + Math.round((x - e) / cell)];
+    position.push(x, Math.min(height(x, y), level - under), -y);
     normal.push(...normalOf(height, x, y, cell / 2));
-    const sum = [0, 0, 0];
+    const seen = [];
     for (let a = 0; a < samples; a++) for (let b = 0; b < samples; b++) {
       const hit = cover(x + ((a + 0.5) / samples - 0.5) * cell, y + ((b + 0.5) / samples - 0.5) * cell);
-      const col = colours[hit ? kinds[hit.kind] : ''] ?? colours[''];
-      for (let q = 0; q < 3; q++) sum[q] += col[q];
+      seen.push(hit ? kinds[hit.kind] : '');
     }
-    colour.push(...sum.map((v) => srgb(v / (samples * samples))), 255);
+    const dry = seen.filter((kind) => !(kind in BEDS)), shown = dry.length ? dry : seen;
+    lock.push(dry.length > 0 && level < Infinity);
+    colour.push(...[0, 1, 2].map((q) => srgb(shown.reduce((sum, kind) => sum + (colours[kind] ?? colours[''])[q], 0) / shown.length)), 255);
   });
   if (!index) return null;
   const full = { position: new Float32Array(position), normal: new Float32Array(normal), colour: new Uint8Array(colour) };
@@ -76,8 +89,27 @@ export function previewPart(region, cover, kinds, e, n, size, taken) {
     attrs[6 * v] = full.normal[3 * v]; attrs[6 * v + 1] = full.normal[3 * v + 1]; attrs[6 * v + 2] = full.normal[3 * v + 2];
     attrs[6 * v + 3] = full.colour[4 * v] / 255; attrs[6 * v + 4] = full.colour[4 * v + 1] / 255; attrs[6 * v + 5] = full.colour[4 * v + 2] / 255;
   }
-  const [kept] = MeshoptSimplifier.simplifyWithAttributes(index, full.position, 3, attrs, 6, [0.3, 0.3, 0.3, 0.6, 0.6, 0.6], null, 0, error, ['ErrorAbsolute', 'LockBorder']);
-  return { part: skirt(compact(full, kept), () => true, SKIRT_LAND + error) };
+  const [kept] = MeshoptSimplifier.simplifyWithAttributes(index, full.position, 3, attrs, 6, [0.3, 0.3, 0.3, 0.6, 0.6, 0.6], new Uint8Array(lock), 0, error, ['ErrorAbsolute', 'LockBorder']);
+  return { part: skirt(compact(full, kept), () => true, SKIRT_WET) };
+}
+
+// For each corner of a grid (as gridOf's, row by row from the south-west), the lowest height of the
+// triangles of the surfaces `water` ({ position, index }, glTF's axes) whose boxes reach into the cells
+// round it, or Infinity without any.
+export function lowestWater(water, cells, cell, e, n) {
+  const out = new Float64Array((cells + 1) ** 2).fill(Infinity);
+  const cellOf = (v) => Math.min(Math.max(Math.floor(v / cell), 0), cells - 1);
+  for (const { position: p, index } of water) {
+    for (let t = 0; t < index.length; t += 3) {
+      const corners = [0, 1, 2].map((k) => 3 * index[t + k]);
+      const x = corners.map((v) => p[v] - e), y = corners.map((v) => -p[v + 2] - n), low = Math.min(...corners.map((v) => p[v + 1]));
+      for (let j = cellOf(Math.min(...y)); j <= cellOf(Math.max(...y)) + 1; j++) for (let i = cellOf(Math.min(...x)); i <= cellOf(Math.max(...x)) + 1; i++) {
+        const v = j * (cells + 1) + i;
+        out[v] = Math.min(out[v], low);
+      }
+    }
+  }
+  return out;
 }
 
 const CELLS = 64, SKIRT_LAND = 4;
