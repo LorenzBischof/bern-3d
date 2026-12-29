@@ -16,9 +16,10 @@ and the same everywhere in the city. Toboggan runs and towers come from attracti
 
 tiles/made/lamps.bin: b'CLMP', uint32 version, uint32 count; then for each lamp east and north from
 ORIGIN, the height of its foot and the lamp's height, in cm, the direction square to its street, towards
-it, in hundredths of a degree from east to north (-1 without a street within LAMP_STREET), how far
-the street's middle is that way, in cm, and for a lamp on a wire how far the wire goes that way and the
-other, in cm, negative to a mast and positive to a wall; 0 and 0 for a lamp on its own pole; and its share of a
+it, or for a lamp on a wire the wire's, in hundredths of a degree from east to north (-1 without a street within
+LAMP_STREET), how far the street's middle is that way, in cm (negative the other way), and for a lamp on a wire how far
+the wire goes that way and the other, in cm, negative to a mast and positive to a wall or the next lamp, 0 where it is drawn
+from the lamp on that side; 0 and 0 for a lamp on its own pole; and its share of a
 lamp's usual light, in hundredths (all int32)."""
 import functools, hashlib, math, struct, sys
 import xml.etree.ElementTree as ET
@@ -71,6 +72,9 @@ LAMP_SOURCES = {
     'Energie Wasser Bern (street lamps)': bernlamps.SOURCE,
     'OpenStreetMap (street lamps ewb has not, and the streets)': SOURCES['OpenStreetMap (street furniture)'],
     'Cadastral survey (what holds a lamp, and the bridges)': SURVEY,
+    'SWISSIMAGE (the lamps over the Wankdorfplatz)': {
+        'url': 'https://www.swisstopo.admin.ch/en/orthoimage-swissimage-10',
+        'licence': 'swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices'},
     'swissSURFACE3D (which streets are on a bridge)': {
         'url': 'https://www.swisstopo.admin.ch/en/height-model-swisssurface3d',
         'licence': 'swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices'},
@@ -298,16 +302,26 @@ def main():
         print(f'{off} things left out where the ground has no height', file=sys.stderr)
     write_index('furniture', done, {'sources': SOURCES}, replace=True)
 
-    lights = bernlamps.lights()
-    lights = lights[[ground.inside(e, n) for e, n in lights]]
-    lamps = [(e, n, h, None) for e, n, h in bernlamps.missing(lamps, lights)]
+    lights, numbers = bernlamps.lights()
+    keep = np.array([ground.inside(e, n) for e, n in lights])
+    lights, numbers = lights[keep], numbers[keep]
+    lamps = [(e, n, h, None, None) for e, n, h in bernlamps.missing(lamps, lights)]
     print(f'{len(lamps)} lamps that only OpenStreetMap has', file=sys.stderr)
-    streets = bernlamps.Streets(list(survey_objects((*(lights.min(0) - 100), *(lights.max(0) + 100)), 'LCSF')))
-    lamps += [(e, n, HUNG_HEIGHT if wire else LAMP_HEIGHT, wire)
-              for e, n, wire in bernlamps.places(lights, streets, lambda e, n: facing(e, n)[0])]
+    # those in an underpass, but where it is drawn, under a deck
+    box = (*(lights.min(0) - 100), *(lights.max(0) + 100))
+    walked = [line for _, lines in lit for line in lines]
+    sunk = bernlamps.below(lights, numbers, under_bridges.outlines(box, under_bridges.TUNNEL),
+                           [line for line in walked if line.wkb in tunnels], [line for line in walked if line.wkb not in tunnels])
+    sunk[sunk] = [not any(deck > z + LOWEST for deck in decks.levels(e, n, z, DECK))
+                  for (e, n), z in zip(lights[sunk], ground.heights(lights[sunk]))]
+    print(f'{sunk.sum()} lights in an underpass that is not drawn', file=sys.stderr)
+    lights, numbers = lights[~sunk], numbers[~sunk]
+    streets = bernlamps.Streets(list(survey_objects(box, 'LCSF')))
+    lamps += [(e, n, HUNG_HEIGHT if wire else LAMP_HEIGHT, wire, row)
+              for e, n, wire, row in bernlamps.places(lights, numbers, streets, lambda e, n: facing(e, n)[0]) + bernlamps.net()]
     at = np.array([lamp[:2] for lamp in lamps])
-    rows, over, lowered = [], 0, 0
-    for (e, n, height, wire), z, share in zip(lamps, ground.heights(at), bernlamps.shares(at)):
+    rows, over, lowered, on_wire = [], 0, 0, defaultdict(list)
+    for (e, n, height, wire, row), z, share in zip(lamps, ground.heights(at), bernlamps.shares(at)):
         if not math.isfinite(z):
             continue
         way, off, bridge = facing(e, n)
@@ -326,17 +340,27 @@ def main():
         if above := [deck for deck in decks.levels(e, n, z, height + DECK_THICK) if deck > z + LOWEST]:
             height = max(LOWEST, above[0] - DECK_THICK - z)
             lowered += 1
+            row = None   # not up to the others' height
         ahead = behind = 0
         if wire:
-            if wire[0] != way:   # it doesn't go square to the street
-                way, off = wire[0], 0
+            # the street's middle along the wire, no further than its light can be aimed
+            off = float(np.clip(off * (way[0] * wire[0][0] + way[1] * wire[0][1]), -height, height)) if way else 0
+            way = wire[0]
             ahead, behind = (-m if mast else m for m, mast in wire[1:])
         angle = round(math.degrees(math.atan2(way[1], way[0])) * 100) % 36000 if way else -1
         cm = [round(v * 100) for v in (e - ORIGIN[0], n - ORIGIN[1], z, height, off, ahead, behind, share)]
+        if row is not None:
+            on_wire[row].append(len(rows))
         rows.append([*cm[:4], angle, *cm[4:]])
     if len(rows) < len(lamps):
         print(f'{len(lamps) - len(rows)} lamps left out where the ground has no height', file=sys.stderr)
     rows = np.array(rows, '<i4')
+    # a wire is level: its lamps' heads at the height of the highest, also over a carriageway that dips under a crossing.
+    # From higher up a lamp lights the ground less
+    for row in on_wire.values():
+        height = (rows[row, 2] + rows[row, 3]).max() - rows[row, 2]
+        rows[row, 8] = np.round(rows[row, 8] * (rows[row, 3] / height) ** 2)
+        rows[row, 3] = height
     print(f'{(rows[:, 4] < 0).sum()} lamps without a street or path within {LAMP_STREET} m, {over} on a bridge, {lowered} made lower under one', file=sys.stderr)
     data = MAGIC + struct.pack('<II', VERSION, len(rows)) + rows.tobytes()
     (MADE / 'lamps.bin').write_bytes(data)

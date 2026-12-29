@@ -1,9 +1,10 @@
 import unittest
 
 import numpy as np
+import shapely
 
 import bernlamps
-from bernlamps import Streets, merged, missing, places, shares
+from bernlamps import Streets, below, merged, missing, places, shares
 
 box = lambda e0, n0, e1, n1: [[(e0, n0), (e1, n0), (e1, n1), (e0, n1), (e0, n0)]]
 # a street 12 m wide to the east, in two areas, with a house along its north side only
@@ -12,11 +13,11 @@ north = lambda e, n: (0.0, 1.0)
 
 
 class Lamps(unittest.TestCase):
-    def one(self, e, n, facing=north):
-        return places(np.array([[e, n]], float), STREET, facing)
+    def one(self, e, n, facing=north, streets=STREET):
+        return places(np.array([[e, n]], float), np.array([1]), streets, facing)
 
     def test_hung_from_the_house_and_a_mast(self):
-        (e, n, (way, ahead, behind)), = self.one(50, 6)   # on the seam of the two areas, which is no edge
+        (e, n, (way, ahead, behind), _), = self.one(50, 6)   # on the seam of the two areas, which is no edge
         self.assertEqual((e, n), (50, 6))
         self.assertEqual(way, (0, 1))
         self.assertEqual(ahead, (10, False))
@@ -24,32 +25,71 @@ class Lamps(unittest.TestCase):
         self.assertTrue(behind[1])
 
     def test_hung_the_shortest_way_across_a_junction(self):
-        (_, _, (way, ahead, behind)), = self.one(50, 6, lambda e, n: (1.0, 0.0))   # along it, where nothing holds
+        (_, _, (way, ahead, behind), _), = self.one(50, 6, lambda e, n: (1.0, 0.0))   # along it, where nothing holds
         self.assertAlmostEqual(abs(way[1]), 1)
         self.assertAlmostEqual(ahead[0] + behind[0], 16 + bernlamps.MAST)
 
     def test_stands_on_a_square(self):
         square = Streets([('Strasse_Weg', box(0, 0, 100, 100))])
-        self.assertEqual(places(np.array([[50.0, 50.0]]), square, north), [(50, 50, None)])
+        self.assertEqual(self.one(50.0, 50.0, streets=square), [(50, 50, None, None)])
 
     def test_a_channel_is_no_edge(self):
         street = Streets([('Strasse_Weg', box(0, 0, 100, 6)), ('Gewaesser_fliessendes', box(0, 6, 100, 6.7)), ('Strasse_Weg', box(0, 6.7, 100, 12))])
-        (_, n, wire), = places(np.array([[50.0, 5.0]]), street, north)
+        (_, n, wire, _), = self.one(50.0, 5.0, streets=street)
         self.assertEqual(n, 5)
         self.assertAlmostEqual(wire[1][0], 7 + bernlamps.MAST)
 
     def test_a_masts_head_goes_back_to_the_edge(self):
-        (e, n, wire), = self.one(30, 1)
+        (e, n, wire, _), = self.one(30, 1)
         self.assertIsNone(wire)
         self.assertAlmostEqual(e, 30)
         self.assertAlmostEqual(n, -bernlamps.MAST)
 
     def test_hung_near_the_edge_between_houses(self):
         between = Streets([('Strasse_Weg', box(0, 0, 100, 10)), ('Gebaeude', box(0, -3, 100, -1)), ('Gebaeude', box(0, 12, 100, 30))])
-        (_, n, wire), = places(np.array([[50.0, 2.5]]), between, north)
+        (_, n, wire, _), = self.one(50.0, 2.5, streets=between)
         self.assertEqual((n, wire[1][1], wire[2][1]), (2.5, False, False))
-        (_, n, wire), = self.one(50, 2.5)   # a mast's, where houses are on one side only
+        (_, n, wire, _), = self.one(50, 2.5)   # a mast's, where houses are on one side only
         self.assertIsNone(wire)
+
+    def test_lights_with_one_number_hang_from_one_wire(self):
+        # three carriageways 9 m wide with medians of 1 m, a lamp over each, the middle one of two heads and beside a median
+        wide = Streets([('Strasse_Weg', box(0, k * 10, 100, k * 10 + 9)) for k in range(3)])
+        lamps = places(np.array([[50, 4], [50, 11], [51, 12], [50, 24]], float), np.array([7, 7, 7, 7]), wide, north)
+        self.assertEqual([row for *_, row in lamps], [7, 7, 7])
+        masts = [(e + way[0] * d, n + way[1] * d) for e, n, (way, (a, m), (b, k)), _ in lamps for d, mast in ((a, m), (-b, k)) if mast]
+        self.assertEqual(sorted(round(n) for _, n in masts), [0, 29])   # at the outer edges only
+        for (e, n, (way, (to, _), _), _), after in zip(lamps, lamps[1:]):   # each to the next
+            self.assertAlmostEqual(e + way[0] * to, after[0])
+            self.assertAlmostEqual(n + way[1] * to, after[1])
+
+    def test_one_number_along_the_street_is_no_wire(self):
+        lamps = places(np.array([[40.0, 6.0], [50.0, 6.0]]), np.array([7, 7]), STREET, north)
+        self.assertEqual([row for *_, row in lamps], [None, None])
+
+    def test_a_wire_ends_beside_the_last_carriageway(self):
+        # the second lamp stands between two carriageways too far apart for a median
+        two = Streets([('Strasse_Weg', box(0, 0, 100, 12)), ('Strasse_Weg', box(0, 18, 100, 28))])
+        lamps = places(np.array([[50, 6], [50, 13]], float), np.array([7, 7]), two, north)
+        self.assertEqual([row for *_, row in lamps], [7, 7])
+        self.assertAlmostEqual(lamps[-1][2][1][0], bernlamps.MAST)
+
+    def test_no_wire_through_a_house_or_to_another_street(self):
+        two = Streets([('Strasse_Weg', box(0, 0, 100, 12)), ('Gebaeude', box(0, 14, 100, 20)), ('Strasse_Weg', box(0, 22, 100, 34)), ('Strasse_Weg', box(0, 90, 100, 102))])
+        for n in (28, 96):
+            lamps = places(np.array([[50, 6], [50, n]], float), np.array([7, 7]), two, north)
+            self.assertEqual([row for *_, row in lamps], [None, None])
+
+    def test_a_series_is_below_with_most_of_it(self):
+        cover, tunnel, street = shapely.box(0, 0, 100, 20), shapely.LineString([(0, 10), (100, 10)]), shapely.LineString([(0, 2), (100, 2)])
+        points = np.array([[10, 9], [20, 11], [30, 3], [40, 3], [200, 10]], float)
+        self.assertEqual(below(points, np.array([1, 2, 3, 9, 4]), [cover], [tunnel], [street]).tolist(), [True, True, True, False, False])
+
+    def test_a_wire_goes_over_a_median(self):
+        wide = Streets([('Strasse_Weg', box(0, k * 10, 100, k * 10 + 9)) for k in range(2)])
+        (_, _, wire, row), = self.one(50.0, 4.0, streets=wide)
+        self.assertIsNone(row)
+        self.assertAlmostEqual(wire[1][0], 15 + bernlamps.MAST)
 
     def test_lamps_close_together_share_the_light(self):
         alone, near = shares(np.array([[0, 0], [100, 0]])), shares(np.array([[0, 0], [5, 0], [10, 0]]))
@@ -58,12 +98,17 @@ class Lamps(unittest.TestCase):
 
     def test_buildings(self):
         self.assertEqual(self.one(30, 20), [])   # an arcade's
-        (_, n, _), = self.one(30, 16.5)          # on the wall
+        (_, n, _, _), = self.one(30, 16.5)          # on the wall
         self.assertAlmostEqual(n, 16 - bernlamps.CLEAR)
 
     def test_a_wall_between_two_houses_is_no_way_out(self):
         houses = Streets([('Strasse_Weg', box(0, 0, 100, 5)), ('Gebaeude', box(0, 10, 50, 30)), ('Gebaeude', box(50, 10, 100, 30))])
-        self.assertEqual(places(np.array([[49.5, 20.0]]), houses, north), [])
+        self.assertEqual(self.one(49.5, 20.0, streets=houses), [])
+
+    def test_the_net_over_the_wankdorfplatz(self):
+        lamps = bernlamps.net()
+        self.assertEqual([sum(row == name for *_, row in lamps) for name in dict.fromkeys(row for *_, row in lamps)], [3, 5, 5, 5, 3])
+        self.assertTrue(all(ahead[0] > 0 for _, _, (_, ahead, _), _ in lamps))
 
     def test_two_heads_are_one_lamp(self):
         self.assertEqual(merged([[0, 0], [1, 1], [2, 2], [9, 9]]).tolist(), [True, False, True, True])

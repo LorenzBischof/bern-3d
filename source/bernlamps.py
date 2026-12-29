@@ -1,22 +1,25 @@
 """The street lamps' places: ewb's, the city's utility, which runs them.
 
-ewb's map for reporting a broken lamp has a point for each light, to the metre, and a number (which doesn't tell the
-lights of one mast from others): not what holds it, nor how high it is. What holds it is told from where it is
-over the street:
+ewb's map for reporting a broken lamp has a point for each light, to the metre, and a number, AO_P11863_L02: the lights
+with the same P are on one mast or, in a line across the street, on one wire, as the aerial photo shows on the
+Papiermuehlestrasse. Not what holds it, nor how high it is. That is told from where it is over the street:
 
 - further than HUNG inside the carriageway's edge (the cadastral survey's) it hangs from a wire. Of OpenStreetMap's
   lamps in the city, all but a few of the 74 tagged as suspended are, and none of the 61 on a mast. In a street with
   buildings on both sides, no more than NARROW apart, one further than BETWEEN inside does too, as two lights on a
   wire do in the old town. The wire goes square to the street, on each side to the first building within WIRE, else
   to a mast at the carriageway's edge. Where nothing holds it that way (over a junction) it goes the shortest way
-  that is held; where none is (on a square) the lamp stands where it is;
+  that is held; where none is (on a square) the lamp stands where it is. It goes over a median narrower than
+  MEDIAN;
 - less far inside, it is the head of a mast that stands at the edge, so the lamp is moved there;
 - in a building it lights an arcade or a passage, which the city's buildings don't have, and is left out, but
-  for one less than AT_WALL inside, which is on the wall.
+  for one less than AT_WALL inside, which is on the wall;
+- in an underpass it is on what goes through (`below`), and is left out where only the street on top is drawn.
 
 The channels of the old town's stream, narrower than CHANNEL, are part of the carriageway they run in. Lamps
-closer than APART are one with more than one head."""
-import json, math, sys
+closer than APART, or those with the same P than HEADS, are one with more than one head."""
+import json, math, re, sys
+from collections import defaultdict
 
 import numpy as np
 import shapely
@@ -30,6 +33,7 @@ SOURCE = {'url': PAGE, 'licence': '© Energie Wasser Bern (ewb): the lights on i
                                   'names no terms of use'}
 FEWEST = 10000    # lights: with fewer the file isn't what it was (it has 17,500)
 APART = 2.0       # m
+HEADS = 3.0       # m
 HUNG = 2.7        # m
 BETWEEN = 2.0     # m
 NARROW = 20.0     # m
@@ -37,19 +41,46 @@ AT_WALL = 1.0     # m
 WIRE = 20.0       # m from the light to what holds the wire, at most
 MAST = 0.4        # m from the carriageway's edge to a mast
 CHANNEL = 1.5     # m
+MEDIAN = 4.0      # m
+ACROSS = 0.8      # the cosine between a wire over several lamps and the direction square to the street, at least
+BESIDE = 2.0      # m a lamp is from the line of the others on its wire, at most
 CLEAR = 0.3       # m from a wall to a lamp's pole
 CROWD = 25.0      # m: the lamps nearer than this share the light
 ALONE = 1.3       # what they add up to, by nearness, at most at full light
 SHED = 40.0       # m²: no wire is fixed to a smaller building
+# Over the Wankdorfplatz ewb's map has only the lights of the roundabout under it. The aerial photo (SWISSIMAGE) shows a net of
+# wires with 21 square lamps, in 5 rows of 5 without the corners: the middle one and the steps along a row and to the next, m
+NET = (2602243.8, 1201534.9), (10.18, -5.36), (-5.18, -10.21)
 KNOWN = 10.0      # m from one of OpenStreetMap's lamps to ewb's light that is the same
 
 
 def lights():
-    """ewb's lights, (n, 2) in LV95."""
+    """ewb's lights, (n, 2) in LV95, and the P of each, or a number of its own where it has none."""
     data = json.loads(fetch(URL, 'ewb-leuchten.json').read_text(encoding='utf-8-sig'))
     if data['crs']['properties']['name'] != 'EPSG:2056' or len(data['features']) < FEWEST:
         sys.exit(f'{URL}: not the lights as they were, look what has changed')
-    return np.array([f['geometry']['coordinates'][:2] for f in data['features']], float)
+    found = [re.search(r'P(\d+)', f['properties']['NUMMER']) for f in data['features']]
+    return (np.array([f['geometry']['coordinates'][:2] for f in data['features']], float),
+            np.array([int(m[1]) if m else -2 * i - 1 for i, m in enumerate(found)]))
+
+
+def below(points, numbers, covers, tunnels, streets):
+    """Which lights are in an underpass: under one of the `covers` (the survey's outlines of tunnels) those nearer to one
+    of the `tunnels` (lines) than to one of the `streets` on top. The numbers of an underpass's lights follow each other,
+    so a series under one cover is below if at least half of it is."""
+    found = np.zeros(len(points), bool)
+    if not (len(tunnels) and len(streets)):
+        return found
+    at = shapely.points(points)
+    far = lambda lines: shapely.STRtree(lines).query_nearest(at, return_distance=True, all_matches=False)[1]
+    under, tree = far(tunnels) < far(streets), shapely.STRtree(at)
+    for cover in covers:
+        inside = tree.query(cover, 'intersects')
+        inside = inside[np.argsort(numbers[inside])]
+        for series in np.split(inside, np.flatnonzero(np.diff(numbers[inside]) > 1) + 1):
+            if 2 * under[series].sum() >= len(series):
+                found[series] = True
+    return found
 
 
 def merged(points):
@@ -116,8 +147,16 @@ class Streets:
                if self.buildings[i].area >= SHED]
         if far:
             return min(far), False
-        far = [point.distance(shapely.intersection(ray, self.edges[i])) for i in self.kerbs.query(ray, 'intersects')]
-        return (min(far) + MAST, True) if far else None
+        far = np.unique(np.round([point.distance(shapely.intersection(ray, self.edges[i]))
+                                  for i in self.kerbs.query(ray, 'intersects')], 3))
+        if not len(self.roads.query(point, 'intersects')):
+            far = np.array([0, *far])   # beside a carriageway: as at its edge
+        if not len(far):
+            return None
+        k = 0   # every other edge is where the carriageway begins again
+        while k + 2 < len(far) and far[k + 1] - far[k] < MEDIAN:
+            k += 2
+        return float(far[k]) + MAST, True
 
     def wire(self, p, way):
         """The wire over p: its direction, `way` if it is held on both sides that way, and what holds it there and
@@ -129,15 +168,65 @@ class Streets:
         return min((w for w in turned if all(w)), key=lambda w: w[1][0] + w[2][0], default=None)
 
 
-def places(points, streets, facing):
-    """The lamps for ewb's lights: (east, north, wire), the wire None or as Streets.wire has it. `facing(e, n)`
-    is the direction square to the street there, a unit vector, or None without one. Prints how many of each."""
-    found, moved, inside = [], 0, 0
-    for p in map(tuple, points.tolist()):
-        at = streets.off_walls(p)
-        if at is None:
+def heads(points):
+    """The points with those closer than HEADS to one another as one, in their middle, in the order along their line, and
+    the direction of that, a unit vector or None for one point."""
+    middle = points.mean(0)
+    way = np.linalg.svd(points - middle, full_matrices=False)[2][0]
+    points = points[np.argsort((points - middle) @ way, kind='stable')]
+    lamps = [[points[0]]]
+    for p in points[1:]:
+        if math.dist(p, lamps[-1][-1]) < HEADS:
+            lamps[-1].append(p)
+        else:
+            lamps.append([p])
+    return [tuple(np.mean(lamp, 0).tolist()) for lamp in lamps], tuple(way.tolist()) if len(lamps) > 1 else None
+
+
+def row(lamps, way, streets, facing):
+    """The lamps of one number, in turn along `way`, on one wire: (east, north, wire) for each, the wire going to the
+    next lamp, and at both ends to what holds it. None where they don't hang so: over no carriageway, along
+    the street, too far apart, off one line, with a building between or with nothing to hold the wire."""
+    deepest = max(lamps, key=lambda p: streets.kerb(p)[0])
+    square = facing(*deepest)
+    if streets.kerb(deepest)[0] <= HUNG or square is None or abs(square[0] * way[0] + square[1] * way[1]) < ACROSS:
+        return None
+    if square[0] * way[0] + square[1] * way[1] < 0:   # towards the middle of the street, as for one lamp
+        lamps, way = lamps[::-1], (-way[0], -way[1])
+    # on their line: they are to the metre
+    middle = np.mean(lamps, 0)
+    along = (lamps - middle) @ way
+    at = middle + np.outer(along, way)
+    if np.diff(along).max() > 2 * WIRE or np.hypot(*(lamps - at).T).max() > BESIDE or len(
+            streets.walls.query(shapely.LineString(at), 'intersects')):
+        return None
+    at = at.tolist()
+    behind, ahead = streets.held(at[0], (-way[0], -way[1])), streets.held(at[-1], way)
+    if not (behind and ahead):
+        return None
+    to = [(d, False) for d in np.diff(along).tolist()] + [ahead]
+    return [(*p, (way, to[k], (0, False) if k else behind)) for k, p in enumerate(at)]
+
+
+def places(points, numbers, streets, facing):
+    """The lamps for ewb's lights: (east, north, wire, row), the wire None or as Streets.wire has it, the row the P
+    of the lamps on one wire, or None. `facing(e, n)` is the direction square to the street there, a unit vector, or
+    None without one. Prints how many of each."""
+    masts, found, moved, inside = defaultdict(list), [], 0, 0
+    for p, number in zip(map(tuple, points.tolist()), numbers.tolist()):
+        if at := streets.off_walls(p):
+            masts[number].append(at)
+        else:
             inside += 1
-            continue
+    single = []
+    for number, lights in masts.items():
+        lamps, way = heads(np.array(lights))
+        if way and (hung := row(lamps, way, streets, facing)):
+            found += [(*lamp, number) for lamp in hung]
+        else:
+            single += lamps
+    # after the rows, so that of a single lamp and one on a wire close together the single one goes
+    for at in single:
         depth, edge = streets.kerb(at)
         wire = streets.wire(at, facing(*at)) if depth > BETWEEN else None
         if wire and depth <= HUNG:
@@ -149,10 +238,28 @@ def places(points, streets, facing):
             step = 1 + MAST / depth
             at = streets.off_walls((at[0] + (edge[0] - at[0]) * step, at[1] + (edge[1] - at[1]) * step)) or at
             moved += 1
-        found.append((*at, wire))
-    lamps = [lamp for lamp, keep in zip(found, merged([lamp[:2] for lamp in found])) if keep] if found else []
+        found.append((*at, wire, None))
+    kept = merged([lamp[:2] for lamp in found]) if found else []
+    lamps = [lamp for lamp, keep in zip(found, kept) if keep or lamp[3] is not None]
     print(f'{len(points)} lights of ewb: {inside} in a building, {moved} moved to the edge, {len(lamps)} lamps, '
-          f'{sum(wire is not None for *_, wire in lamps)} of them hung', file=sys.stderr)
+          f'{sum(wire is not None for _, _, wire, _ in lamps)} of them hung, '
+          f'{len({r for *_, r in lamps} - {None})} wires with more than one', file=sys.stderr)
+    return lamps
+
+
+def net():
+    """The lamps of the NET, as `places` has them, each row on one wire. What holds the net, four large masts away from the
+    street, is not drawn."""
+    (e, n), step, next_row = NET
+    length = math.hypot(*step)
+    way = step[0] / length, step[1] / length
+    lamps = []
+    for k in range(-2, 3):
+        end = 1 if abs(k) == 2 else 2
+        for i in range(-end, end + 1):
+            # the last one's wire ends at it, but not at 0, which is a lamp on a pole
+            ahead = length if i < end else 0.3
+            lamps.append((e + i * step[0] + k * next_row[0], n + i * step[1] + k * next_row[1], (way, (ahead, False), (0, False)), f'net {k}'))
     return lamps
 
 
