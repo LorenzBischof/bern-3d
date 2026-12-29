@@ -8,18 +8,19 @@
 //   node build/build.mjs tiles OUT --area=2601-1199,2601-1200   # only these squares of 1 km
 //
 // A quadtree on the LV95 grid: leaves of LEAF m with every building whole, and above them squares
-// twice the size up to COARSEST, each building simplified (meshoptimizer) to within the square's
-// error in metres, small ones left out once they are within it. Larger squares hold only the bare
+// twice the size up to COARSEST, each building simplified (meshoptimizer) to within SHAPE m, closer
+// than the square's error in metres, small ones left out once they are within that. Larger squares hold only the bare
 // ground from the land's coarse grid, under the city's squares, as a stand-in the viewer shows
 // while finer ones come (it loads every square's ancestors), so that a square whose 1 km tile
 // hasn't come yet is no hole. Their error stays their size, so they always give way to the finer
 // ones. With the city's own content they would be several MB a tile, and from afar draw more
 // triangles than the finer ones they stand for. The squares of
 // PREVIEW m are a stand-in with the city's look, as a progressive picture's first pass: the
-// ground's colours on a grid and the buildings and bridges simplified to within PREVIEW_ERROR,
-// some 0.35 MB a square against 0.5 MB for one of 1 km, so that the city shows while those load
+// ground's colours on a grid, the buildings simplified (SHAPE) and the bridges to within PREVIEW_ERROR,
+// some 0.4 MB a square against 0.5 MB for one of 1 km, so that the city shows while those load
 // (more in previewPart). With the viewer's error target of a pixel, a coarse
-// square is only drawn where it differs from the leaves by less than a pixel. Within a tile the
+// square is drawn where it differs from the leaves by less than a pixel, and nearer only while its finer
+// ones load. Within a tile the
 // buildings follow each other, and the mesh's extras say where each starts (`egid`, `first`
 // triangle), so that the viewer can leave out a building by its EGID.
 //
@@ -57,6 +58,9 @@ const LAND_COARSEST = 64000;
 // the error of a square's content in m, by its size: twice the size, twice the error; above
 // OVERVIEW, where there is only the stand-in, as large as the square, so that it is always refined
 const errorOf = (size) => (size === LEAF ? 0 : size === PREVIEW ? PREVIEW_SHOWN : size === OVERVIEW ? OVERVIEW_SHOWN : size > COARSEST ? size : 0.25 * size / (2 * LEAF));
+// how far a building may be off its shape in a square of each size, in m, so that its roofs look the same as
+// the finer squares come in (simplified in buildings.mjs)
+const SHAPE = { [2 * LEAF]: 0.05, [COARSEST]: 0.05, [PREVIEW]: 0.25, [OVERVIEW]: 2 };
 // --area=E-N,...: only these squares of 1 km of tiles/ (their buildings, ground, trees and the
 // rest), for a quick build to develop with (docs/local-preview.md). The land round them, the
 // tracks, vehicles and lamps stay whole; the land stands in for the city's other squares.
@@ -256,7 +260,7 @@ async function build(tilesDir, out, cache, layers) {
       const meshes = [];
       let box = null;
       if (size <= COARSEST) {
-        const drawn = [...buildings.map((b) => simplified(b, error)).filter(Boolean), ...pieces];
+        const drawn = [...buildings.map((b) => simplified(b, error, SHAPE[size])).filter(Boolean), ...pieces];
         if (drawn.length) meshes.push(buildingsMesh(drawn));
         const wet = [...water].map(([g, list]) => waterParts(g, list, error));
         const carved = size === LEAF ? [] : sculptures.map((sc) => sculpturePart(sc, error)).filter(Boolean);
@@ -276,7 +280,7 @@ async function build(tilesDir, out, cache, layers) {
         }
         // without their windows (facades.mjs), which are less than a pixel where the preview is drawn
         const plain = (b) => (b.plain ? { ...b, ...b.plain, window: null, facade: null, facade2: null } : b);
-        const drawn = [...buildings.map((b) => simplified(plain(b), err)).filter(Boolean), ...pieces];
+        const drawn = [...buildings.map((b) => simplified(plain(b), err, SHAPE[size])).filter(Boolean), ...pieces];
         if (drawn.length) meshes.push(buildingsMesh(drawn));
         if (wet.length) meshes.push(waterMesh(wet));
       } else {

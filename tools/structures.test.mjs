@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MeshoptSimplifier } from 'meshoptimizer';
-import { structure, structurePieces } from '../build/buildings.mjs';
+import { simplified, structure, structurePieces } from '../build/buildings.mjs';
 import { GRID, ORIGIN } from '../build/grid.mjs';
 
 await MeshoptSimplifier.ready;
@@ -58,4 +58,24 @@ test('a square has all of the deck inside it and nothing beyond, whatever its si
     }
     assert.ok(Math.abs(topArea(coarse) - 1200 * 12) < 10);
   }
+});
+
+// A house of 10 m by 8 m with a gabled roof of `rise` m on walls of 6 m.
+function house(rise) {
+  const position = new Float32Array([0, 0, 0, 10, 0, 0, 10, 0, -8, 0, 0, -8, 0, 6, 0, 10, 6, 0, 10, 6, -8, 0, 6, -8, 0, 6 + rise, -4, 10, 6 + rise, -4]);
+  const index = new Uint32Array([0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7, 5, 6, 9, 7, 4, 8, 4, 5, 9, 4, 9, 8, 6, 7, 8, 6, 8, 9]);
+  return { position, index };
+}
+// how many of the roof's ridge's two ends are left
+const ridge = ({ index }) => [8, 9].filter((v) => index.includes(v)).length;
+
+test('a building keeps the shape of its roof in a square whose error would flatten it', () => {
+  const b = house(1.5);
+  assert.ok(ridge(simplified(b, 2, 2)) < 2, 'the error alone flattens this roof');
+  assert.equal(ridge(simplified(b, 2, 0.25)), 2);
+});
+
+test('a building smaller than the error is left out, however close its shape is to be kept', () => {
+  const b = house(1.5);
+  assert.equal(simplified({ ...b, position: b.position.map((x) => x / 50) }, 2, 0.05), null);
 });
