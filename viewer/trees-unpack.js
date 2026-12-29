@@ -3,12 +3,13 @@
 // arrays out.
 //
 // In: { buffer, squares, count, first (the number of its first tree in the city), frame (the 16 elements of
-// the matrix, column by column), kinds: [{ centre, radius, halfExt, leafMinY, modelRadius }], cell, thinWidest }.
+// the matrix, column by column), kinds: [{ centre, radius, halfExt, leafMinY, modelRadius }], cell, thinWidest, packed: the `steps` a metre }.
 // Out: each tree's foot, size, worldCentre, boundRadius, outerRadius, crownBaseY, kindOf, chunkOf, impostorOf;
 // the grid of cells near the camera looks in, with the trees numbered as in the city
 // ({ min, w, h, start, ids, radius, tallest, maxHeight, maxTopY }); and the impostors' chunks, one a
-// kind: { kind, foot, size, rank, min, max }.
-export function unpack({ buffer, squares, count, first, frame: e, kinds, cell, thinWidest }) {
+// kind: { kind, foot, packed, rank, tallest, min, max }, `packed` the crown's scale and height in steps of 1/`steps` m, the turn
+// and the rank as shares of 65535.
+export function unpack({ buffer, squares, count, first, frame: e, kinds, cell, thinWidest, packed: steps }) {
   const u16 = new Uint16Array(buffer, 0, 6 * count), u8 = new Uint8Array(buffer, 0, 12 * count);
   const foot = new Float32Array(3 * count), size = new Float32Array(3 * count), worldCentre = new Float32Array(3 * count);
   const boundRadius = new Float32Array(count), outerRadius = new Float32Array(count), crownBaseY = new Float32Array(count);
@@ -83,7 +84,8 @@ export function unpack({ buffer, squares, count, first, frame: e, kinds, cell, t
     if (!mine.length) continue;
     mine.sort((a, b) => rank[a] - rank[b]);
     const chunkIdx = chunks.length, m = mine.length;
-    const tf = new Float32Array(3 * m), ts = new Float32Array(3 * m), tr = new Float32Array(m);
+    const tf = new Float32Array(3 * m), packed = new Uint16Array(4 * m), tr = new Float32Array(m);
+    let highest = 0;
     const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
     for (let j = 0; j < m; j++) {
       const idx = mine[j];
@@ -92,13 +94,15 @@ export function unpack({ buffer, squares, count, first, frame: e, kinds, cell, t
       const s3 = 3 * idx, d3 = 3 * j;
       const fx = foot[s3], fy = foot[s3 + 1], fz = foot[s3 + 2];
       tf[d3] = fx; tf[d3 + 1] = fy; tf[d3 + 2] = fz;
-      ts[d3] = size[s3]; ts[d3 + 1] = size[s3 + 1]; ts[d3 + 2] = size[s3 + 2];
+      highest = Math.max(highest, size[s3 + 1]);
+      packed[4 * j] = Math.min(Math.round(size[s3] * steps), 65535); packed[4 * j + 1] = Math.min(Math.round(size[s3 + 1] * steps), 65535);
+      packed[4 * j + 2] = Math.round(size[s3 + 2] / (2 * Math.PI) * 65535); packed[4 * j + 3] = Math.round(rank[idx] * 65535);
       tr[j] = rank[idx];
       const r = Math.max(size[s3 + 1], radiusOf[idx] * thinWidest);
       if (fx - r < min[0]) min[0] = fx - r; if (fy < min[1]) min[1] = fy; if (fz - r < min[2]) min[2] = fz - r;
       if (fx + r > max[0]) max[0] = fx + r; if (fy + size[s3 + 1] > max[1]) max[1] = fy + size[s3 + 1]; if (fz + r > max[2]) max[2] = fz + r;
     }
-    chunks.push({ kind: k, foot: tf, size: ts, rank: tr, min, max });
+    chunks.push({ kind: k, foot: tf, packed, rank: tr, tallest: highest, min, max });
   }
   for (let j = 0; j < count; j++) ids[j] += first;
   return { foot, size, worldCentre, boundRadius, outerRadius, crownBaseY, kindOf, chunkOf, impostorOf, chunks,
@@ -111,7 +115,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
     try {
       const out = unpack(data);
       const arrays = [...Object.values(out), ...Object.values(out.grid)].filter(ArrayBuffer.isView)
-        .concat(out.chunks.flatMap((c) => [c.foot, c.size, c.rank]));
+        .concat(out.chunks.flatMap((c) => [c.foot, c.packed, c.rank]));
       self.postMessage({ out }, arrays.map((a) => a.buffer));
     } catch (err) {
       self.postMessage({ error: err.message });

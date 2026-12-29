@@ -88,6 +88,14 @@ moves.
 Every new layer, model or shader effect must shed geometry, CPU work and
 fragment cost as the camera zooms out — not only at street level.
 
+The goal is that zooming in or out never visibly changes anything: nothing appears,
+disappears, or changes size, shape or colour. Shed detail only where it is too small
+to see (a pixel or two; one for the trees, as at two gaps showed in the woods), and
+keep the average cover and colour the same. A slow fade or shrink of something larger
+still shows. Compare against the scene with the reduction turned off, at several
+heights and over small zoom steps. When speed and this goal conflict, look for
+cheaper work per object first.
+
 - Cull by 3D distance to a chunk's bounding box or sphere (`box.distanceToPoint`
   / `sphere.distanceToPoint`), never 2D plan distance: zooming straight up leaves
   XY distance near zero. Scale cutoffs to the object's size (small details like

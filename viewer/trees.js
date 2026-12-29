@@ -11,9 +11,11 @@
 // the camera and in view, looked for in a grid of CELL m. Where trees stand dense (a forest) the 3D
 // models reach less far, keeping to about BUDGET triangles all round the camera (so turning never
 // changes levels). Far off, a square's impostors are thinned out (Cook et al., "Stochastic
-// simplification of aggregate detail", 2007): beyond THIN_FROM m a tree is drawn while its rank in
-// its square (trees come shuffled in their files) is below (THIN_FROM / distance)², dissolving over
-// THIN_BAND of that, and kept trees widen to preserve overhead cover up to THIN_WIDEST times.
+// simplification of aggregate detail", 2007): from where a crown is THIN_PX pixel
+// wide and its going can't be seen (at two, gaps show in the woods), the trees go in the order of their rank in their square (trees
+// come shuffled in their files). Each shrinks to nothing while the camera's distance grows by some 40%
+// (THIN_BAND), and the others widen by just as much as keeps the ground covered from above (thinning()).
+// Beyond THIN_FOR times as far none go any more. Nearer, every tree is drawn at its own size.
 //
 // They come in stages, so that the view has trees soon: first those of the files in view within
 // FIRST_REACH, all as impostors, from small pictures that come with the models (models.bin); then the
@@ -31,9 +33,23 @@ const BARK = '#857b69';    // the barks' mean colour, where a picture is missing
 // the triangles the 3D models round the camera may have, and up to HYSTERESIS further out (all
 // round, not only in view, so turning never changes trees' levels)
 const BUDGET = 3000000;
+const PACKED = 500;        // steps a metre in the impostors' sizes
 const BINS = 96;           // steps of distance (in tree heights) in which the budget is shared
-const THIN_FROM = 1500, THIN_BAND = 0.10, THIN_WIDEST = 2.0;
-const SINGLE_FRAME_DIST = 60;  // tree heights: beyond this (some 27 px of a phone's screen, 14 of the page) an impostor shows one view
+const THIN_CROWN = 8, THIN_PX = 1, THIN_FOR = 10 / 3, THIN_BAND = 0.5;   // a usual crown in m, and the screen's own pixels
+// The trees `far` times as far off as thinning starts: those of a rank below `full` keep their size, from
+// there to `none` their area falls to 0, and all are widened to `grow` times the area. It is 1 at the start
+// and changes smoothly from there. The impostors' shader has the same.
+export function thinning(far) {
+  const full = 1 / Math.min(Math.max(far, 1), THIN_FOR) ** 2, none = full / (1 - THIN_BAND);
+  const beyond = Math.max(none - 1, 0);   // the part of the band past the last rank
+  return { full, none, grow: 1 / (full + ((none - full) ** 2 - beyond ** 2) / (2 * (none - full))) };
+}
+const THIN_WIDEST = Math.sqrt(thinning(THIN_FOR).grow);
+// tree heights over which an impostor goes over from three blended views, with the depth of each leaf, to one view
+// at one depth (from some 14 px of the page to 10): bit by bit, so that nothing jumps where a square turns to that alone
+// A tree counts as at most SINGLE_TALL m: else one tall tree keeps the whole square at three.
+const SINGLE_FROM = 80, SINGLE_TO = 120, SINGLE_TALL = 25;
+const FRONT = 0.5;         // that depth: crown radii in front of the crown's middle, about where its leaves are seen
 const STAGE_WAIT_FIRST = 20000;   // ms a stage waits for its first file
 const STAGE_WAIT = 5000;   // ms after that for its others; those later still show as they come
 const FIRST_REACH = 2500;  // m from the camera to a file's trees, for them to be among the first
@@ -54,17 +70,16 @@ export const KEEP_ALPHA = /* glsl */`
   vec3 treeColourOf(vec4 c) { return sRGBTransferEOTF(vec4(c.rgb / max(c.a, 1e-4), 1.0)).rgb; }`;
 
 // The tree's own attributes: where its foot stands in the scene, its size (crown's scale, height,
-// turn about its trunk), and `treeFade` (0 = impostor, 1 = 3D model; `treeFar` on the impostor).
+// turn about its trunk; an impostor's packed with its rank, trees-unpack.js), and `treeFade` (0 = impostor, 1 = 3D model; `treeFar` on the impostor).
 const INSTANCE = /* glsl */`
   attribute vec3 treeFoot;
-  attribute vec3 treeSize;
   vec3 treeTurn(vec3 p) { float c = cos(treeSize.z), s = sin(treeSize.z); return vec3(c * p.x + s * p.z, p.y, -s * p.x + c * p.z); }`;
 
-function common(shader, { reveal, extend, shade }) {
-  Object.assign(shader.uniforms, { treeReveal: reveal });
+function common(shader, { reveal, thin, extend, shade }, instance) {
+  Object.assign(shader.uniforms, { treeReveal: reveal, treeThin: thin });
   shade(shader);
   shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>
-    ${INSTANCE}`);
+    ${instance}`);
   shader.fragmentShader = shader.fragmentShader.replace('#include <common>', `#include <common>
     uniform float treeReveal;
     ${DITHER}
@@ -77,7 +92,7 @@ function modelMaterial(params, leaves, context) {
   const material = new THREE.MeshLambertMaterial(params);
   material.customProgramCacheKey = () => `tree-${leaves ? 'leaves' : 'bark'}`;
   material.onBeforeCompile = (shader) => {
-    common(shader, context);
+    common(shader, context, `attribute vec3 treeSize;${INSTANCE}`);
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nattribute float treeFade;\nflat varying float vTreeFade;')
       .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = treeTurn(normal);')
@@ -113,8 +128,8 @@ function modelMaterial(params, leaves, context) {
 // out a little dark, which the kind's shade (tree_models.mjs) makes up for where the 3D model hands
 // over.
 //
-// `far` is the same for a square whose trees are all beyond SINGLE_FRAME_DIST: only the one view, and no depth of
-// its own for each pixel. It would be the quad's there, but writing it keeps the GPU from leaving out what is hidden
+// `far` is the same for a square whose trees are all beyond SINGLE_TO: only the one view, projected along d, and the
+// depth (FRONT) set for the corners. Writing a depth for each pixel keeps the GPU from leaving out what is hidden
 // before it is shaded.
 //
 // `atlas` holds the uniforms of the pictures: treeColour, treeNormals, treeDepth and treeFinest, the mip level
@@ -129,22 +144,29 @@ function impostorMaterial({ centre, radius, halfExt = [1, 1], shade = 1 }, atlas
       treeCentre: { value: new THREE.Vector3(...centre) }, treeRadius: { value: radius },
       treeHalfExt: { value: new THREE.Vector2(...halfExt) }, treeShade: { value: shade },
     });
-    common(shader, context);
+    common(shader, context, `
+      attribute vec4 treePacked;
+      #define treeSize (treePacked.xyz * vec3(${(65535 / PACKED).toFixed(5)}, ${(65535 / PACKED).toFixed(5)}, ${(2 * Math.PI).toFixed(6)}))
+      #define treeRank treePacked.w
+      ${INSTANCE}`);
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
         attribute float treeFar;
-        attribute float treeRank;
+        uniform float treeThin;        // m from where they are thinned out
         uniform vec3 treeCentre;
         uniform float treeRadius;
         uniform vec2 treeHalfExt;
+        flat varying vec4 vTreeF2T;    // frame 2 (far: the only one) (xy) and treeTurn cos/sin (zw)
+${far ? `
+        varying vec2 vTreeUv;` : `
         flat varying vec4 vTreeF01;    // frame 0 (xy) and frame 1 (zw) indices
-        flat varying vec4 vTreeF2T;    // frame 2 (xy) and treeTurn cos/sin (zw)
-        varying float vTreeQd;         // the quad's own depth along d, in crown radii
-        flat varying vec3 vTreeZ;      // the projection's z terms and the crown radius in metres
-        flat varying vec4 vTreeWF;     // barycentric weights (xyz) and fade/thin tag (w: >0 treeFar, <0 -treeThin, 0 steady)
+        flat varying vec4 vTreeWF;     // barycentric weights (xyz) and treeFar (w)
         varying vec4 vTreeP0;          // frame 0: baseUv (xy) and parallax step (zw)
+        varying vec2 vTreeFlat;        // the place on the quad, in views, for the mip level: the same whichever view is read
+        varying float vTreeQd;         // the quad's own depth along d, in crown radii
+        flat varying vec4 vTreeZ;      // the projection's z terms, the crown radius along d in metres and how far it is one view
         varying vec4 vTreeP1;          // frame 1: baseUv (xy) and parallax step (zw)
-        varying vec4 vTreeP2;          // frame 2: baseUv (xy) and parallax step (zw)
+        varying vec4 vTreeP2;          // frame 2: baseUv (xy) and parallax step (zw)`}
         const float LAST = ${LAST.toFixed(1)};
         vec3 treeFrameDir(vec2 f) {
           vec2 uv = f / LAST * 2.0 - 1.0;
@@ -166,21 +188,24 @@ function impostorMaterial({ centre, radius, halfExt = [1, 1], shade = 1 }, atlas
       .replace('#include <begin_vertex>', `
         vec3 centreBase = treeFoot + treeTurn(treeCentre * treeSize.xyx);
         float baseDist = length(cameraPosition - centreBase);
-        // far off, thinned out: kept trees widen to preserve overhead cover
-        float keep = min(1.0, pow(${THIN_FROM.toFixed(1)} / max(baseDist, 1.0), 2.0));
-        float thin = keep >= 1.0 ? 1.0 : clamp((keep - treeRank) / (${THIN_BAND.toFixed(2)} * keep), 0.0, 1.0);
-        float widen = min(inversesqrt(keep), ${THIN_WIDEST.toFixed(1)});
-        vec3 scale = treeSize.xyx * vec3(widen, 1.0, widen);
+        // far off, thinned out, as thinning() has it
+        float full = 1.0 / clamp(baseDist / treeThin, 1.0, ${THIN_FOR.toFixed(4)});
+        full *= full;
+        float none = full / ${(1 - THIN_BAND).toFixed(2)}, band = none - full, beyond = max(none - 1.0, 0.0);
+        float grow = 1.0 / (full + (band * band - beyond * beyond) / (2.0 * band));
+        float widen = sqrt(grow * clamp((none - treeRank) / band, 0.0, 1.0));
+        vec3 scale = treeSize.xyx * vec3(widen, min(widen, 1.0), widen);
         vec3 centre = treeFoot + treeTurn(treeCentre * scale), transformed = centre;
+        ${far ? 'float treeDeep = 0.0;   // the crown radius along d, in m' : ''}
         // where the 3D model stands in full, or the tree is thinned out, the quad stays folded away
-        if (treeFar < 1.0 && thin > 0.0) {
+        if (treeFar < 1.0 && widen > 0.0) {
         float co = cos(treeSize.z), si = sin(treeSize.z);
         vec3 c = cameraPosition - centre;
         // camera vector in unscaled, unrotated model space
         vec3 dRaw = vec3(co * c.x - si * c.z, c.y, si * c.x + co * c.z) / scale;
         float camDist = length(dRaw);
         vec3 d = dRaw / max(camDist, 1e-4);
-        d.y = max(d.y, 0.0);
+        d.y = max(d.y, 1e-4);
         d = normalize(d);
         // endpoint-inclusive hemi-octahedral grid lookup (0..LAST)
         vec2 p = d.xz / (abs(d.x) + abs(d.y) + abs(d.z));
@@ -209,18 +234,16 @@ function impostorMaterial({ centre, radius, halfExt = [1, 1], shade = 1 }, atlas
             w = vec3(t.x + t.y - 1.0, 1.0 - t.x, 1.0 - t.y);
           }
         }
-        // Beyond SINGLE_FRAME_DIST tree heights, use the single nearest frame
-        // (1 texture fetch where it is empty and 2 where solid, in place of 9)
-        if (${far ? 'true' : `baseDist > ${SINGLE_FRAME_DIST.toFixed(1)} * treeSize.y`}) {
-          if (w.y >= w.x && w.y >= w.z) f0 = f1;
-          else if (w.z >= w.x && w.z >= w.y) f0 = f2;
-          w = vec3(1.0, 0.0, 0.0);
-        }
+        // far off, the view with the most weight takes over
+        vec2 most = w.y >= w.x && w.y >= w.z ? f1 : w.z >= w.x && w.z >= w.y ? f2 : f0;
+${far ? '' : `
+        float single = smoothstep(${SINGLE_FROM.toFixed(1)}, ${SINGLE_TO.toFixed(1)}, baseDist / min(treeSize.y, ${SINGLE_TALL.toFixed(1)}));
+        w = mix(w, most == f1 ? vec3(0.0, 1.0, 0.0) : most == f2 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0), single);
+        if (single >= 1.0) { f0 = most; w = vec3(1.0, 0.0, 0.0); }`}
+        vTreeF2T = vec4(${far ? 'most' : 'f2'}, co, si);
+${far ? '' : `
         vTreeF01 = vec4(f0, f1);
-        vTreeF2T = vec4(f2, co, si);
-        // treeFar (>0, near camera) and thin (<1, >THIN_FROM) never overlap: pack into one scalar
-        float fadeTag = treeFar > 0.0 ? treeFar : (thin < 1.0 ? -max(thin, 1e-4) : 0.0);
-        vTreeWF = vec4(w, fadeTag);
+        vTreeWF = vec4(w, treeFar);`}
         // billboard plane perpendicular to d; tight cylindrical half-extents cut empty-sky
         // overdraw by 30-85%, while virtual-plane projection keeps every frame roll-invariant
         vec3 right = abs(d.y) > 0.999 ? vec3(1.0, 0.0, 0.0) : normalize(cross(vec3(0.0, 1.0, 0.0), d));
@@ -230,28 +253,42 @@ function impostorMaterial({ centre, radius, halfExt = [1, 1], shade = 1 }, atlas
         // Convex 4-triangle tent: centre vertex sits forward toward the camera (+0.65*min(halfW, halfH)
         // along d); each pixel's depth then comes from the leaf it shows (gl_FragDepth below)
         vec3 q = right * (position.x * halfW) + up * (position.y * halfH) + d * (position.z * min(halfW, halfH) * 0.65);
+${far ? `
+        // so far off, every corner is seen along d
+        vTreeUv = treeFrameProj(most, q, d).xy;` : `
         // perspective view ray at this quad corner (falls back smoothly to d at infinity)
         vec3 vRay = normalize(d * max(camDist, 2.0 * treeRadius) - q * treeRadius);
         vTreeP0 = treeFrameProj(f0, q, vRay);
-        vTreeP1 = w.y > 0.005 ? treeFrameProj(f1, q, vRay) : vec4(0.0);
-        vTreeP2 = w.z > 0.005 ? treeFrameProj(f2, q, vRay) : vec4(0.0);
+        vTreeP1 = w.y > 0.0 ? treeFrameProj(f1, q, vRay) : vec4(0.0);
+        vTreeP2 = w.z > 0.0 ? treeFrameProj(f2, q, vRay) : vec4(0.0);
+        vTreeP0.zw *= 1.0 - single; vTreeP1.zw *= 1.0 - single; vTreeP2.zw *= 1.0 - single;`}
         vec3 local = treeCentre + q * treeRadius;
         transformed = treeFoot + treeTurn(local * scale);
+${far ? '' : `
+        vTreeFlat = position.xy * vec2(halfW, halfH) * 0.5;
         vTreeQd = dot(q, d);
-        vTreeZ = vec3(projectionMatrix[2][2], projectionMatrix[3][2], treeRadius * scale.x);
+        vTreeZ = vec4(projectionMatrix[2][2], projectionMatrix[3][2], treeRadius * length(d * scale), single);`}
+${far ? 'treeDeep = treeRadius * length(d * scale);' : ''}
         }`);
+    if (far) shader.vertexShader = shader.vertexShader.replace('#include <logdepthbuf_vertex>', `
+        // the quad where it is, but at the depth of the crown's front, clear of the slope or wall behind
+        float treeZ = min(mvPosition.z + ${FRONT.toFixed(2)} * treeDeep, -1.0);
+        gl_Position.z = max((projectionMatrix[2][2] * treeZ + projectionMatrix[3][2]) / -treeZ, -1.0) * gl_Position.w;
+        #include <logdepthbuf_vertex>`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
         uniform sampler2D treeColour, treeNormals, treeDepth;
         uniform float treeShade, treeFinest;
-        flat varying vec4 vTreeF01;
         flat varying vec4 vTreeF2T;
+${far ? 'varying vec2 vTreeUv;' : `
+        flat varying vec4 vTreeF01;
         flat varying vec4 vTreeWF;
-        varying float vTreeQd;
-        flat varying vec3 vTreeZ;
         varying vec4 vTreeP0;
+        varying vec2 vTreeFlat;
+        varying float vTreeQd;
+        flat varying vec4 vTreeZ;
         varying vec4 vTreeP1;
-        varying vec4 vTreeP2;
+        varying vec4 vTreeP2;`}
         const float FRAMES = ${FRAMES.toFixed(1)};
         const float INV_FRAMES = ${(1 / FRAMES).toFixed(7)};
         const float INV_FRAME = ${(1 / FRAME).toFixed(7)};
@@ -268,15 +305,15 @@ function impostorMaterial({ centre, radius, halfExt = [1, 1], shade = 1 }, atlas
           return textureLod(treeNormals, treeAtlasPad(frame, q, pad), lod - treeFinest).rgb * 2.0 - 1.0;
         }`)
       .replace('void main() {', `void main() {
-        if (treeReveal < 1.0 || vTreeWF.w != 0.0) {
+${far ? 'if (treeReveal < 1.0 && cityDither() >= treeReveal) discard;' : `
+        if (treeReveal < 1.0 || vTreeWF.w > 0.0) {
           float cut = cityDither();
-          if (cut >= treeReveal) discard;
-          if (vTreeWF.w > 0.0 && cut < vTreeWF.w) discard;
-          if (vTreeWF.w < 0.0 && cut >= -vTreeWF.w) discard;
-        }
+          if (cut >= treeReveal || cut < vTreeWF.w) discard;
+        }`}
+        vec2 frame0 = ${far ? 'vTreeF2T.xy' : 'vTreeF01.xy'}, uv0 = ${far ? 'vTreeUv' : 'vTreeP0.xy'};
         // Smooth LOD from un-displaced UV (eliminates parallax derivative blur) and cap at mip 4
         // (1440 / 16 = 90 = 9 x 10 px/tile, exact integer tile boundaries, zero cross-tile bleed).
-        vec2 texel0 = vTreeP0.xy * ${FRAME.toFixed(1)};
+        vec2 texel0 = ${far ? 'uv0' : 'vTreeFlat'} * ${FRAME.toFixed(1)};
         vec2 ddx0 = dFdx(texel0), ddy0 = dFdy(texel0);
         float rawLod = 0.5 * log2(max(max(dot(ddx0, ddx0), dot(ddy0, ddy0)), 1e-4));
         float mipLod = clamp(rawLod - 0.5, treeFinest, 4.0);
@@ -285,16 +322,16 @@ function impostorMaterial({ centre, radius, halfExt = [1, 1], shade = 1 }, atlas
         vec4 treeAlbedo;
         float treeAlpha;
         vec3 treeNormal;
-        float leafD;
-        ${far ? '' : 'if (vTreeWF.y <= 0.005 && vTreeWF.z <= 0.005) '}{
+${far ? '' : 'float leafD;'}
+        ${far ? '' : 'if (vTreeZ.w >= 1.0) '}{
           // Distant 1-frame fast path: colour first so empty pixels discard in 1 texture fetch
-          treeAlbedo = treeSampleColour(vTreeF01.xy, vTreeP0.xy, mipLod, pad);
+          treeAlbedo = treeSampleColour(frame0, uv0, mipLod, pad);
           treeAlpha = treeAlbedo.a * mipGain;
           if (treeAlpha < 0.5) discard;
           float nLod = min(mipLod, 3.0);
           float padN = 0.5 * exp2(ceil(nLod)) * INV_FRAME;
-          treeNormal = treeSampleNormal(vTreeF01.xy, vTreeP0.xy, nLod, padN);
-          leafD = vTreeQd;
+          treeNormal = treeSampleNormal(frame0, uv0, nLod, padN);
+          ${far ? '' : `leafD = ${FRONT.toFixed(2)};`}
         }${far ? '' : ` else {
           // Mid-range 3-frame barycentric blend with 1-tap depth parallax: each view's depth moves
           // the point its colour is read at (its normal, read there too, streaked close up)
@@ -307,7 +344,7 @@ function impostorMaterial({ centre, radius, halfExt = [1, 1], shade = 1 }, atlas
           treeAlbedo = w0 * c0;
           leafD = w0 * c0.a * (d0 * 2.0 - 1.0);
           treeNormal = (w0 * c0.a) * treeSampleNormal(vTreeF01.xy, vTreeP0.xy, nLod, padN);
-          if (vTreeWF.y > 0.005) {
+          if (vTreeWF.y > 0.0) {
             float d1 = textureLod(treeDepth, treeAtlasPad(vTreeF01.zw, vTreeP1.xy, padN), nLod - treeFinest).r;
             vec2 q1 = vTreeP1.xy + (d1 * 2.0 - 1.0) * vTreeP1.zw;
             vec4 c1 = treeSampleColour(vTreeF01.zw, q1, mipLod, pad);
@@ -315,7 +352,7 @@ function impostorMaterial({ centre, radius, halfExt = [1, 1], shade = 1 }, atlas
             leafD += vTreeWF.y * c1.a * (d1 * 2.0 - 1.0);
             treeNormal += (vTreeWF.y * c1.a) * treeSampleNormal(vTreeF01.zw, vTreeP1.xy, nLod, padN);
           }
-          if (vTreeWF.z > 0.005) {
+          if (vTreeWF.z > 0.0) {
             float d2 = textureLod(treeDepth, treeAtlasPad(vTreeF2T.xy, vTreeP2.xy, padN), nLod - treeFinest).r;
             vec2 q2 = vTreeP2.xy + (d2 * 2.0 - 1.0) * vTreeP2.zw;
             vec4 c2 = treeSampleColour(vTreeF2T.xy, q2, mipLod, pad);
@@ -324,7 +361,7 @@ function impostorMaterial({ centre, radius, halfExt = [1, 1], shade = 1 }, atlas
             treeNormal += (vTreeWF.z * c2.a) * treeSampleNormal(vTreeF2T.xy, vTreeP2.xy, nLod, padN);
           }
           treeNormal /= max(treeAlbedo.a, 1e-4);
-          leafD /= max(treeAlbedo.a, 1e-4);
+          leafD = mix(leafD / max(treeAlbedo.a, 1e-4), ${FRONT.toFixed(2)}, vTreeZ.w);
           treeAlpha = treeAlbedo.a * mipGain;
           if (treeAlpha < 0.5) discard;
         }
@@ -374,12 +411,12 @@ async function loadModels(url) {
   return head;
 }
 
-// how many of the sorted `rank` are below `keep`
-function ranksBelow(rank, keep) {
+// how many of the sorted `rank` are below `none`
+function ranksBelow(rank, none) {
   let lo = 0, hi = rank.length;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    if (rank[mid] < keep) lo = mid + 1; else hi = mid;
+    if (rank[mid] < none) lo = mid + 1; else hi = mid;
   }
   return lo;
 }
@@ -493,7 +530,8 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     return Promise.all(textures.map((texture) => new Promise((done) => uploads.push({ texture, done }))));
   };
   let modelReach = MODEL_REACH;
-  const context = (stage) => ({ reveal: stage.reveal, extend, shade });
+  const thin = { value: 1 }, pixels = new THREE.Vector2();
+  const context = (stage) => ({ reveal: stage.reveal, thin, extend, shade });
 
   const blank = new THREE.Texture();
   const atlasOf = ([colour, normals, depth], finest) => ({ treeColour: { value: colour }, treeNormals: { value: normals },
@@ -524,7 +562,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     .setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1], 3))
     .setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1, 0.5, 0.5], 2))
     .setIndex([0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4]);
-  // The single-frame far material writes no gl_FragDepth, so a flat 2-triangle quad is identical to the 4-triangle tent
+  // the far material sets its own depth, so it needs no tent
   const flatIndex = new THREE.Uint16BufferAttribute([0, 1, 2, 0, 2, 3], 1);
 
   // a file's trees as trees-unpack.js gives them, the first of them the city's `first`th
@@ -541,8 +579,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       g.index = quad.index;
       for (const name of ['position', 'normal', 'uv']) g.setAttribute(name, quad.attributes[name]);
       g.setAttribute('treeFoot', new THREE.InstancedBufferAttribute(c.foot, 3));
-      g.setAttribute('treeSize', new THREE.InstancedBufferAttribute(c.size, 3));
-      g.setAttribute('treeRank', new THREE.InstancedBufferAttribute(c.rank, 1));
+      g.setAttribute('treePacked', new THREE.InstancedBufferAttribute(c.packed, 4, true));
       const far = new THREE.InstancedBufferAttribute(new Uint8Array(m), 1, true).setUsage(THREE.DynamicDrawUsage);
       g.setAttribute('treeFar', far);
       g.instanceCount = m;
@@ -555,9 +592,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       mesh.visible = stage.start !== null;   // else once its stage shows
       group.add(mesh);
       stage.meshes.push(mesh);
-      let tallest = 0;
-      for (let i = 1; i < c.size.length; i += 3) tallest = Math.max(tallest, c.size[i]);
-      chunks.push({ mesh, far, materials: materials[k], alone: SINGLE_FRAME_DIST * tallest, rank: c.rank, n: m, sphere: g.boundingSphere, box, stage, first: m, last: -1 });
+      chunks.push({ mesh, far, materials: materials[k], alone: SINGLE_TO * Math.min(c.tallest, SINGLE_TALL), rank: c.rank, n: m, sphere: g.boundingSphere, box, stage, first: m, last: -1 });
     }
     stale = true;   // how many of each to draw
     invalidate?.();
@@ -681,7 +716,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       const materials = kinds.map((kind, k) => [false, true].map((far) => impostorMaterial(kind.impostor, atlases[k], context(stage), far)));
       const loads = some.map(async (file) => {
         const { squares, first, count } = file, buffer = await (file.buffer ?? fetchFile(file, 'low'));
-        add(await unpack({ buffer, squares, count, first, frame: [...frame.elements], cell: CELL, thinWidest: THIN_WIDEST, kinds: forUnpacking }),
+        add(await unpack({ buffer, squares, count, first, frame: [...frame.elements], cell: CELL, thinWidest: THIN_WIDEST, packed: PACKED, kinds: forUnpacking }),
           first, kinds, materials, stage);
       });
       const all = Promise.allSettled(loads);
@@ -749,6 +784,11 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
   // view, again on each frame while any of them dissolves. True while one does.
   function fill(camera) {
     projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    const from = THIN_CROWN / THIN_PX * camera.projectionMatrix.elements[5] * Math.max(renderer.getDrawingBufferSize(pixels).y, 1) / 2;
+    if (from !== thin.value) {
+      thin.value = from;
+      stale = true;
+    }
     const moved = stale || !projection.equals(seen);
     if (!moved && !fading) return false;
     eye.setFromMatrixPosition(camera.matrixWorld);
@@ -763,11 +803,14 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       for (let c = 0; c < chunks.length; c++) {
         const chunk = chunks[c];
         const d = Math.max(chunk.box.distanceToPoint(eye), 1);
-        const keep = d <= THIN_FROM ? 1 : (THIN_FROM / d) ** 2;
+        const { none } = thinning(d / from);
         const isFar = d > chunk.alone;
         chunk.mesh.material = chunk.materials[isFar ? 1 : 0];
+        // after the ground and buildings, and the nearer first, so that what they hide isn't shaded; in
+        // bands, as three.js changes materials more often the more orders there are
+        chunk.mesh.renderOrder = 0.1 * (1 + Math.min(Math.floor(d / 1500), 7));
         chunk.mesh.geometry.index = isFar ? flatIndex : quad.index;
-        const count = keep === 1 ? chunk.n : ranksBelow(chunk.rank, keep);
+        const count = none >= 1 ? chunk.n : ranksBelow(chunk.rank, none);
         chunk.mesh.geometry.instanceCount = count;
         if (chunk.stage.start !== null) chunk.mesh.visible = count > 0;
       }
@@ -944,6 +987,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     setModelReach(far) {
       modelReach = far;
       stale = snap = true;
+      invalidate?.();
     },
   };
 }
