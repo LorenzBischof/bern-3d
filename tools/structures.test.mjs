@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MeshoptSimplifier } from 'meshoptimizer';
 import { structure, structurePieces } from '../build/buildings.mjs';
+import { GRID, ORIGIN } from '../build/grid.mjs';
 
 await MeshoptSimplifier.ready;
 
@@ -35,5 +36,26 @@ test('simplifying a deck leaves no holes in it', () => {
   for (const error of [0.01, 0.25, 0.5]) {
     const area = topArea(structurePieces(deck(60), error, 1000));
     assert.ok(Math.abs(area - whole) < 0.03 * whole, `${area.toFixed(0)} of ${whole} m² at an error of ${error} m`);
+  }
+});
+
+test('a square has all of the deck inside it and nothing beyond, whatever its size', () => {
+  // 1200 m long and 12 m wide, turned so that it crosses the squares' borders both ways
+  const n = 60, turn = ([x, y]) => [0.8 * x - 0.6 * y - 333, 0.6 * x + 0.8 * y - 277];
+  const corners = [], tris = [];
+  for (let i = 0; i <= n; i++) for (const y of [0, 12]) corners.push(...turn([20 * i, y]), 10 + 0.1 * i);
+  for (let i = 0; i < n; i++) tris.push(2 * i, 2 * i + 2, 2 * i + 3, 2 * i, 2 * i + 3, 2 * i + 1);
+  const long = structure(0, null, new Float64Array(corners), new Uint32Array(tris));
+  const fine = structurePieces(long, 0.01, 250);
+  for (const [size, error] of [[500, 0.25], [1000, 0.5]]) {
+    const coarse = structurePieces(long, error, size), per = size / 250;
+    for (const [square, piece] of coarse) {
+      const [i, j] = square.split(',').map(Number);
+      const low = [i * size + GRID[0] - ORIGIN[0], j * size + GRID[1] - ORIGIN[1]];
+      for (const k of [0, 1]) assert.ok(piece.min[k] >= low[k] - 1e-3 && piece.max[k] <= low[k] + size + 1e-3, `${square} of ${size} m reaches beyond its square`);
+      const within = new Map([...fine].filter(([key]) => key.split(',').every((v, k) => Math.floor(v / per) === [i, j][k])));
+      assert.ok(Math.abs(topArea(new Map([[square, piece]])) - topArea(within)) < 1, `${square} of ${size} m has another area than its squares of 250 m`);
+    }
+    assert.ok(Math.abs(topArea(coarse) - 1200 * 12) < 10);
   }
 });
