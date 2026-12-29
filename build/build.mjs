@@ -267,7 +267,9 @@ async function build(tilesDir, out, cache, layers) {
         if (size === LEAF) meshes.push(...sculptures.map(sculptureMesh));
       } else if (size === PREVIEW || size === OVERVIEW) {
         const err = size === OVERVIEW ? OVERVIEW_ERROR : PREVIEW_ERROR;
-        const preview = previewPart(region, cover, index.ground.kinds, GRID[0] - ORIGIN[0] + i * size, GRID[1] - ORIGIN[1] + j * size, size, (e, n) => !inCity(e, n));
+        // the water's own surface, as the finer squares draw it
+        const wet = [...water].map(([g, list]) => waterParts(g, list, err).surface);
+        const preview = previewPart(region, cover, index.ground.kinds, GRID[0] - ORIGIN[0] + i * size, GRID[1] - ORIGIN[1] + j * size, size, (e, n) => !inCity(e, n), wet);
         if (preview) {
           meshes.push({ name: 'land', ...preview.part, extras: { layer: 'ground' } });
           box = partBox(preview.part);
@@ -276,9 +278,7 @@ async function build(tilesDir, out, cache, layers) {
         const plain = (b) => (b.plain ? { ...b, ...b.plain, window: null, facade: null, facade2: null } : b);
         const drawn = [...buildings.map((b) => simplified(plain(b), err)).filter(Boolean), ...pieces];
         if (drawn.length) meshes.push(buildingsMesh(drawn));
-        // the water's own surface, as the finer squares draw it
-        const wet = [...water].map(([g, list]) => waterParts(g, list, err));
-        if (wet.length) meshes.push(waterMesh(wet.map((w) => w.surface)));
+        if (wet.length) meshes.push(waterMesh(wet));
       } else {
         const standIn = landPart(region, GRID[0] - ORIGIN[0] + i * size, GRID[1] - ORIGIN[1] + j * size, size, (e, n) => !inCity(e, n));
         if (standIn) {
