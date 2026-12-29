@@ -30,23 +30,32 @@ function surfacePoints(position, index) {
   return out;
 }
 
-// The points in cells of NEAR, so that a point's neighbours within NEAR are in the 27 cells round it.
+// The points in cells of NEAR, so that a point's neighbours within NEAR are in the 27 cells round it, and the
+// box they are in. A cell's key is one number, its place in each direction in SIDE steps from the middle.
+const SIDE = 2 ** 17;   // cells, 157 km
+const key = (i, j, k) => ((i + SIDE / 2) * SIDE + j + SIDE / 2) * SIDE + k + SIDE / 2;
+const cellOf = (v) => Math.floor(v / NEAR);
 function grid(points) {
-  const cells = new Map();
+  const cells = new Map(), min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
   for (let p = 0; p < points.length; p += 3) {
-    const key = points.slice(p, p + 3).map((v) => Math.floor(v / NEAR)).join(',');
-    if (!cells.has(key)) cells.set(key, []);
-    cells.get(key).push(points[p], points[p + 1], points[p + 2]);
+    for (let k = 0; k < 3; k++) {
+      min[k] = Math.min(min[k], points[p + k]);
+      max[k] = Math.max(max[k], points[p + k]);
+    }
+    const at = key(cellOf(points[p]), cellOf(points[p + 1]), cellOf(points[p + 2])), cell = cells.get(at);
+    if (cell) cell.push(points[p], points[p + 1], points[p + 2]);
+    else cells.set(at, [points[p], points[p + 1], points[p + 2]]);
   }
-  return cells;
+  return { cells, min, max };
 }
 
-function near(cells, x, y, z) {
-  const [i, j, k] = [x, y, z].map((v) => Math.floor(v / NEAR));
+function near({ cells, min, max }, x, y, z) {
+  if (x < min[0] - NEAR || x > max[0] + NEAR || y < min[1] - NEAR || y > max[1] + NEAR || z < min[2] - NEAR || z > max[2] + NEAR) return false;
+  const i = cellOf(x), j = cellOf(y), k = cellOf(z);
   for (let di = -1; di <= 1; di++) {
     for (let dj = -1; dj <= 1; dj++) {
       for (let dk = -1; dk <= 1; dk++) {
-        const cell = cells.get(`${i + di},${j + dj},${k + dk}`);
+        const cell = cells.get(key(i + di, j + dj, k + dk));
         if (!cell) continue;
         for (let p = 0; p < cell.length; p += 3) {
           if ((cell[p] - x) ** 2 + (cell[p + 1] - y) ** 2 + (cell[p + 2] - z) ** 2 <= NEAR * NEAR) return true;
