@@ -17,7 +17,8 @@ renderer.toneMapping = THREE.AgXToneMapping;
 document.body.prepend(renderer.domElement);
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 5, 60000);
+const NEAR = 5;   // m, the near plane's distance close by
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, NEAR, 60000);
 // from above the Rosengarten, looking over the old town
 camera.position.set(1900, 360, -700);
 const controls = createControls(camera, renderer.domElement, (ndc, found) => pick.at(ndc, found));
@@ -197,6 +198,22 @@ document.addEventListener('visibilitychange', () => {
   invalidate();
 });
 
+// The near plane goes out with the camera: at 5 m the depth buffer's steps are 1 m at 9 km, and a river's bed came
+// through its water in specks that changed with every move. A quarter of the way to the nearest tile drawn is clear
+// of everything in the view's corners too, less TALL m for the trees and vehicles, which stand out of the tiles'
+// boxes; and rain, which falls round the camera, shows only from a 15th of the way to the point looked at (rain.js).
+const TALL = 50;
+function clearNear() {
+  let away = Infinity;
+  for (const tile of city.tiles.visibleTiles) away = Math.min(away, tile.traversal.distanceFromCamera);
+  let near = away < Infinity ? (away - TALL) / 4 : NEAR;
+  if (rain.falling) near = Math.min(near, camera.position.distanceTo(controls.target) / 21);
+  near = Math.max(NEAR, near);
+  if (near === camera.near) return;
+  camera.near = near;
+  camera.updateProjectionMatrix();
+}
+
 function draw(time) {
   pending = false;
   if (document.hidden) return;
@@ -208,6 +225,7 @@ function draw(time) {
   controls.update();
   camera.updateMatrixWorld();
   const revealing = city.update();
+  clearNear();
   const at = clock(), moving = transit?.update(at, renderer.domElement.height), switched = city.signals.setTime(at.seconds);
   // while only the rain and the vehicles move, the last picture again with them over it
   const over = !(dirty || revealing || city.waterMoving || pick.pending) && still?.ready && transit.apart;
