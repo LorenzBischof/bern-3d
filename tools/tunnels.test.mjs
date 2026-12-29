@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parkTunnels, prepareTunnels } from '../build/tunnels.mjs';
+import { parkRailwayOpen } from '../viewer/park-doors.js';
 
 const ROAD = 500, BANK = 503.2, ACROSS = 60;   // m: the road's and the embankment's heights, and how far the ground goes across
 
@@ -102,13 +103,28 @@ for (const far of [64, 80]) test(`a park railway's tunnel of ${far - 40} m is op
   const ground = { raw: Int32Array.from(raw), tris: Uint32Array.from(tris), cover: new Uint8Array(tris.length / 3), e0: 0, n0: 0 };
   const track = (seen, n, ...xs) => xs.map((x) => [x, n, ROAD, seen]);
   const tracks = [track(1, 30, 0, 40), track(0, 30, 40, far), track(1, 30, far, 100), track(1, 32, 0, 40), track(0, 32, 40, 52)];
-  const { mouths, buildings } = prepareTunnels([ground], parkTunnels({ meta: tracks.flatMap(() => [3, 3]), tracks }), [0, 0], [], tracks);
+  const { mouths, buildings, parkDoors } = prepareTunnels([ground], parkTunnels({ meta: tracks.flatMap(() => [3, 3]), tracks }), [0, 0], [], tracks);
   assert.equal(mouths.length, 3);
+  assert.equal(parkDoors.length, 2);
+  assert.deepEqual(mouths.map((m) => m.shape), ['arch', 'arch', 'box']);
   const triangles = [...groundTriangles(ground), ...buildings.flatMap(builtTriangles)];
-  for (const n of [29.6, 30.1, 30.5]) {
-    assert.deepEqual(blocks(triangles, n, ROAD + 1.5, 10, 90), []);
-    assert.deepEqual(blocks(triangles, n, ROAD + 1.5, 90, 10), []);
+  for (const [n, h] of [[29.6, 1.2], [30.0, 1.5], [30.4, 1.2]]) {
+    assert.deepEqual(blocks(triangles, n, ROAD + h, 10, 90), []);
+    assert.deepEqual(blocks(triangles, n, ROAD + h, 90, 10), []);
   }
   const [end] = blocks(triangles, 32.1, ROAD + 0.4, 10, 90);
   assert.ok(end > 50 && end < 54, `${end}`);
+});
+
+test('park railway tunnel doors follow weekday and weekend opening hours', () => {
+  // 2026-07-01 is a Wednesday (13:30–16:00), 2026-07-04 is a Saturday (10:30–16:00)
+  assert.equal(parkRailwayOpen('2026-07-01', 12 * 3600), false);
+  assert.equal(parkRailwayOpen('2026-07-01', 13.5 * 3600 - 1), false);
+  assert.equal(parkRailwayOpen('2026-07-01', 13.5 * 3600), true);
+  assert.equal(parkRailwayOpen('2026-07-01', 15.9 * 3600), true);
+  assert.equal(parkRailwayOpen('2026-07-01', 16 * 3600), false);
+  assert.equal(parkRailwayOpen('2026-07-04', 10.5 * 3600 - 1), false);
+  assert.equal(parkRailwayOpen('2026-07-04', 10.5 * 3600), true);
+  assert.equal(parkRailwayOpen('2026-07-04', 12 * 3600), true);
+  assert.equal(parkRailwayOpen('2026-07-04', 16 * 3600), false);
 });

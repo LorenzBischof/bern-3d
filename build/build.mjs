@@ -389,7 +389,8 @@ async function build(tilesDir, out, cache, layers) {
     geometricError: 1e6, refine: 'REPLACE', children: roots,
     transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, ORIGIN[0], ORIGIN[1], 0, 1],
   };
-  if (AREA) root.extras = { area: AREA };
+  const extras = { ...(AREA && { area: AREA }), ...(tunnels?.parkDoors?.length && { parkDoors: tunnels.parkDoors }) };
+  if (Object.keys(extras).length) root.extras = extras;
   const tileset = { asset: { version: '1.1' }, geometricError: 1e6, root };
   writeFileSync(join(out, 'tileset.json'), JSON.stringify(tileset));
   // the railway tracks and the trams, buses and trains (source/transit.py, on the tracks' rails),

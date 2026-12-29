@@ -19,8 +19,10 @@ const SIZES = {
   Einfahrt: [6, 5.0, 'arch'], Ausfahrt: [6, 5.0, 'arch'], Zufahrt: [9, 5.0, 'arch'],
   '10m Strasse': [12, 5.0, 'box'], '8m Strasse': [10, 5.0, 'box'], '6m Strasse': [8, 4.8, 'box'],
   '4m Strasse': [6, 4.8, 'box'], '3m Strasse': [5, 4.5, 'box'], '2m Weg': [3, 3.0, 'box'], '1m Weg': [2.5, 2.8, 'box'],
-  // a park's small railway (parkTunnels): room for its trains and who rides on them, in a mound that covers it by some 2 m
-  Parkbahn: [1.2, 1.65, 'box', { slab: 0.3, wall: 0.3, wing: 0.15, parapet: 0.15, open: 1, small: true }],
+  // a park's small railway (parkTunnels): an arched tunnel (photos: traincff.wordpress.com, 2013)
+  // and a lower rectangular shed for its sidings beside the north-east mouth
+  Parkbahn: [1.2, 1.65, 'arch', { slab: 0.3, wall: 0.3, wing: 0.35, parapet: 0.15, open: 1, small: true }],
+  ParkbahnShed: [0.72, 1.15, 'box', { slab: 0.3, wall: 0.3, wing: 0.15, parapet: 0.65, open: 1, small: true, shed: true, coverHeight: 1.65 }],
   Normalspur: [5, 6.0, 'arch'], Schmalspur: [4.4, 5.0, 'arch'], 'Schmalspur mit Normalspur': [5, 6.0, 'arch'],
 };
 const OPEN = 2.5;          // m: an end of a line with the ground at most this over it is an open end
@@ -70,10 +72,13 @@ export function parkTunnels({ meta, tracks }) {
     const far = AWAY / Math.hypot(p[0] - q[0], p[1] - q[1]);
     return [[p[0] + (p[0] - q[0]) * far, p[1] + (p[1] - q[1]) * far, p[2]]];
   };
-  return lines.filter((line) => !line.some((p) => p[3])).map((line) => ({
-    kind: 'rail', class: 'Parkbahn', name: '',
-    line: [...onward(line), ...line, ...onward(line.slice(-2).reverse())].map(([e, n, z]) => [e * 10, n * 10, z * 100]),
-  }));
+  return lines.filter((line) => !line.some((p) => p[3])).map((line) => {
+    const head = onward(line), tail = onward(line.slice(-2).reverse());
+    return {
+      kind: 'rail', class: head.length && tail.length ? 'Parkbahn' : 'ParkbahnShed', name: '',
+      line: [...head, ...line, ...tail].map(([e, n, z]) => [e * 10, n * 10, z * 100]),
+    };
+  });
 }
 
 // ---- the ground ---------------------------------------------------------------------------------
@@ -191,8 +196,9 @@ function findMouth(tunnel, samples, cover, i, dir) {
   clear.sort((x, y) => x - y);
   const rise = clear.length >= 3 ? clear[clear.length >> 1] : 0;
   const way = order.map((k) => ({ ...samples[k], z: samples[k].z + rise, s: Math.abs(samples[k].s - samples[i].s) }));
-  const high = order.findIndex((k, j) => way[j].s <= LOOK && cover[k] - rise >= tunnel.height);
-  if (high < 0) return { why: `the ground never ${tunnel.height} m over it within ${LOOK} m` };
+  const coverHeight = tunnel.coverHeight ?? tunnel.height;
+  const high = order.findIndex((k, j) => way[j].s <= LOOK && cover[k] - rise >= coverHeight);
+  if (high < 0) return { why: `the ground never ${coverHeight} m over it within ${LOOK} m` };
   let foot = high;
   while (foot > 0 && !(cover[order[foot - 1]] - rise < FOOT)) foot--;
   foot = Math.max(0, foot - 1);
@@ -237,6 +243,7 @@ function joinMouths(mouths, tracks) {
   const groups = [];
   for (const m of mouths) {
     const near = groups.find((g) => g.some((o) => o.d[0] * m.d[0] + o.d[1] * m.d[1] > PARALLEL
+      && Boolean(o.tunnel.shed) === Boolean(m.tunnel.shed)
       && Math.abs((m.e - o.e) * -o.d[1] + (m.n - o.n) * o.d[0]) < (m.tunnel.width + o.tunnel.width) / 2 + (m.tunnel.small ? 0 : NEIGHBOUR)
       && Math.abs((m.e - o.e) * o.d[0] + (m.n - o.n) * o.d[1]) < 10));
     if (near) near.push(m);
@@ -256,9 +263,9 @@ function joinMouths(mouths, tracks) {
     const moved = (list) => list.map((p) => ({ ...p, e: p.e + shift[0], n: p.n + shift[1] }));
     const samples = moved(first.samples);
     const height = Math.max(...group.map((m) => m.tunnel.height));
-    const { slab, wall, wing, parapet, small } = first.tunnel;
+    const { slab, wall, wing, parapet, small, shed } = first.tunnel;
     return {
-      slab, wall, wing, parapet, small,
+      slab, wall, wing, parapet, small, shed,
       e: first.e + shift[0], n: first.n + shift[1], z: first.z, d: first.d, samples, approach: moved(first.approach),
       width: hi - lo, height, shape: group.some((m) => m.tunnel.shape === 'arch') ? 'arch' : 'box', kind: first.tunnel.kind,
       name: group.map((m) => m.tunnel.name).find(Boolean) ?? '', length: Math.min(...group.map((m) => m.length)), members: group,
@@ -494,7 +501,7 @@ function portal(mesh, m, top, ground) {
   const at = (s, l, h) => [m.e + m.d[0] * s + nrm[0] * l, m.n + m.d[1] * s + nrm[1] * l, h];
   const groundAt = (s, l) => ground.height(...at(s, l, 0).slice(0, 2));
   const below = Math.min(m.z, ...[-hw, 0, hw].map((l) => groundAt(-m.wall - 1, l)).filter((h) => !Number.isNaN(h)));
-  const bottom = below - BURIED, edge = hw + m.wing, c = CONCRETE;
+  const bottom = below - BURIED, edge = hw + m.wing, c = m.shed ? [156, 152, 144] : CONCRETE;
   for (const side of [-1, 1]) {
     for (let s = -Math.min(m.front, m.gap / 2); s < 0; s += STEP) {
       const t = Math.min(0, s + STEP);
@@ -528,6 +535,147 @@ function portal(mesh, m, top, ground) {
     const toward = [nrm[0] * mid[0], nrm[1] * mid[0], mid[1]];
     mesh.quad(at(-m.wall, l0, m.z + h0), at(-m.wall, l1, m.z + h1), at(0, l1, m.z + h1), at(0, l0, m.z + h0), shade(c, 0.85), toward);
   }
+}
+
+// The park railway's stone-arch portals (photos: traincff.wordpress.com, 2013, and gurtenpark.ch
+// aerial): both ends have rough-cut stone voussoirs round a semicircular arch; the mouth beside the
+// shed has the taller Lötschberg facade (1906–1912) with three dark arched blind windows at the top,
+// a stone inscription tablet above them and a stone coping.
+const PARK_NE_WALL = [188, 185, 178], PARK_NE_STONE = [[198, 194, 184], [174, 170, 160]];
+const PARK_SW_WALL = [150, 146, 138], PARK_SW_STONE = [[168, 164, 154], [144, 140, 132]];
+const PARK_COPING = [136, 134, 129], PARK_TABLET = [206, 203, 196], PARK_WINDOW = [34, 36, 38];
+const WINDOW_SEGMENTS = 6;
+
+function parkPortal(mesh, m, shed, ground) {
+  const nrm = [-m.d[1], m.d[0]], hw = m.width / 2, outline = profile(m.width, m.height, m.shape);
+  const at = (s, l, h) => [m.e + m.d[0] * s + nrm[0] * l, m.n + m.d[1] * s + nrm[1] * l, h];
+  const groundAt = (s, l) => ground.height(...at(s, l, 0).slice(0, 2));
+  const front = -m.wall, out = [-m.d[0], -m.d[1], 0], back = [m.d[0], m.d[1], 0];
+  const below = Math.min(m.z, ...[-hw, 0, hw].map((l) => groundAt(front - 1, l)).filter((h) => !Number.isNaN(h)));
+  const bottom = below - BURIED, wing = shed ? 0.40 : m.wing, edge = hw + wing;
+  const c = shed ? PARK_NE_WALL : PARK_SW_WALL, stones = shed ? PARK_NE_STONE : PARK_SW_STONE;
+  const lowTop = m.z + m.height + m.slab + m.parapet;   // 2.10 m over rail: where the hill meets the portal
+  const box = (s0, s1, l0, l1, h0, h1, col) => {
+    mesh.quad(at(s0, l0, h0), at(s0, l1, h0), at(s0, l1, h1), at(s0, l0, h1), col, out);
+    mesh.quad(at(s1, l0, h0), at(s1, l1, h0), at(s1, l1, h1), at(s1, l0, h1), col, back);
+    mesh.quad(at(s0, l0, h1), at(s0, l1, h1), at(s1, l1, h1), at(s1, l0, h1), col, [0, 0, 1]);
+    mesh.quad(at(s0, l0, h0), at(s0, l1, h0), at(s1, l1, h0), at(s1, l0, h0), shade(col, 0.8), [0, 0, -1]);
+    mesh.quad(at(s0, l0, h0), at(s1, l0, h0), at(s1, l0, h1), at(s0, l0, h1), col, [-nrm[0], -nrm[1], 0]);
+    mesh.quad(at(s0, l1, h0), at(s1, l1, h0), at(s1, l1, h1), at(s0, l1, h1), col, [nrm[0], nrm[1], 0]);
+  };
+  // cut retaining walls in front of the portal face, away from the shed if there is one beside it
+  const shedSide = shed ? Math.sign((shed.e - m.e) * nrm[0] + (shed.n - m.n) * nrm[1]) : 0;
+  for (const side of [-1, 1]) {
+    if (side === shedSide) continue;
+    for (let s = -Math.min(m.front, m.gap / 2); s < front; s += STEP) {
+      const t = Math.min(front, s + STEP);
+      const [h0, h1] = [s, t].map((x) => groundAt(x, side * hw));
+      const [z0, z1] = [s, t].map((x) => lineAt(m, x).z - BURIED);
+      if (!(Math.max(h0, h1) > lineAt(m, s).z + 0.1)) continue;
+      const quad = [at(s, side * hw, z0), at(t, side * hw, z1), at(t, side * hw, h1), at(s, side * hw, h0)];
+      mesh.quad(...quad, CONCRETE, [-nrm[0] * side, -nrm[1] * side, 0]);
+      mesh.quad(...quad, CONCRETE, [nrm[0] * side, nrm[1] * side, 0]);
+    }
+  }
+  // lower portal block up to lowTop (the full depth from front to s = 0, embedded in the hill)
+  for (const [s, toward] of [[front, out], [0, back]]) {
+    mesh.quad(at(s, -edge, bottom), at(s, -hw, bottom), at(s, -hw, lowTop), at(s, -edge, lowTop), c, toward);
+    mesh.quad(at(s, hw, bottom), at(s, edge, bottom), at(s, edge, lowTop), at(s, hw, lowTop), c, toward);
+    for (let i = 1; i + 2 < outline.length; i++) {
+      const [l0, h0] = outline[i], [l1, h1] = outline[i + 1];
+      mesh.quad(at(s, l0, m.z + h0), at(s, l1, m.z + h1), at(s, l1, lowTop), at(s, l0, lowTop), c, toward);
+    }
+  }
+  mesh.quad(at(front, -edge, lowTop), at(front, edge, lowTop), at(0, edge, lowTop), at(0, -edge, lowTop), c, [0, 0, 1]);
+  for (const side of [-1, 1]) {
+    mesh.quad(at(front, side * edge, bottom), at(0, side * edge, bottom), at(0, side * edge, lowTop), at(front, side * edge, lowTop), c,
+      [nrm[0] * side, nrm[1] * side, 0]);
+  }
+  // opening reveal and floor through the portal's depth
+  for (let i = 0; i + 1 < outline.length; i++) {
+    const [l0, h0] = outline[i], [l1, h1] = outline[i + 1];
+    const mid = [-(l0 + l1) / 2, m.height / 2 - (h0 + h1) / 2];
+    const toward = [nrm[0] * mid[0], nrm[1] * mid[0], mid[1]];
+    mesh.quad(at(front, l0, m.z + h0), at(front, l1, m.z + h1), at(0, l1, m.z + h1), at(0, l0, m.z + h0), shade(c, 0.8), toward);
+  }
+  mesh.quad(at(front, -hw, m.z), at(front, hw, m.z), at(0, hw, m.z), at(0, -hw, m.z), FLOOR.rail, [0, 0, 1]);
+  // dressed stone jamb blocks and radial arch voussoirs projecting proud of the front face
+  const rise = Math.min(hw, m.height * 0.45), spring = m.height - rise, proud = 0.04, band = 0.22;
+  const courses = 5;
+  for (const side of [-1, 1]) {
+    for (let k = 0; k < courses; k++) {
+      const h0 = m.z + spring * k / courses, h1 = m.z + spring * (k + 1) / courses;
+      const l0 = side < 0 ? -hw - band : hw, l1 = side < 0 ? -hw : hw + band;
+      box(front - proud, front, l0, l1, h0, h1, stones[(k + (side > 0 ? 1 : 0)) % 2]);
+    }
+  }
+  for (let k = 0; k < ARCH_SEGMENTS; k++) {
+    const a0 = Math.PI * (1 - k / ARCH_SEGMENTS), a1 = Math.PI * (1 - (k + 1) / ARCH_SEGMENTS);
+    const key = k === (ARCH_SEGMENTS >> 1) - 1 || k === (ARCH_SEGMENTS >> 1);
+    const r0 = hw, r1 = hw + (key ? band + 0.05 : band), col = stones[k % 2];
+    const p = (s, r, a) => at(s, r * Math.cos(a), m.z + spring + r * Math.sin(a));
+    const midA = (a0 + a1) / 2, rad = [nrm[0] * Math.cos(midA), nrm[1] * Math.cos(midA), Math.sin(midA)];
+    const t0 = [-nrm[0] * Math.sin(a0), -nrm[1] * Math.sin(a0), Math.cos(a0)];
+    const t1 = [nrm[0] * Math.sin(a1), nrm[1] * Math.sin(a1), -Math.cos(a1)];
+    mesh.quad(p(front - proud, r0, a0), p(front - proud, r1, a0), p(front - proud, r1, a1), p(front - proud, r0, a1), col, out);
+    mesh.quad(p(front - proud, r1, a0), p(front, r1, a0), p(front, r1, a1), p(front - proud, r1, a1), col, rad);
+    mesh.quad(p(front - proud, r0, a0), p(front, r0, a0), p(front, r0, a1), p(front - proud, r0, a1), shade(col, 0.8), rad.map((v) => -v));
+    mesh.quad(p(front - proud, r0, a0), p(front - proud, r1, a0), p(front, r1, a0), p(front, r0, a0), shade(col, 0.9), t0);
+    mesh.quad(p(front - proud, r0, a1), p(front - proud, r1, a1), p(front, r1, a1), p(front, r0, a1), shade(col, 0.9), t1);
+  }
+  if (!shed) {
+    // SW exit: weathered stone coping cap on top of the low parapet
+    box(front - 0.03, 0.03, -edge - 0.03, edge + 0.03, lowTop, lowTop + 0.07, PARK_COPING);
+    return;
+  }
+  // NE Lötschberg facade rising above lowTop to 3.20 m, 0.30 m thick, with three recessed dark
+  // arched blind windows (2.13–2.56 m), a pale inscription stone above them and a top coping
+  const backWall = front + 0.30, top = m.z + 3.20, sill = m.z + 2.13, winTop = m.z + 2.56;
+  const winW = 0.24, winHw = winW / 2, winSpring = winTop - winHw, recess = 0.04;
+  const centres = [-0.52, 0, 0.52];
+  // back, sides and lower/upper wall strips of the facade above lowTop
+  mesh.quad(at(backWall, -edge, lowTop), at(backWall, edge, lowTop), at(backWall, edge, top), at(backWall, -edge, top), c, back);
+  for (const side of [-1, 1]) {
+    mesh.quad(at(front, side * edge, lowTop), at(backWall, side * edge, lowTop), at(backWall, side * edge, top), at(front, side * edge, top), c,
+      [nrm[0] * side, nrm[1] * side, 0]);
+  }
+  mesh.quad(at(front, -edge, lowTop), at(front, edge, lowTop), at(front, edge, sill), at(front, -edge, sill), c, out);
+  mesh.quad(at(front, -edge, winTop), at(front, edge, winTop), at(front, edge, top), at(front, -edge, top), c, out);
+  // solid piers between the three arched windows
+  const piers = [[-edge, centres[0] - winHw], [centres[0] + winHw, centres[1] - winHw],
+    [centres[1] + winHw, centres[2] - winHw], [centres[2] + winHw, edge]];
+  for (const [l0, l1] of piers) mesh.quad(at(front, l0, sill), at(front, l1, sill), at(front, l1, winTop), at(front, l0, winTop), c, out);
+  // each recessed black arched window: spandrels in the front wall, dark back panel, shaded reveal
+  for (const lc of centres) {
+    const arc = Array.from({ length: WINDOW_SEGMENTS + 1 }, (_, k) => {
+      const a = Math.PI * (1 - k / WINDOW_SEGMENTS);
+      return [lc + winHw * Math.cos(a), winSpring + winHw * Math.sin(a)];
+    });
+    const winOutline = [[lc - winHw, sill], ...arc, [lc + winHw, sill]];
+    // spandrels from the semicircular arch up to winTop
+    for (let k = 0; k < WINDOW_SEGMENTS; k++) {
+      const [l0, h0] = arc[k], [l1, h1] = arc[k + 1];
+      mesh.quad(at(front, l0, h0), at(front, l1, h1), at(front, l1, winTop), at(front, l0, winTop), c, out);
+    }
+    // dark back panel (rectangular bottom + arch fan)
+    mesh.quad(at(front + recess, lc - winHw, sill), at(front + recess, lc + winHw, sill),
+      at(front + recess, lc + winHw, winSpring), at(front + recess, lc - winHw, winSpring), PARK_WINDOW, out);
+    const mid = at(front + recess, lc, winSpring);
+    for (let k = 0; k < WINDOW_SEGMENTS; k++) {
+      mesh.tri(mid, at(front + recess, ...arc[k]), at(front + recess, ...arc[k + 1]), [PARK_WINDOW, PARK_WINDOW, PARK_WINDOW], out);
+    }
+    // reveals round the recess (sill, sides and arch soffit)
+    mesh.quad(at(front, lc - winHw, sill), at(front, lc + winHw, sill),
+      at(front + recess, lc + winHw, sill), at(front + recess, lc - winHw, sill), shade(c, 0.9), [0, 0, 1]);
+    for (let i = 0; i + 1 < winOutline.length; i++) {
+      const [l0, h0] = winOutline[i], [l1, h1] = winOutline[i + 1];
+      const toward = [nrm[0] * (lc - (l0 + l1) / 2), nrm[1] * (lc - (l0 + l1) / 2), winSpring - (h0 + h1) / 2];
+      mesh.quad(at(front, l0, h0), at(front, l1, h1), at(front + recess, l1, h1), at(front + recess, l0, h0), shade(c, 0.72), toward);
+    }
+  }
+  // pale stone inscription tablet above the windows, and top coping cap
+  box(front - 0.015, front, -0.52, 0.52, m.z + 2.74, m.z + 3.02, PARK_TABLET);
+  box(front - 0.04, backWall + 0.04, -edge - 0.04, edge + 0.04, top, top + 0.08, PARK_COPING);
 }
 
 // The tube from the mouth in to `depth`, its rings every RING m, its roof under the ground past
@@ -654,17 +802,34 @@ export function prepareTunnels(grounds, tunnels, origin, structures, tracks) {
     m.reach = c.reach;
   }
   const after = groundIndex(grounds, boxes);
+  const parkDoors = [];
   for (const m of mouths) {
     // the mouth at the other end, if any, takes the other half
     const both = m.others.length > 0;
     const depth = both && m.small ? m.length / 2 : Math.min(DEPTH, both ? m.length / 2 : m.length);   // a small one is seen through
     const mesh = new Mesh();
-    portal(mesh, m, m.z + m.height + m.slab + m.parapet, ground);
+    if (m.small && !m.shed) {
+      // the mouth beside the shed stands proud of the shed's wall, as its Lötschberg portal does
+      const shed = mouths.find((o) => o.shed && o.d[0] * m.d[0] + o.d[1] * m.d[1] > PARALLEL && Math.hypot(o.e - m.e, o.n - m.n) < 5) ?? null;
+      if (shed) {
+        const shedFace = (shed.e - m.e) * m.d[0] + (shed.n - m.n) * m.d[1] - shed.wall;
+        m.wall = Math.max(m.wall, Math.min(m.front - 0.5, -shedFace + 0.12));
+      }
+      parkPortal(mesh, m, shed, ground);
+      parkDoors.push({
+        e: +(m.e - m.d[0] * m.wall).toFixed(3),
+        n: +(m.n - m.d[1] * m.wall).toFixed(3),
+        z: +m.z.toFixed(3),
+        d: m.d.map((v) => +v.toFixed(6)),
+        w: m.width,
+        h: m.height,
+      });
+    } else portal(mesh, m, m.z + m.height + m.slab + m.parapet, ground);
     tube(mesh, m, depth, m.reach, depth < m.length / 2 || !both, after);
     buildings.push(mesh.building());
     m.depth = depth;
   }
-  return { buildings, mouths, skipped, cut, origin };
+  return { buildings, mouths, skipped, cut, origin, parkDoors };
 }
 
 // ---- what else stands in the tubes --------------------------------------------------------------

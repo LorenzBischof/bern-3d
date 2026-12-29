@@ -22,6 +22,8 @@ import { createTrees } from './trees.js';
 import { createRails } from './rails.js';
 import { createLamps, streetLight } from './lamps.js';
 import { createSignals } from './signals.js';
+import { createParkDoors } from './park-doors.js';
+import { bern } from './clock.js';
 import { createSunShadows, sunShadow } from './sun.js';
 import { drawWindows } from './windows.js';
 
@@ -307,6 +309,8 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   const sunShadows = createSunShadows({ url: new URL('shadows/', base).href, query: VERSION || base.search, frame, renderer,
     invalidate, after: firstView });
   const materials = { buildings: buildingsMaterial(reveal, extend), ground: groundMaterial(reveal, extend), water: water.material };
+  const parkDoors = createParkDoors({ frame, material: materials.buildings });
+  parkDoors.setTime(bern(new Date()));
   // a sculpture's texture comes with its tile, and its material goes with it
   const textured = (map) => {
     map.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
@@ -350,6 +354,10 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
     invalidate();
   });
   tiles.addEventListener('dispose-model', ({ scene }) => scene.traverse((o) => ground.delete(o)));
+  tiles.addEventListener('load-tileset', () => {
+    parkDoors.load(tiles.root?.extras?.parkDoors);
+    invalidate();
+  });
   tiles.addEventListener('needs-update', () => { stale = true; invalidate(); });
 
   // A tile refused or dropped in passing is asked for again (fetch.js) while the tiles renderer has
@@ -404,7 +412,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   const treesHolder = new THREE.Group();
   treesHolder.matrixAutoUpdate = false;
   treesHolder.matrix.copy(frame).invert();
-  treesHolder.add(trees.group, rails.group, lamps.group, signals.group);
+  treesHolder.add(trees.group, rails.group, lamps.group, signals.group, parkDoors.group);
   tiles.group.add(treesHolder);
   return {
     group: tiles.group,
@@ -431,6 +439,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
       rails.update(camera, height);
       const lightingUp = lamps.update(camera, height);
       signals.update(camera, height);
+      parkDoors.update(camera);
       sunShadows.update(camera);
       const extrasRevealing = trees.update(camera) || lightingUp;
       if (revealStart === null || reveal.value >= 1) return extrasRevealing;
@@ -450,6 +459,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
     lamps,
     // their lights follow the time of day (setTime) and glow at night (setNight)
     signals,
+    parkDoors,
     sunShadows,
     // whether the water was drawn in the last frame and moves, so that another frame should follow;
     // a frame for it alone doesn't keep the view from counting as settled

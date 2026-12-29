@@ -226,7 +226,8 @@ function draw(time) {
   camera.updateMatrixWorld();
   const revealing = city.update();
   clearNear();
-  const at = clock(), moving = transit?.update(at, renderer.domElement.height), switched = city.signals.setTime(at.seconds);
+  const at = clock(), moving = transit?.update(at, renderer.domElement.height);
+  const signalSwitched = city.signals.setTime(at.seconds), doorSwitched = city.parkDoors.setTime(at), switched = signalSwitched || doorSwitched;
   // while only the rain and the vehicles move, the last picture again with them over it
   const over = !(dirty || revealing || city.waterMoving || pick.pending) && still?.ready && transit.apart;
   const changed = !over && (dirty || revealing || moving || switched || city.waterMoving || pick.pending), raining = rain.visible();
