@@ -181,7 +181,7 @@ function segmentCross(ae, an, be, bn, ce, cn, de, dn) {
 
 // Conforming edge split of ground square `g` along abutment segments (zero T-junctions).
 function splitGroundAlongAbutments(g, segGrid, waterKinds) {
-  let raw = g.raw, tris = g.tris, cover = g.cover;
+  let raw = g.raw, tris = g.tris, cover = g.cover, surface = g.surface;
   const seamTargets = new Map(); // vertex index -> exact deck height (m)
 
   for (let pass = 0; pass < 2; pass++) {
@@ -263,18 +263,18 @@ function splitGroundAlongAbutments(g, segGrid, waterKinds) {
     };
 
     // 3. Conformingly split every triangle with 1, 2, or 3 split edges
-    const newTris = [], newCover = [];
+    const newTris = [], from = [];   // the triangles, and which of `tris` each is a part of
     for (let t = 0; t < nt; t++) {
-      const v0 = tris[3 * t], v1 = tris[3 * t + 1], v2 = tris[3 * t + 2], cov = cover[t];
+      const v0 = tris[3 * t], v1 = tris[3 * t + 1], v2 = tris[3 * t + 2];
       const m01 = getMid(v0, v1), m12 = getMid(v1, v2), m20 = getMid(v2, v0);
       const count = (m01 >= 0) + (m12 >= 0) + (m20 >= 0);
       if (count === 0) {
         newTris.push(v0, v1, v2);
-        newCover.push(cov);
+        from.push(t);
       } else if (count === 1) {
-        if (m01 >= 0) { newTris.push(v0, m01, v2, m01, v1, v2); newCover.push(cov, cov); }
-        else if (m12 >= 0) { newTris.push(v0, v1, m12, v0, m12, v2); newCover.push(cov, cov); }
-        else { newTris.push(v0, v1, m20, m20, v1, v2); newCover.push(cov, cov); }
+        if (m01 >= 0) { newTris.push(v0, m01, v2, m01, v1, v2); from.push(t, t); }
+        else if (m12 >= 0) { newTris.push(v0, v1, m12, v0, m12, v2); from.push(t, t); }
+        else { newTris.push(v0, v1, m20, m20, v1, v2); from.push(t, t); }
       } else if (count === 2) {
         // Rotate so the two split edges are (a, b) and (b, c) with midpoints mab, mbc
         let a, b, c, mab, mbc;
@@ -282,26 +282,28 @@ function splitGroundAlongAbutments(g, segGrid, waterKinds) {
         else if (m12 >= 0 && m20 >= 0) { a = v1; b = v2; c = v0; mab = m12; mbc = m20; }
         else { a = v2; b = v0; c = v1; mab = m20; mbc = m01; }
         newTris.push(mab, b, mbc);
-        newCover.push(cov);
+        from.push(t);
         // Split quad (a, mab, mbc, c) along shorter 2D diagonal
         const d1 = Math.hypot(newRaw[3 * a] - newRaw[3 * mbc], newRaw[3 * a + 1] - newRaw[3 * mbc + 1]);
         const d2 = Math.hypot(newRaw[3 * mab] - newRaw[3 * c], newRaw[3 * mab + 1] - newRaw[3 * c + 1]);
         if (d1 <= d2) newTris.push(a, mab, mbc, a, mbc, c);
         else newTris.push(a, mab, c, mab, mbc, c);
-        newCover.push(cov, cov);
+        from.push(t, t);
       } else {
         newTris.push(v0, m01, m20, m01, v1, m12, m20, m12, v2, m01, m12, m20);
-        newCover.push(cov, cov, cov, cov);
+        from.push(t, t, t, t);
       }
     }
     raw = new Int32Array(newRaw);
     tris = new Uint32Array(newTris);
-    cover = new Uint8Array(newCover);
+    cover = Uint8Array.from(from, (t) => cover[t]);
+    surface = surface && Uint8Array.from(from, (t) => surface[t]);
   }
 
   g.raw = raw;
   g.tris = tris;
   g.cover = cover;
+  g.surface = surface;
   return seamTargets;
 }
 

@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MeshoptSimplifier } from 'meshoptimizer';
 import { ORIGIN } from '../build/grid.mjs';
-import { finishGround, groundPart } from '../build/ground.mjs';
+import { COVER, SURFACE, finishGround, groundPart, rgb } from '../build/ground.mjs';
 
-const KINDS = ['Strasse_Weg', 'Trottoir'], KERB = 0.12, STEPS = 50, AT = 24;   // 20 m apart; the kerb at the 24th
+const KINDS = ['Strasse_Weg', 'Trottoir', 'Fussgaengerstreifen'], KERB = 0.12, STEPS = 50, AT = 24;   // 20 m apart; the kerb at the 24th
 
 await MeshoptSimplifier.ready;
 
@@ -70,6 +70,17 @@ test('a coarse square bakes zebra crossings to solid colour so they can simplify
   const alphas = (p) => Array.from({ length: p.colour.length / 4 }, (_, i) => p.colour[4 * i + 3]);
   assert.ok(alphas(fine).some((a) => a < 255), 'fine keeps shader stripe alpha');
   assert.ok(alphas(coarse).every((a) => a === 255), 'coarse bakes crossing to solid colour');
+});
+
+test('a material has its colour on whatever cover', () => {
+  const g = square(), nt = g.index.length / 3, made = ['', 'sett', 'tartan'];
+  const surface = Uint8Array.from({ length: nt }, (_, t) => (g.middle[2 * t + 1] < 500 ? 1 : g.middle[2 * t] > 600 ? 2 : 0));
+  const cover = g.cover.map((k, t) => (g.middle[2 * t + 1] > 900 ? 2 : k));   // paint that is in no crossing stays
+  const h = finishGround({ raw: g.raw, tris: g.tris, cover, surface, e0: 0, n0: 0 }, KINDS, [], made);
+  for (let t = 0; t < nt; t++) {
+    const want = rgb(surface[t] && cover[t] !== 2 ? SURFACE[made[surface[t]]] : COVER[KINDS[cover[t]]]);
+    for (let k = 0; k < 3; k++) assert.deepEqual([...h.colour.subarray(4 * h.index[3 * t + k], 4 * h.index[3 * t + k] + 3)], want);
+  }
 });
 
 test('3D stairs keep flat tread and vertical riser normals in leaf tiles and weld cleanly in coarse tiles', () => {

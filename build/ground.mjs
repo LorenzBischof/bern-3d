@@ -25,6 +25,16 @@ export const COVER = {
   Fels: '#9a968c', Gletscher_Firn: '#eef0f2', Geroell_Sand: '#acaea8', Abbau_Deponie: '#9c9584',   // by hand
   uebrige_vegetationslose: '#9c9584',   // by hand
 };
+// The colour of what the ground is made of where OpenStreetMap says so (MATERIALS in
+// source/ground_surfaces.py, the index's `materials`), whatever kind of cover it is on; measured in the
+// same way (source/cover_colours.py), but where too little of it is in the open to tell (marked "by hand").
+export const SURFACE = {
+  asphalt: '#979693',   // off the streets, as on a pitch: on one it is the street's own colour
+  paving_stones: '#94948e', sett: '#898a81', concrete: '#a9a9a5',
+  gravel: '#abada8', fine_gravel: '#b3b3b0', compacted: '#c0c0ba', pebblestone: '#a8a9a3', earth: '#a3a398',
+  grass: '#657550', artificial_turf: '#647b5d', tartan: '#aa7567', clay: '#bc8c6c', sand: '#b0a49c',
+  stone: '#a3a29b', grass_paver: '#8c927c', woodchips: '#9c8468', wood: '#a08f78',   // by hand
+};
 export const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 
 // The square (east and north in km) of a square of ground.
@@ -89,23 +99,24 @@ export function checkCrossings(read, grounds) {
   }
 }
 
-// A square of ground from its file: corners in mm from (e0, n0), triangles and cover kind.
+// A square of ground from its file: corners in mm from (e0, n0), triangles, and the cover kind and the material (0:
+// not known) of each.
 export function readGround(path, name) {
   const [e0, n0] = cornerOf(name);
   const buf = readFileSync(path), view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-  if (buf.subarray(0, 4).toString() !== 'CGND' || view.getUint32(4, true) !== 1) throw new Error(`${path}: not a ground file of version 1`);
+  if (buf.subarray(0, 4).toString() !== 'CGND' || view.getUint32(4, true) !== 2) throw new Error(`${path}: not a ground file of version 2`);
   const nv = view.getUint32(8, true), nt = view.getUint32(12, true);
   const raw = new Int32Array(buf.buffer.slice(buf.byteOffset + 16, buf.byteOffset + 16 + 12 * nv));
   const tris = new Uint32Array(buf.buffer.slice(buf.byteOffset + 16 + 12 * nv, buf.byteOffset + 16 + 12 * nv + 12 * nt));
-  const cover = buf.subarray(16 + 12 * nv + 12 * nt, 16 + 12 * nv + 12 * nt + nt);
-  return { raw, tris, cover, e0, n0 };
+  const at = 16 + 12 * nv + 12 * nt, cover = buf.subarray(at, at + nt), surface = buf.subarray(at + nt, at + 2 * nt);
+  return { raw, tris, cover, surface, e0, n0 };
 }
 
 // The zebra crossings' stripes as the viewer's shader paints them (viewer/city.js), so that a crossing
 // fades evenly into its mean colour from afar, as a texture's smaller mipmap levels do, the same in
 // every square, rather than break into dots as triangles of paint do once a pixel is wider than a
 // stripe. The triangles of a crossing, those of paint within one of its stripes and those of road
-// within the gap between two (to TOLERANCE), carry the road's colour and, in the colour's alpha,
+// within the gap between two (to TOLERANCE), carry the colour of the road under them and, in the colour's alpha,
 // where they are in the stripes' rhythm: 0 at a stripe's start, 0.5 at its end, 1 at the next one's
 // start, linear in between (`PAINT_ALPHA`: 1 to 253; 255 is the rest of the ground, 0 a water's
 // bed). What of a stripe lies in no such triangle (a square's edge cuts it) stays painted.
@@ -169,11 +180,11 @@ function crossingPhases(g, kinds, crossings) {
 // corner of (x east, y up, z south in m from ORIGIN), its normal (the triangles round the corner,
 // weighted by their area, across colours but not across a kerb's edge or a bridge abutment seam)
 // and colour (sRGB), and the triangles; with the middle of each triangle, for the leaf it goes in.
-export function finishGround(g, kinds, crossings) {
-  const { raw, tris, cover, e0, n0, underDeck } = g;
+export function finishGround(g, kinds, crossings, materials = []) {
+  const { raw, tris, cover, surface = new Uint8Array(cover.length), e0, n0, underDeck } = g;
   const phase = crossingPhases(g, kinds, crossings), road = rgb(COVER.Strasse_Weg);
   const nv = raw.length / 3, nt = tris.length / 3;
-  const kerb = kinds.indexOf('Randstein'), riser = kinds.indexOf('Stufenkante');
+  const kerb = kinds.indexOf('Randstein'), riser = kinds.indexOf('Stufenkante'), painted = kinds.indexOf(PAINTED);
   const at = (c) => [e0 + raw[3 * c] / 1000, raw[3 * c + 2] / 1000, -(n0 + raw[3 * c + 1] / 1000)];
   const sideOf = (t) => (cover[t] === kerb ? 1 : underDeck?.[t] ? 2 : cover[t] === riser ? 3 : 0);
   // normals by corner, kerbs, stair risers and under-bridge slopes apart
@@ -187,17 +198,17 @@ export function finishGround(g, kinds, crossings) {
   }
   const ids = new Map(), position = [], normal = [], colour = [], sides = [];
   const index = new Uint32Array(3 * nt), middle = new Float64Array(2 * nt);
-  const colours = kinds.map((k) => rgb(COVER[k] ?? COVER['']));
+  const colours = kinds.map((k) => rgb(COVER[k] ?? COVER[''])), made = materials.map((m) => m && rgb(SURFACE[m]));
   const crossing = new Uint8Array(nt);
   for (let t = 0; t < nt; t++) {
     let me = 0, mn = 0;
-    const side = sideOf(t), tag = side * 256 + cover[t];
+    const side = sideOf(t), tag = (side * 256 + cover[t]) * 256 + surface[t];
     crossing[t] = Number.isNaN(phase[3 * t]) ? 0 : 1;
     for (let k = 0; k < 3; k++) {
       const c = tris[3 * t + k];
       // a crossing's corners apart from the ground round it, and by where they are in its rhythm
       const alpha = crossing[t] ? Math.round(PAINT_ALPHA[0] + phase[3 * t + k] * (PAINT_ALPHA[1] - PAINT_ALPHA[0])) : 255;
-      const key = (c * 1024 + tag) * 256 + alpha;
+      const key = (c * 1024 * 256 + tag) * 256 + alpha;
       me += raw[3 * c] / 3000;
       mn += raw[3 * c + 1] / 3000;
       if (!ids.has(key)) {
@@ -205,7 +216,8 @@ export function finishGround(g, kinds, crossings) {
         position.push(...at(c));
         const o = 12 * c + 3 * side, len = Math.hypot(normals[o], normals[o + 1], normals[o + 2]) || 1;
         normal.push(normals[o] / len, normals[o + 1] / len, normals[o + 2] / len);
-        const own = crossing[t] ? road : colours[cover[t]];
+        const bare = cover[t] !== painted || crossing[t];   // paint out of the rhythm is no material's
+        const own = (bare && made[surface[t]]) || (crossing[t] ? road : colours[cover[t]]);
         colour.push(own[0], own[1], own[2], alpha);
         sides.push(side);
       }
@@ -215,16 +227,16 @@ export function finishGround(g, kinds, crossings) {
     middle[2 * t + 1] = n0 + mn;
   }
   Object.assign(g, { position: new Float32Array(position), normal: new Float32Array(normal), colour: new Uint8Array(colour), index, middle,
-    side: new Uint8Array(sides), ...patches(raw, tris, cover, new Set(WATER_KINDS.map((k) => kinds.indexOf(k)))), crossing });
+    side: new Uint8Array(sides), ...patches(raw, tris, cover, surface, new Set(WATER_KINDS.map((k) => kinds.indexOf(k)))), crossing });
   return g;
 }
 
 // The patches of cover: each triangle's patch (`patch`, a triangle of it), the triangles of one
-// cover joined by their edges; how wide each is in m, twice its area over its outline (a stripe of
+// cover and material joined by their edges; how wide each is in m, twice its area over its outline (a stripe of
 // 50 cm by 4 m: 44 cm); and the wider patch next to each (`around`, or -1), the one it shares the
 // most outline with: the road round a line of paint, the steps round a step's edge; never water,
 // which isn't drawn as ground (`water`, its kinds).
-function patches(raw, tris, cover, water) {
+function patches(raw, tris, cover, surface, water) {
   const nt = tris.length / 3, nv = raw.length / 3;
   const parent = Uint32Array.from({ length: nt }, (_, t) => t);
   const root = (t) => { while (parent[t] !== t) t = parent[t] = parent[parent[t]]; return t; };
@@ -237,7 +249,7 @@ function patches(raw, tris, cover, water) {
       if (other === undefined) edges.set(key, t);
       else {
         edges.delete(key);
-        if (cover[other] === cover[t]) parent[root(other)] = root(t);
+        if (cover[other] === cover[t] && surface[other] === surface[t]) parent[root(other)] = root(t);
         else between.push(t, other, Math.hypot(x(b) - x(a), y(b) - y(a)));   // on both outlines
       }
     }
@@ -317,12 +329,12 @@ export function groundPart(g, list, error) {
 // vertices don't stay locked against simplification. Returns the mesh with those triangles on corners
 // of their own (position, normal, colour, index), or null when nothing is thin.
 const CROSSING_FAR = 0.45;
-const crossingMean = (() => {
+const crossingMean = (road) => {
   const lin = (c) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4);
   const srgb = (l) => Math.round(255 * (l <= 0.0031308 ? 12.92 * l : 1.055 * l ** (1 / 2.4) - 0.055));
-  const road = rgb(COVER.Strasse_Weg), paint = rgb(COVER[PAINTED]);
+  const paint = rgb(COVER[PAINTED]);
   return [0, 1, 2].map((k) => srgb(0.5 * (lin(road[k]) + lin(paint[k]))));
-})();
+};
 function thinAway(g, list, index, error) {
   // the patch whose colour a thin one takes: the first wide one round it, or the last one there is
   const target = (p) => {
@@ -340,12 +352,12 @@ function thinAway(g, list, index, error) {
     const q = bake ? -2 : target(g.patch[t]);
     if (!bake && q < 0) continue;
     for (let k = 0; k < 3; k++) {
-      const v = index[3 * i + k], key = `${g.tris[3 * t + k]},${g.side[v]},${q}`;
+      const v = index[3 * i + k], key = `${g.tris[3 * t + k]},${g.side[v]},${q},${bake ? g.surface?.[t] : ''}`;
       if (!ids.has(key)) {
         ids.set(key, next++);
         position.push(g.position[3 * v], g.position[3 * v + 1], g.position[3 * v + 2]);
         normal.push(g.normal[3 * v], g.normal[3 * v + 1], g.normal[3 * v + 2]);
-        if (bake) colour.push(...crossingMean, 255);
+        if (bake) colour.push(...crossingMean(g.colour.subarray(4 * v, 4 * v + 3)), 255);
         else colour.push(...g.colour.subarray(4 * g.index[3 * q], 4 * g.index[3 * q] + 3), 255);
         side.push(g.side[v]);
       }
@@ -541,8 +553,8 @@ export function compact(part, index) {
   return { position: new Float32Array(position), normal: new Float32Array(normal), colour: new Uint8Array(colour), index: out };
 }
 
-// The ground's cover and height at a point (m from ORIGIN, x east, y north): its kind's number in
-// `kinds` and the height, or null off the city's squares; by cells of 10 m in each square. From
+// The ground's cover, material and height at a point (m from ORIGIN, x east, y north): their numbers in
+// `kinds` and `materials` and the height, or null off the city's squares; by cells of 10 m in each square. From
 // the `files` ([path, name]) as they are, without what the bridges and tunnels do to the ground.
 export function coverIndex(files) {
   const squares = new Map();
@@ -576,7 +588,7 @@ export function coverIndex(files) {
       const wb = ((raw[c + 1] - raw[a + 1]) * (lx - raw[c]) + (raw[a] - raw[c]) * (ly - raw[c + 1])) / d;
       const wc = 1 - wa - wb;
       if (wa < 0 || wb < 0 || wc < 0) continue;
-      return { kind: cover[t], z: (wa * raw[a + 2] + wb * raw[b + 2] + wc * raw[c + 2]) / 1000 };
+      return { kind: cover[t], surface: s.g.surface[t], z: (wa * raw[a + 2] + wb * raw[b + 2] + wc * raw[c + 2]) / 1000 };
     }
     return null;
   };

@@ -68,7 +68,9 @@ The ground takes a few minutes per square. It reads swissSURFACE3D's point cloud
 per km² (`scan.py`), and paints the zebra crossings
 from `tiles/crossings` and the other street markings from `tiles/markings`, so make those first
 (the rules they are placed by are in `swisscrossings.py`'s and `bernmarkings.py`'s docstrings;
-the markings keep clear of the crossings, so those come first). `bernmarkings.py` finds the bus
+the markings keep clear of the crossings, so those come first). What the ground is made of it takes from
+OpenStreetMap's `surface` tags (`ground_surfaces.py`); a material's colour is in `build/ground.mjs`, measured by
+`cover_colours.py`. `bernmarkings.py` finds the bus
 stops' zigzags at the timetable's platforms: the newest, which it downloads as `transit.py` does, or
 `--gtfs`. `bernshelters.py` leaves out the shelters that swissBUILDINGS3D
 already has, so it runs after `swissbuildings.py`. `bernstructures.py` reads the scan too, for

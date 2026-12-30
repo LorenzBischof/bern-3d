@@ -4,7 +4,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { MeshoptSimplifier } from 'meshoptimizer';
 import { ORIGIN } from './grid.mjs';
-import { COVER, compact, rgb, skirt } from './ground.mjs';
+import { COVER, PAINTED, SURFACE, compact, rgb, skirt } from './ground.mjs';
 import { BEDS } from './water.mjs';
 
 // The heights of tiles/region/ as one grid: `at(e, n)` (LV95 m from ORIGIN) between its points.
@@ -59,13 +59,13 @@ export const OVERVIEW_SHOWN = OVERVIEW / OVERVIEW_CELLS / 2, OVERVIEW_ERROR = 6;
 const PREVIEW_UNDER = 3, OVERVIEW_UNDER = 16;
 // m the stand-ins' skirts reach down: past a neighbour's corner lowered under water, its bank's height too
 const SKIRT_WET = 3 * OVERVIEW_UNDER;
-export function previewPart(region, cover, kinds, e, n, size, taken, water) {
+export function previewPart(region, cover, { kinds, materials = [] }, e, n, size, taken, water) {
   const [cells, samples, error, under] = size === OVERVIEW ? [OVERVIEW_CELLS, OVERVIEW_SAMPLES, OVERVIEW_ERROR, OVERVIEW_UNDER]
     : [PREVIEW_CELLS, PREVIEW_SAMPLES, PREVIEW_ERROR, PREVIEW_UNDER];
   const cell = size / cells, lowest = lowestWater(water, cells, cell, e, n);
   const lin = (c) => ((c / 255) <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4);
   const srgb = (l) => Math.round(255 * (l <= 0.0031308 ? 12.92 * l : 1.055 * l ** (1 / 2.4) - 0.055));
-  const colours = Object.fromEntries(Object.entries({ ...COVER, ...BEDS }).map(([kk, hex]) => [kk, rgb(hex).map(lin)]));
+  const colours = Object.fromEntries(Object.entries({ ...COVER, ...SURFACE, ...BEDS }).map(([kk, hex]) => [kk, rgb(hex).map(lin)]));
   const position = [], normal = [], colour = [], lock = [];
   const height = (x, y) => cover(x, y)?.z ?? region.at(x, y);
   const index = gridOf(cells, cell, e, n, taken, (x, y) => {
@@ -75,7 +75,8 @@ export function previewPart(region, cover, kinds, e, n, size, taken, water) {
     const seen = [];
     for (let a = 0; a < samples; a++) for (let b = 0; b < samples; b++) {
       const hit = cover(x + ((a + 0.5) / samples - 0.5) * cell, y + ((b + 0.5) / samples - 0.5) * cell);
-      seen.push(hit ? kinds[hit.kind] : '');
+      const kind = hit ? kinds[hit.kind] : '';
+      seen.push(hit && kind !== PAINTED && materials[hit.surface] || kind);   // a crossing's paint is over any material
     }
     const dry = seen.filter((kind) => !(kind in BEDS)), shown = dry.length ? dry : seen;
     lock.push(dry.length > 0 && level < Infinity);

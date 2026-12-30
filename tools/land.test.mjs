@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MeshoptSimplifier } from 'meshoptimizer';
+import { COVER, PAINTED, SURFACE, rgb } from '../build/ground.mjs';
 import { OVERVIEW, PREVIEW, lowestWater, previewPart } from '../build/land.mjs';
 
 await MeshoptSimplifier.ready;
@@ -39,7 +40,7 @@ function heightAt({ position: p, index }, x, y) {
 
 for (const size of [PREVIEW, OVERVIEW]) {
   test(`the ground of a ${size} m square stays under its water`, () => {
-    const { part } = previewPart({ at: () => 0 }, cover, KINDS, 0, 0, size, () => false, [river(size)]);
+    const { part } = previewPart({ at: () => 0 }, cover, { kinds: KINDS }, 0, 0, size, () => false, [river(size)]);
     for (let along = 200; along < size * Math.SQRT2 - 200; along += 37) {
       for (const side of [-0.98 * WIDE, -15, 0, 15, 0.98 * WIDE]) {
         const x = (along - side) / Math.SQRT2, y = (along + side) / Math.SQRT2, ground = heightAt(part, x, y);
@@ -58,4 +59,11 @@ test('only the corners of cells with water in them are lowered', () => {
   const low = lowestWater([water], 4, 10, 0, 0);
   assert.deepEqual([...low.keys()].filter((v) => low[v] < Infinity), [6, 7, 11, 12]);
   assert.equal(low[6], 4);
+});
+
+test('a stand-in has the material of the ground, but the paint of a crossing on it', () => {
+  const colourOn = (kind) => [...previewPart({ at: () => 0 }, () => ({ kind, surface: 1, z: 0 }), { kinds: ['Strasse_Weg', PAINTED], materials: ['', 'sett'] },
+    0, 0, PREVIEW, () => false, []).part.colour.subarray(0, 3)];
+  assert.deepEqual(colourOn(0), rgb(SURFACE.sett));
+  assert.deepEqual(colourOn(1), rgb(COVER[PAINTED]));
 });
