@@ -25,7 +25,7 @@ import * as THREE from 'three';
 import { warmMaterials, loadBinary, jsonHeader, plainPicture, DITHER } from './layer.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 
-export const MODEL_REACH = 12;    // tree heights within which a tree is drawn as a 3D model
+export const MODEL_REACH = 12;    // tree heights within which a tree is drawn as a 3D model: nearer, a phone's screen shows an impostor's blur
 const FADE_MS = 250;       // how long a tree takes to dissolve between impostor and 3D model
 const HYSTERESIS = 0.1;    // a tree returns to an impostor only this share past the threshold
 const CELL = 64;           // m, the grid the trees near the camera are looked for in
@@ -33,7 +33,7 @@ const REVEAL_MS = 400;
 const BARK = '#857b69';    // the barks' mean colour, where a picture is missing
 // the triangles the 3D models round the camera may have, and up to HYSTERESIS further out (all
 // round, not only in view, so turning never changes trees' levels)
-const BUDGET = 3000000;
+const BUDGET = 2400000;
 const PACKED = 500;        // steps a metre in the impostors' sizes
 const BINS = 96;           // steps of distance (in tree heights) in which the budget is shared
 const THIN_CROWN = 8, THIN_PX = 1, THIN_FOR = 10 / 3, THIN_BAND = 0.5;   // a usual crown in m, and the screen's own pixels
@@ -112,13 +112,15 @@ function modelMaterial(params, leaves, context) {
         if (treeReveal < 1.0 || vTreeFade < 1.0) {
           if (cityDither() >= min(treeReveal, vTreeFade)) discard;
         }`);
-    // the leaves' normals point out of the crown (EZ-Tree's rounded normals), on both sides
+    // the leaves' normals point out of the crown (EZ-Tree's rounded normals), on both sides;
+    // run mip-scaled alpha test before sRGB unpremultiplication so empty leaf pixels discard early
     if (leaves) shader.fragmentShader = shader.fragmentShader
       .replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('normal *= faceDirection;', ''))
       .replace('#include <map_fragment>', `
         vec4 sampledDiffuseColor = texture2D(map, vMapUv);
-        diffuseColor *= vec4(treeColourOf(sampledDiffuseColor), sampledDiffuseColor.a);`)
-      .replace('#include <alphatest_fragment>', 'diffuseColor.a = treeMipAlpha(diffuseColor.a, map, vMapUv);\n#include <alphatest_fragment>');
+        diffuseColor.a *= treeMipAlpha(sampledDiffuseColor.a, map, vMapUv);`)
+      .replace('#include <alphatest_fragment>', `#include <alphatest_fragment>
+        diffuseColor.rgb *= treeColourOf(sampledDiffuseColor);`);
   };
   return material;
 }
@@ -140,7 +142,8 @@ function modelMaterial(params, leaves, context) {
 // depth, 1 view, lean farOnly lighting, no treeFar).
 //
 // `impostors` are the kinds' own measures (models.bin). `atlas` holds the uniforms of the pictures: treeColour, treeNormals
-// and treeDepth, a layer a kind, and treeFinest, the mip level of the full pictures that they begin at (above 0 for the small ones).
+// and treeDepth, a layer a kind, and treeFinest and treeFinestNormal (the depth's too), the
+// mip level of a FRAMES * FRAME px picture that they begin at: 1 for the full normals and depth, made at half the colour's size, and more for the small ones.
 function impostorMaterial(impostors, atlas, context, mode = 'near') {
   const isNear = mode === 'near', isFar = mode === 'far';
   const material = new THREE.MeshLambertMaterial({ alphaTest: 0.5 });
@@ -303,7 +306,7 @@ ${isNear ? `
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
         uniform sampler2DArray treeColour, treeNormals${isNear ? ', treeDepth' : ''};
-        uniform float treeFinest;
+        uniform float treeFinest, treeFinestNormal;
         flat varying vec2 vTreeKind;
         flat varying vec4 vTreeF2T;
 ${isFar ? 'varying vec2 vTreeUv;' : `
@@ -329,7 +332,7 @@ ${isNear ? `
         }
         vec3 treeTurnNormal(vec3 n) { return vec3(vTreeF2T.z * n.x + vTreeF2T.w * n.z, n.y, -vTreeF2T.w * n.x + vTreeF2T.z * n.z); }
         vec3 treeSampleNormal(vec2 frame, vec2 q, float lod, float pad) {
-          return textureLod(treeNormals, treeAtlasPad(frame, q, pad), lod - treeFinest).rgb * 2.0 - 1.0;
+          return textureLod(treeNormals, treeAtlasPad(frame, q, pad), lod - treeFinestNormal).rgb * 2.0 - 1.0;
         }`)
       .replace('void main() {', `void main() {
 ${isFar ? 'if (treeReveal < 1.0 && cityDither() >= treeReveal) discard;' : `
@@ -355,15 +358,15 @@ ${isNear ? 'float leafD;' : ''}
           treeAlbedo = treeSampleColour(frame0, uv0, mipLod, pad);
           treeAlpha = treeAlbedo.a * mipGain;
           if (treeAlpha < 0.5) discard;
-          float nLod = min(mipLod, 3.0);
+          float nLod = min(max(mipLod, treeFinestNormal), 3.0);
           float padN = 0.5 * exp2(ceil(nLod)) * INV_FRAME;
           treeNormal = treeSampleNormal(frame0, uv0, nLod, padN);
           ${isNear ? `leafD = ${FRONT.toFixed(2)};` : ''}
         }${isFar ? '' : ` else {
           // 3-frame barycentric blend (with 1-tap depth parallax in near only); normals fetched only after alpha discard
-          float nLod = min(mipLod, 3.0);
+          float nLod = min(max(mipLod, treeFinestNormal), 3.0);
           float padN = 0.5 * exp2(ceil(nLod)) * INV_FRAME;
-          ${isNear ? `float d0 = textureLod(treeDepth, treeAtlasPad(vTreeF01.xy, vTreeP0.xy, padN), nLod - treeFinest).r;
+          ${isNear ? `float d0 = textureLod(treeDepth, treeAtlasPad(vTreeF01.xy, vTreeP0.xy, padN), nLod - treeFinestNormal).r;
           vec2 q0 = vTreeP0.xy + (d0 * 2.0 - 1.0) * vTreeP0.zw;
           vec4 c0 = treeSampleColour(vTreeF01.xy, q0, mipLod, pad);` : `vec4 c0 = treeSampleColour(vTreeF01.xy, vTreeP0.xy, mipLod, pad);`}
           float w0 = vTreeWF.x, a0 = w0 * c0.a;
@@ -371,7 +374,7 @@ ${isNear ? 'float leafD;' : ''}
           ${isNear ? 'leafD = a0 * (d0 * 2.0 - 1.0);' : ''}
           float a1 = 0.0, a2 = 0.0;
           if (vTreeWF.y > 0.0) {
-            ${isNear ? `float d1 = textureLod(treeDepth, treeAtlasPad(vTreeF01.zw, vTreeP1.xy, padN), nLod - treeFinest).r;
+            ${isNear ? `float d1 = textureLod(treeDepth, treeAtlasPad(vTreeF01.zw, vTreeP1.xy, padN), nLod - treeFinestNormal).r;
             vec2 q1 = vTreeP1.xy + (d1 * 2.0 - 1.0) * vTreeP1.zw;
             vec4 c1 = treeSampleColour(vTreeF01.zw, q1, mipLod, pad);` : `vec4 c1 = treeSampleColour(vTreeF01.zw, vTreeP1.xy, mipLod, pad);`}
             a1 = vTreeWF.y * c1.a;
@@ -379,7 +382,7 @@ ${isNear ? 'float leafD;' : ''}
             ${isNear ? 'leafD += a1 * (d1 * 2.0 - 1.0);' : ''}
           }
           if (vTreeWF.z > 0.0) {
-            ${isNear ? `float d2 = textureLod(treeDepth, treeAtlasPad(vTreeF2T.xy, vTreeP2.xy, padN), nLod - treeFinest).r;
+            ${isNear ? `float d2 = textureLod(treeDepth, treeAtlasPad(vTreeF2T.xy, vTreeP2.xy, padN), nLod - treeFinestNormal).r;
             vec2 q2 = vTreeP2.xy + (d2 * 2.0 - 1.0) * vTreeP2.zw;
             vec4 c2 = treeSampleColour(vTreeF2T.xy, q2, mipLod, pad);` : `vec4 c2 = treeSampleColour(vTreeF2T.xy, vTreeP2.xy, mipLod, pad);`}
             a2 = vTreeWF.z * c2.a;
@@ -527,11 +530,18 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     } finally { URL.revokeObjectURL(file); }
   };
   const texture = async (blob, kind) => {
-    const t = new THREE.Texture(await decode(blob, kind));
+    const img = await decode(blob, kind);
+    const t = new THREE.Texture(img);
     t.needsUpdate = true;
     t.colorSpace = kind.srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     if (kind.grey) t.format = THREE.RedFormat;
-    t.premultiplyAlpha = Boolean(kind.multiplied);
+    if (typeof ImageBitmap !== 'undefined' && img instanceof ImageBitmap) {
+      // ImageBitmapLoader already flipped and premultiplied pixels off the main thread.
+      t.flipY = false;
+      t.premultiplyAlpha = false;
+    } else {
+      t.premultiplyAlpha = Boolean(kind.multiplied);
+    }
     t.anisotropy = kind.anisotropy ?? 1;
     return t;
   };
@@ -559,7 +569,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     }
   };
   const blank = new THREE.Texture(), plain = Array(KINDS).fill({ centre: [0, 0.5, 0], radius: 1, halfExt: [1, 1] });
-  const atlas = { treeColour: { value: null }, treeNormals: { value: null }, treeDepth: { value: null }, treeFinest: { value: 0 } };
+  const atlas = { treeColour: { value: null }, treeNormals: { value: null }, treeDepth: { value: null }, treeFinest: { value: 0 }, treeFinestNormal: { value: 0 } };
   // The same picture of every kind as the layers of one texture, sent to the GPU one by one: three.js
   // takes a texture with layers only as plain arrays, not as the images these are.
   // Free each decoded ImageBitmap right after copyTextureToTexture (~150 MB across the 18 full atlases);
@@ -583,14 +593,14 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     made.push(layers);
     return layers;
   };
-  const setAtlas = (layers, finest) => {
+  const setAtlas = (layers) => {
     for (const old of made) if (!layers.includes(old)) {
       old.disposePictures?.();
       old.texture.dispose();
     }
     made = layers;
     [atlas.treeColour.value, atlas.treeNormals.value, atlas.treeDepth.value] = layers.map(({ texture }) => texture);
-    atlas.treeFinest.value = finest;
+    [atlas.treeFinest.value, atlas.treeFinestNormal.value] = layers.map(({ texture }) => Math.log2(FRAMES * FRAME / texture.image.width));
     invalidate?.();
   };
   // three.js makes the other textures again after a lost context
@@ -798,7 +808,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
   function addModels(kinds, barks, leaves) {
     kinds.forEach((kind, k) => {
       const capacity = 256;
-      const bucket = { capacity, n: 0, prevN: 0, dirty: false, prevIds: new Int32Array(capacity).fill(-1),
+      const bucket = { capacity, n: 0, prevN: 0, posDirty: false, fadeDirty: false, prevIds: new Int32Array(capacity).fill(-1),
         box: new THREE.Box3(), sphere: new THREE.Sphere(), meshes: [], attributes: {
         treeFoot: new THREE.InstancedBufferAttribute(new Float32Array(3 * capacity), 3).setUsage(THREE.DynamicDrawUsage),
         treeSize: new THREE.InstancedBufferAttribute(new Float32Array(3 * capacity), 3).setUsage(THREE.DynamicDrawUsage),
@@ -817,6 +827,8 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
         g.boundingSphere = bucket.sphere;
         const mesh = new THREE.Mesh(g, material);
         mesh.name = `trees: ${kind.name}, ${part}`;
+        // Draw opaque bark after ground/buildings (0) and before alpha-tested leaves (0.05) and impostors (0.1+)
+        mesh.renderOrder = part === 'bark' ? 0.02 : 0.05;
         mesh.visible = false;
         mesh.userData.outside = true;
         mesh.raycast = () => {};
@@ -839,15 +851,15 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     await uploaded(layers.flatMap(({ send }) => send));
     savedFull = true;
     savedSmall = null;
-    setAtlas(layers, 0);
+    setAtlas(layers);
   }
   // the full pictures in place of the small ones, and the 3D models
   async function sharpen(kinds) {
     savedKinds = kinds;
     const named = async (names, kind, file) => Object.fromEntries(await Promise.all([...new Set(names)].map(async (name) => [name, await picture(file(name), kind)])));
     const [barks, leaves] = await Promise.all([
-      named(kinds.map((kind) => kind.bark), { srgb: true, anisotropy: 4 }, (name) => `bark-${name}.jpg`),
-      named(kinds.map((kind) => kind.leaves), { multiplied: true, anisotropy: 4 }, (name) => `leaves-${name}.webp`),
+      named(kinds.map((kind) => kind.bark), { srgb: true, bitmap: true, anisotropy: 4 }, (name) => `bark-${name}.jpg`),
+      named(kinds.map((kind) => kind.leaves), { multiplied: true, bitmap: true, anisotropy: 4 }, (name) => `leaves-${name}.webp`),
       loadImpostors(kinds),
     ]);
     if (Object.values(leaves).includes(null)) return;
@@ -905,7 +917,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     const small = (await Promise.all(ATLASES.map(([what, type]) => Promise.all(kinds.map((kind) => texture(kind.small[what], type)))))).map((pics) => layered(pics, { keep: true }));
     savedSmall = small;
     for (const { send } of small) for (const layer of send) layer();
-    setAtlas(small, Math.log2(models.small));
+    setAtlas(small);
     const { unpack } = await unpacking;
     // Shows a stage once its files are in, or after a while without some of them. Gives a promise of them all.
     const loadStage = async (stage, some) => {
@@ -1206,7 +1218,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       const tmp = active; active = nearBuf; nearBuf = tmp;
       snap = false;
     }
-    for (const b of buckets) { b.n = 0; b.dirty = false; b.box.makeEmpty(); }
+    for (const b of buckets) { b.n = 0; b.posDirty = false; b.fadeDirty = false; b.box.makeEmpty(); }
     fading = false;
     for (let a = 0; a < active.length; a++) {
       const i = active[a];
@@ -1224,20 +1236,27 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       push(buckets[kindOf[i]], i, y);
     }
     queueFadeUploads();
+    const uploadAttr = (a, count) => {
+      a.clearUpdateRanges();
+      a.addUpdateRange(0, count * a.itemSize);
+      a.needsUpdate = true;
+    };
     for (const b of buckets) {
       const vis = b.n > 0;
-      const changedCount = b.n !== b.prevN;
+      const grew = b.n > b.prevN;
       b.prevN = b.n;
       if (vis) b.box.getBoundingSphere(b.sphere);
       for (const m of b.meshes) {
         m.visible = vis;
         m.geometry.instanceCount = b.n;
       }
-      if (!vis || (!b.dirty && !changedCount)) continue;
-      for (const a of Object.values(b.attributes)) {
-        a.clearUpdateRanges();
-        a.addUpdateRange(0, b.n * a.itemSize);
-        a.needsUpdate = true;
+      if (!vis) continue;
+      if (b.posDirty || grew) {
+        uploadAttr(b.attributes.treeFoot, b.n);
+        uploadAttr(b.attributes.treeSize, b.n);
+      }
+      if (b.fadeDirty || b.posDirty || grew) {
+        uploadAttr(b.attributes.treeFade, b.n);
       }
     }
     return fading;
@@ -1245,12 +1264,15 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
   function push(b, i, y) {
     if (b.n === b.capacity) grow(b);
     const { treeFoot, treeSize, treeFade } = b.attributes;
-    if (b.prevIds[b.n] !== i || treeFade.array[b.n] !== y) {
-      b.dirty = true;
+    if (b.prevIds[b.n] !== i) {
+      b.posDirty = true;
       b.prevIds[b.n] = i;
       const dst = 3 * b.n, src = 3 * i;
       treeFoot.array[dst] = foot[src]; treeFoot.array[dst + 1] = foot[src + 1]; treeFoot.array[dst + 2] = foot[src + 2];
       treeSize.array[dst] = size[src]; treeSize.array[dst + 1] = size[src + 1]; treeSize.array[dst + 2] = size[src + 2];
+    }
+    if (treeFade.array[b.n] !== y) {
+      b.fadeDirty = true;
       treeFade.array[b.n] = y;
     }
     const r = boundRadius[i], cx = worldCentre[3 * i], cy = worldCentre[3 * i + 1], cz = worldCentre[3 * i + 2];
@@ -1264,7 +1286,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     const prevIds = new Int32Array(b.capacity).fill(-1);
     prevIds.set(b.prevIds);
     b.prevIds = prevIds;
-    b.dirty = true;
+    b.posDirty = b.fadeDirty = true;
     for (const [name, a] of Object.entries(b.attributes)) {
       const bigger = new THREE.InstancedBufferAttribute(new Float32Array(a.itemSize * b.capacity), a.itemSize).setUsage(THREE.DynamicDrawUsage);
       bigger.array.set(a.array);
