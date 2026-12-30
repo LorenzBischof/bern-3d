@@ -149,8 +149,7 @@ def inputs(square, osm_steps=(), tlm_stairs=(), surfaces=None, pitch_lines=()):
 
 @functools.cache
 def made_with():
-    scripts = {name: digest for name, digest in code('swissground.py').items() if name != 'area.py'}   # see there
-    return [scripts, (TILES.parent / 'flake.lock').read_text()]
+    return [code('swissground.py', 'build_square', 'pack'), (TILES.parent / 'flake.lock').read_text()]
 
 
 def made_from(square, given, items):

@@ -5,8 +5,8 @@ the data and change often. Each only when what it is made from has changed.
     python3 source/make.py --remake        all of it, from the downloads there are
     python3 source/make.py --stale         says what it would make, and makes nothing
 
-What a layer is made from: the code of its script and of the modules here that it imports (their comments don't
-count), the layers it stands on and the files it reads. A digest of these is kept with the layer in
+What a layer is made from: the code of its script and what it uses of the modules here (digests.py), the layers it
+stands on (of the ground only its shape, as city_ground.py reads it) and the files it reads. A digest of these is kept with the layer in
 tiles/made/index.json. Newer data at a source isn't noticed, but for the timetable, whose terms ask for the newest
 (--same-timetable keeps the last one). Nor does --remake look for it: what was downloaded is used again. For newer data
 delete its files in ~/.cache/bern-3d/downloads (OpenStreetMap's in ~/.cache/bern-3d/osm) first. On GitHub the
@@ -18,7 +18,7 @@ other are made at the same time.
 It needs numpy, scipy, shapely and osmium. On GitHub, .github/workflows/pages.yml runs it and keeps the layers in
 the cache; there --drop-scan deletes each laser scan once its extracts are made, as the disk is smaller than all
 of them."""
-import argparse, hashlib, json, os, subprocess, sys, time
+import argparse, hashlib, json, os, struct, subprocess, sys, time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
@@ -44,13 +44,21 @@ LAYERS = {
 SCANNED = {'ground', 'structures', 'furniture'}   # made from the laser scan
 
 
+def shape(data):
+    """A file, but of a square of the ground only the corners and triangles, not what covers them."""
+    if data[:4] != b'CGND':
+        return data
+    corners, triangles = struct.unpack_from('<II', data, 8)
+    return data[:16 + 12 * (corners + triangles)]
+
+
 def file_digests(paths):
     """The digests of files, and of all in folders."""
     result = {}
     for path in paths:
         for file in path.iterdir() if path.is_dir() else [path]:
             if file.is_file():
-                result[str(file.relative_to(ROOT))] = hashlib.sha256(file.read_bytes()).hexdigest()
+                result[str(file.relative_to(ROOT))] = hashlib.sha256(shape(file.read_bytes())).hexdigest()
     return result
 
 
