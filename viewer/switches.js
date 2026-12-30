@@ -31,16 +31,23 @@ export function along(run, d) {
 // where a point is seen from a run: m along it (between lo and hi) and to the right of it
 export function beside(run, [x, y], lo, hi) {
   const { p, dist } = run;
-  let best = { d: 0, off: Infinity, far: Infinity };
-  for (let i = 0; i + 1 < dist.length; i++) {
-    if (dist[i + 1] < lo - 1 || dist[i] > hi + 1) continue;
-    const dx = p[3 * i + 3] - p[3 * i], dy = p[3 * i + 4] - p[3 * i + 1], len2 = dx * dx + dy * dy;
+  let bestD = 0, bestOff = Infinity, bestFar2 = Infinity;
+  for (let i = 0, n = dist.length - 1; i < n; i++) {
+    const d0 = dist[i], d1 = dist[i + 1];
+    if (d1 < lo - 1 || d0 > hi + 1) continue;
+    const i3 = 3 * i, ax = p[i3], ay = p[i3 + 1];
+    const dx = p[i3 + 3] - ax, dy = p[i3 + 4] - ay, len2 = dx * dx + dy * dy;
     if (len2 < 1e-8) continue;
-    const t = Math.min(1, Math.max(0, ((x - p[3 * i]) * dx + (y - p[3 * i + 1]) * dy) / len2));
-    const ex = x - p[3 * i] - dx * t, ey = y - p[3 * i + 1] - dy * t, far = Math.hypot(ex, ey);
-    if (far < best.far) best = { d: lerp(dist[i], dist[i + 1], t), off: (ex * dy - ey * dx) / Math.sqrt(len2), far };
+    let t = ((x - ax) * dx + (y - ay) * dy) / len2;
+    if (t < 0) t = 0; else if (t > 1) t = 1;
+    const ex = x - ax - dx * t, ey = y - ay - dy * t, far2 = ex * ex + ey * ey;
+    if (far2 < bestFar2) {
+      bestFar2 = far2;
+      bestD = d0 + (d1 - d0) * t;
+      bestOff = (ex * dy - ey * dx) / Math.sqrt(len2);
+    }
   }
-  return best;
+  return { d: bestD, off: bestOff, far: Math.sqrt(bestFar2) };
 }
 
 // A run from points: [east, north, height], as rails.js makes them.

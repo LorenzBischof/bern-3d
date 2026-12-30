@@ -65,6 +65,8 @@ class SoonQueues extends Map {
 const DOWNLOADS = 6;
 function loadSoon(tiles) {
   tiles.parseQueue._schedulingCallback = tiles.processNodeQueue._schedulingCallback = soon;
+  // Match MeshoptDecoder.useWorkers(2) so GLB parses don't burst 5 tiles onto one panning frame.
+  tiles.parseQueue.maxJobs = 2;
   // a queue of the city's own, as its order isn't for another tiles renderer in the scene
   const { priorityCallback, constructor: DownloadQueue } = tiles.downloadQueue, queue = new DownloadQueue();
   queue.originQueues = new SoonQueues();
@@ -165,9 +167,9 @@ function outdoorAmbient(shader) {
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', '#include <common>\nuniform vec3 citySky, cityGround;\nuniform float citySun;')
     .replace('#include <lights_fragment_maps>', `
+      // not made a unit again: a tree impostor's normal is shorter where its leaves spread (trees.js)
+      vec3 cityN = ( vec4( geometryNormal, 0.0 ) * viewMatrix ).xyz;
       #if defined( RE_IndirectDiffuse )
-        // not made a unit again: a tree impostor's normal is shorter where its leaves spread (trees.js)
-        vec3 cityN = ( vec4( geometryNormal, 0.0 ) * viewMatrix ).xyz;
         iblIrradiance += mix( cityGround, citySky, 0.5 + 0.5 * cityN.y ) * PI;
       #endif`)
     .replace('#include <lights_fragment_end>', `
@@ -352,7 +354,10 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
     stale = true;
     invalidate();
   });
-  tiles.addEventListener('dispose-model', ({ scene }) => scene.traverse((o) => ground.delete(o)));
+  tiles.addEventListener('dispose-model', ({ scene }) => scene.traverse((o) => {
+    ground.delete(o);
+    if (o.isMesh && o.userData.layer === 'sculptures') o.material.dispose();
+  }));
   tiles.addEventListener('load-tileset', () => {
     parkDoors.load(tiles.root?.extras?.parkDoors);
     invalidate();

@@ -88,12 +88,13 @@ const HEADLIGHT_GLSL = /* glsl */`
     float ndl = max(dot(n, toLight), 0.0);
     return vec3(1.0, 0.90, 0.72) * (p1.w * horiz * vert * distFade * ndl);
   }
-  vec3 vehicleHeadlightIrradiance(vec3 p, vec3 n) {
+  vec3 vehicleHeadlightIrradiance(vec3 p, vec3 nRaw) {
     vec2 g = (p.xz - hlBounds.xy) * hlBounds.z;
     if (g.x < 0.0 || g.y < 0.0 || g.x >= hlBounds.w || g.y >= hlBounds.w) return vec3(0.0);
     ivec4 ids = ivec4(texelFetch(hlGrid, ivec2(g), 0) * 255.0 + 0.5);
-    vec3 sum = vec3(0.0);
-    if (ids.x > 0) sum += evalHeadlight(ids.x - 1, p, n);
+    if (ids.x == 0) return vec3(0.0);
+    vec3 n = normalize(nRaw);
+    vec3 sum = evalHeadlight(ids.x - 1, p, n);
     if (ids.y > 0) sum += evalHeadlight(ids.y - 1, p, n);
     if (ids.z > 0) sum += evalHeadlight(ids.z - 1, p, n);
     if (ids.w > 0) sum += evalHeadlight(ids.w - 1, p, n);
@@ -109,8 +110,7 @@ export function vehicleHeadlights(shader, worldVar = 'vCityWorld') {
     .replace('#include <common>', `#include <common>\n${HEADLIGHT_GLSL}`)
     .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
       if (hlStrength > 0.0) {
-        vec3 hlN = normalize((vec4(geometryNormal, 0.0) * viewMatrix).xyz);
-        reflectedLight.directDiffuse += vehicleHeadlightIrradiance(${worldVar}, hlN) * diffuseColor.rgb;
+        reflectedLight.directDiffuse += vehicleHeadlightIrradiance(${worldVar}, (vec4(geometryNormal, 0.0) * viewMatrix).xyz) * diffuseColor.rgb;
       }`);
 }
 
@@ -346,17 +346,35 @@ export function createTransit({ url, city, camera, extend }) {
       if (end - data.trips[4 * i + 2] > maxDuration) maxDuration = end - data.trips[4 * i + 2];
       if (end > maxTripEnd) maxTripEnd = end;
     }
-    // every kind of vehicle's bodies, before the first frame they are in, so none is added while
-    // drawing; a kind at a time, letting frames through
+    // Collect every unique body geometry first (cheap), then build and upload one body at a time
+    // with slice() so no multi-car train ever stalls a frame on the main thread.
+    const pending = [], pendingByKey = new Map();
+    const deferGeometry = (key, make) => {
+      if (!pendingByKey.has(key)) {
+        pendingByKey.set(key, pending.length);
+        pending.push({ key, make, id: -1 });
+      }
+      return pendingByKey.get(key);
+    };
     types = [];
     for (const name of data.head.types) {
-      await slice();
-      const v = vehicle(name, addGeometry);
+      const v = vehicle(name, deferGeometry);
       const beam = BEAM[v.mode];
       // a train stands in the middle of its platform, a tram or bus with its front past the stop
       types.push({ ...v, ahead: v.mode === 'rail' ? v.length / 2 : 4, radius: v.length / 2 + 5,
         beamRange: beam.range, beamPower: beam.power });
     }
+    for (const item of pending) {
+      await slice();
+      item.id = addGeometry(item.key, item.make);
+    }
+    for (const v of types) {
+      for (const b of v.bodies) {
+        b.id = pending[b.id].id;
+        b.coarseId = pending[b.coarseId].id;
+      }
+    }
+    await slice();
     // the displays' texts: each line and headsign that a tram or bus shows
     signRow = new Uint16Array(pats);
     const texts = new Map();
@@ -367,6 +385,7 @@ export function createTransit({ url, city, camera, extend }) {
       if (!texts.has(key)) texts.set(key, { row: texts.size + 1, text: [line, to] });
       signRow[p] = texts.get(key).row;
     }
+    await slice();
     look.signs.value = signAtlas([...texts.values()].map((t) => t.text));
     patterns = new Array(pats);
     pools = Array.from({ length: geometries.size }, () => []);
@@ -588,8 +607,8 @@ export function createTransit({ url, city, camera, extend }) {
   };
 
   // Scratch list of visible headlights for binning into the XZ grid (zero per-frame allocations)
-  const hlItems = [];
-  let hlCount = 0, lightsDirty = false;
+  const hlItems = [], hlTouched = new Uint32Array(HL_GRID * HL_GRID);
+  let hlCount = 0, hlTouchedCount = 0, lightsDirty = false;
   const rebuildHeadlights = () => {
     lightsDirty = false;
     if (night.value <= 0) {
@@ -634,7 +653,12 @@ export function createTransit({ url, city, camera, extend }) {
     const cellSize = span / HL_GRID, invCell = 1 / cellSize, pad = 0.72 * cellSize;
     const origX = (minX + maxX - span) * 0.5, origZ = (minZ + maxZ - span) * 0.5;
     headlightLook.hlBounds.value.set(origX, origZ, invCell, HL_GRID);
-    hlGridData.fill(0);
+    // Clear only the cells touched on the previous frame instead of zeroing all 256 KB
+    for (let i = 0; i < hlTouchedCount; i++) {
+      const base = hlTouched[i];
+      hlGridData[base] = hlGridData[base + 1] = hlGridData[base + 2] = hlGridData[base + 3] = 0;
+    }
+    hlTouchedCount = 0;
     const row1 = (HL_MAX + 1) * 4;
     for (let k = 0; k < count; k++) {
       const it = hlItems[k], o0 = k * 4, o1 = row1 + o0;
@@ -654,7 +678,7 @@ export function createTransit({ url, city, camera, extend }) {
           const lat = Math.abs(cx * it.rx + cz * it.rz);
           if (lat > 1.6 + Math.max(0, along) * 0.44 + pad) continue;
           const base = (iz * HL_GRID + ix) * 4;
-          if (hlGridData[base] === 0) hlGridData[base] = id;
+          if (hlGridData[base] === 0) { hlGridData[base] = id; hlTouched[hlTouchedCount++] = base; }
           else if (hlGridData[base + 1] === 0) hlGridData[base + 1] = id;
           else if (hlGridData[base + 2] === 0) hlGridData[base + 2] = id;
           else if (hlGridData[base + 3] === 0) hlGridData[base + 3] = id;
@@ -793,11 +817,12 @@ export function createTransit({ url, city, camera, extend }) {
         }
       }
       if (visChanged) stateTexture.needsUpdate = true;
-      if (timeChanged || visChanged || lightsDirty) rebuildHeadlights();
       steam.update(steaming && steamOf(steaming), camLocal);
       mesh.visible = inView > 0;
       shown = inView;
-      return clock.live && (height ? looksOther(scale, inView) : inView > 0);
+      const moved = clock.live && (height ? looksOther(scale, inView) : inView > 0);
+      if (visChanged || lightsDirty || (timeChanged && (!clock.live || !height || moved))) rebuildHeadlights();
+      return moved;
     },
   };
 }

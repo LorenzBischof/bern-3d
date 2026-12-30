@@ -294,26 +294,47 @@ function build(list, gauges) {
     // One strip along the run for each profile vertex.
     for (const partRun of railParts(run, lay)) addRail(lay, park, frame, partRun);
   }
-  tops.index = tops.index.concat(grooves);
   const [sides, top, slopes] = faces.map((f) => f.index);
-  rail.index = [sides, top, slopes].flat();
-  const geometry = (attrs, sizes) => {
-    if (!attrs.index.length) return null;
+  const geometry = (attrs, sizes, indexParts) => {
+    const total = indexParts.reduce((s, p) => s + p.length, 0);
+    if (!total) return null;
     const g = new THREE.BufferGeometry();
+    let posArr;
     for (const [name, size] of sizes) {
-      const Attribute = name === 'steel' ? THREE.Uint8BufferAttribute : THREE.Float32BufferAttribute;
-      g.setAttribute(name, new Attribute(attrs[name], size));
+      const Arr = name === 'steel' ? Uint8Array : Float32Array;
+      const arr = new Arr(attrs[name]);
+      if (name === 'position') posArr = arr;
+      g.setAttribute(name, new THREE.BufferAttribute(arr, size));
     }
-    g.setIndex(attrs.position.length / 3 > 65535 ? new THREE.Uint32BufferAttribute(attrs.index, 1) : new THREE.Uint16BufferAttribute(attrs.index, 1));
-    g.computeBoundingSphere();
+    const IndexArr = posArr.length / 3 > 65535 ? Uint32Array : Uint16Array;
+    const idx = new IndexArr(total);
+    let at = 0;
+    for (const partIdx of indexParts) { idx.set(partIdx, at); at += partIdx.length; }
+    g.setIndex(new THREE.BufferAttribute(idx, 1));
+    // exact same bounding sphere as BufferGeometry.computeBoundingSphere without per-vertex Vector3 calls
+    let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (let i = 0; i < posArr.length; i += 3) {
+      const x = posArr[i], y = posArr[i + 1], z = posArr[i + 2];
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+    }
+    const cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5, cz = (minZ + maxZ) * 0.5;
+    let r2 = 0;
+    for (let i = 0; i < posArr.length; i += 3) {
+      const dx = posArr[i] - cx, dy = posArr[i + 1] - cy, dz = posArr[i + 2] - cz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > r2) r2 = d2;
+    }
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(cx, cy, cz), Math.sqrt(r2));
     return g;
   };
   return {
-    bed: geometry(bed, [['position', 3], ['track', 2], ['line', 2]]),
-    rail: geometry(rail, [['position', 3], ['widen', 3], ['steel', 1]]),
+    bed: geometry(bed, [['position', 3], ['track', 2], ['line', 2]], [bed.index]),
+    rail: geometry(rail, [['position', 3], ['widen', 3], ['steel', 1]], [sides, top, slopes]),
     near: [0, sides.length + top.length],
     far: [sides.length, top.length + slopes.length],
-    street: geometry(tops, [['position', 3], ['widen', 2], ['across', 2]]),
+    street: geometry(tops, [['position', 3], ['widen', 2], ['across', 2]], [tops.index, grooves]),
   };
 }
 
@@ -541,12 +562,17 @@ export function createRails({ url, frame, query = '', shade, extend, invalidate,
     group.matrix.copy(frame).multiply(new THREE.Matrix4().makeTranslation(data.head.origin[0], data.head.origin[1], 0));
     inverse.copy(group.matrix).invert();
     const all = runs(data);
+    await slice();
     // the switches, but for the trams' in the street, whose grooves run through each other, and dual-gauge ones
     const taken = (run) => run.rank !== STREET && run.rank !== FRAME && run.gauge !== 0xff;
     const single = switches(all, (run) => layout(gauges, run.gauge), taken);
+    await slice();
     // by chunk, of each run's first point, and the runs' segments in a grid for the sleepers
     const chunks = new Map();
-    for (const run of [...all, ...single]) {
+    const combined = [...all, ...single];
+    for (let r = 0; r < combined.length; r++) {
+      if ((r & 63) === 0) await slice();
+      const run = combined[r];
       const key = `${Math.floor(run.p[0] / CHUNK)},${Math.floor(run.p[1] / CHUNK)}`;
       if (!chunks.has(key)) chunks.set(key, []);
       chunks.get(key).push(run);

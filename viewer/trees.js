@@ -740,7 +740,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     try { await load(unpacking); } finally { (await unpacking).end(); }
   });
 
-  let stale = true, snap = true, fading = false, active = [], nearBuf = [];
+  let stale = true, snap = true, fading = false, active = [], nearBuf = [], closestTreeDist = 0;
   const eye = new THREE.Vector3(), lastEye = new THREE.Vector3(Infinity, Infinity, Infinity);
   const frustum = new THREE.Frustum(), projection = new THREE.Matrix4(), seen = new THREE.Matrix4(), sphere = new THREE.Sphere(), pt = new THREE.Vector3();
   const candidates = [], trisAt = new Float64Array(BINS);
@@ -792,7 +792,10 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     const moved = stale || !projection.equals(seen);
     if (!moved && !fading) return false;
     eye.setFromMatrixPosition(camera.matrixWorld);
-    const posMoved = stale || eye.distanceToSquared(lastEye) > 0.04;
+    // Keep 20 cm precision right next to crowns (insideOf), but relax proportionally at altitude
+    // so panning over the city doesn't rescan thousands of trees on every frame.
+    const moveStep = closestTreeDist < 25 ? 0.2 : Math.min(Math.max(closestTreeDist * 0.02, 1.5), 25);
+    const posMoved = stale || eye.distanceToSquared(lastEye) > moveStep * moveStep;
     stale = false;
     seen.copy(projection);
     frustum.setFromProjectionMatrix(projection);
@@ -800,9 +803,11 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     if (posMoved) {
       lastEye.copy(eye);
       // far squares draw only the trees their thinning keeps, using exact AABB distance
+      let minChunkD = Infinity;
       for (let c = 0; c < chunks.length; c++) {
         const chunk = chunks[c];
         const d = Math.max(chunk.box.distanceToPoint(eye), 1);
+        if (d < minChunkD) minChunkD = d;
         const { none } = thinning(d / from);
         const isFar = d > chunk.alone;
         chunk.mesh.material = chunk.materials[isFar ? 1 : 0];
@@ -822,6 +827,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       const step = farHyst / BINS;
       const invStep = 1 / step;
       const ex = eye.x, ey = eye.y, ez = eye.z;
+      let minTreeD2 = Infinity;
       for (const grid of buckets.length ? grids : []) {
         const reach = farHyst * grid.maxHeight, [x0, z0] = grid.min;
         if (ey - grid.maxTopY > reach) continue;
@@ -844,6 +850,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
             const i = grid.ids[s], h = size[3 * i + 1];
             const dx = worldCentre[3 * i] - ex, dy = worldCentre[3 * i + 1] - ey, dz = worldCentre[3 * i + 2] - ez;
             const d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < minTreeD2) minTreeD2 = d2;
             const maxD = farHyst * h;
             if (d2 >= maxD * maxD && levelOf[i] === 1 && sinceOf[i] <= now - FADE_MS && !insideOf[i]) continue;
             const q = Math.sqrt(d2) / h;
@@ -888,6 +895,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
           setFar(i, 0);
         }
       }
+      closestTreeDist = minTreeD2 < Infinity ? Math.sqrt(minTreeD2) : Math.max(minChunkD, 30);
       const tmp = active; active = nearBuf; nearBuf = tmp;
       snap = false;
     }

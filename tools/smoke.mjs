@@ -48,9 +48,8 @@ await send('Page.navigate', { url: `${url}?unrelated=1#time=12:00&other=1` });
 check('the page starts', await until('window.bern3d', 60000), errors.join('; '));
 if (failed) process.exit(1);   // nothing below can work
 check('tiles arrive and are shown', await until(`${state}.preview`), await stats());
-check('the first preview dismisses the loading message', await page("document.getElementById('status').hidden"));
-check('only area builds show the preview notice', await page(
-  `!document.getElementById('preview').hidden === !!bern3d.city.tiles.root.extras?.area`));
+check('the loading message stays up while the rest loads', await page(
+  `!document.getElementById('status').hidden || (${state}.loaded && ${state}.vehicles)`));
 // what the page's button copies
 const copyLink = () => page(`(async () => {
   let copied;
@@ -74,6 +73,22 @@ for (const what of ['trees', 'rails', 'lamps', 'signals']) {
     new Promise((done) => setTimeout(done, ${TIMEOUT}, 'still loading'))])`).catch((e) => e.message);
   check(`the ${what} load`, !problem, problem);
 }
+// In software rendering, waiting for the 24 full tree textures and fine tiles to finish without
+// skipping main-scene rasterization takes minutes; hold main-camera draws only for this wait.
+if (!gpu) await page(`(() => {
+  const { renderer, camera } = bern3d;
+  bern3d._smokeRender = renderer.render;
+  renderer.render = function (scene, seen) { if (seen !== camera) bern3d._smokeRender.call(this, scene, seen); };
+})()`);
+check('the loading message is hidden once the view has loaded', await until(
+  `${state}.loaded && ${state}.vehicles && document.getElementById('status').hidden`));
+if (!gpu) await page(`(() => {
+  bern3d.renderer.render = bern3d._smokeRender;
+  delete bern3d._smokeRender;
+  bern3d.invalidate();
+})()`);
+check('only area builds show the preview notice', await page(
+  `!document.getElementById('preview').hidden === !!bern3d.city.tiles.root.extras?.area`));
 check('but no shadows in the rain', await page('!bern3d.city.sunShadows.shown'));
 const frame = await page('bern3d.renderer.info.render.frame');
 check('the rain keeps drawing', await until(`bern3d.renderer.info.render.frame > ${frame + 2}`, gpu ? 5000 : 60000));
@@ -89,16 +104,20 @@ const SPOTS = {
 };
 for (const [name, v] of Object.entries(SPOTS)) {
   const had = await page('bern3d.city.tiles.stats.loaded');
-  await page(`(() => {
+  await page(`new Promise((done) => {
     const { camera, controls, invalidate } = bern3d;
     bern3d.cameIntoView = 0;
     camera.position.fromArray(${JSON.stringify(v)}, 0);
     controls.target.fromArray(${JSON.stringify(v)}, 3);
     controls.update();
     invalidate();
-  })()`);
-  check(`${name}: new tiles arrive and are shown`,
-    await until(`bern3d.city.tiles.stats.loaded > ${had} && bern3d.cameIntoView > 0`), await stats());
+    requestAnimationFrame(() => done());
+  })`);
+  // Nydegg lies inside the fully loaded start view, so its tiles may already be in cache.
+  const arrived = name === 'Nydegg'
+    ? `(bern3d.city.tiles.stats.loaded > ${had} && bern3d.cameIntoView > 0) || (bern3d.city.tiles.visibleTiles.size > 0 && !bern3d.city.loading)`
+    : `bern3d.city.tiles.stats.loaded > ${had} && bern3d.cameIntoView > 0`;
+  check(`${name}: new tiles arrive and are shown`, await until(arrived), await stats());
   check(`${name}: the loading message stays hidden`, await page("document.getElementById('status').hidden"));
 }
 

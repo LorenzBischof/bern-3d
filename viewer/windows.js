@@ -96,9 +96,9 @@ export function drawWindows(shader) {
       float windowHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }`)
     .replace('#include <color_fragment>', `#include <color_fragment>
       float cityWindow = 0.0, cityPane = 0.0, cityMirror = 1.0;
-      vec3 cityWindowLight = vec3(0.0);
+      vec3 cityWindowLight = vec3(0.0), cityPx = vec3(0.0), cityPy = vec3(0.0);
       if (vFacade.x > 0.5) {
-        vec2 g = vWindow, w = max(fwidth(g), vec2(1e-4));
+        vec2 g = vWindow, gx = dFdx(g), gy = dFdy(g), w = max(abs(gx) + abs(gy), vec2(1e-4));
         float columns = floor(vFacade.x + 0.5), rows = floor(vFacade.y + 0.5), first = floor(vFacade2.x + 0.5);
         float code = floor(vFacade2.y + 0.5), variant = floor(code / 32.0), kind = mod(code, 32.0), style = mod(kind, 8.0);
         // the wall's number, as exactly the same in every pixel of it (it is interpolated across the triangle)
@@ -124,11 +124,10 @@ export function drawWindows(shader) {
         vec3 colour = farColour;
 
         // close by: in metres on the wall, measured off each opening's middle, and the view ray through the wall's thickness
-        vec3 px = dFdx(vCityWorld), py = dFdy(vCityWorld);
-        vec2 gx = dFdx(g), gy = dFdy(g);
+        cityPx = dFdx(vCityWorld); cityPy = dFdy(vCityWorld);
         float det = gx.x * gy.y - gx.y * gy.x;
         if (far < 1.0 && abs(det) > 1e-12) {
-          vec3 T = (px * gy.y - py * gx.y) / det, U = (py * gx.x - px * gy.x) / det;   // the wall's metres for a column, a storey
+          vec3 T = (cityPx * gy.y - cityPy * gx.y) / det, U = (cityPy * gx.x - cityPx * gy.x) / det;   // the wall's metres for a column, a storey
           float cw = length(T), sh = length(U);
           vec3 V = normalize(cameraPosition - vCityWorld), Tn = T / cw, Un = U / sh, N = normalize(cross(Tn, Un));
           if (dot(N, V) < 0.0) N = -N;
@@ -183,20 +182,22 @@ export function drawWindows(shader) {
         colour = mix(wallColour, colour, faint);
 
         // at night: rooms of one or two windows (as the building has them), some of them lit
-        float span = 1.0 + mod(variant, 2.0);
-        vec2 room = vec2(floor(cell.x / span), cell.y);
-        float lit = shop ? windowShares.z : style > 4.5 ? windowShares.y : windowShares.x;
-        float pick = windowHash(room + vec2(wall * 7.13, wall * 3.71));
-        // each room lit or not until a window is less than a pixel (a glow of their share only then, or the
-        // wall would shimmer), and the farther, the dimmer: from afar a street at night is lit windows here and
-        // there, not a lit wall
-        float tiny = smoothstep(0.6, 1.4, max(w.x, w.y));
-        float on = mix(step(pick, lit), lit, tiny) * mix(1.0, DIM_FAR, smoothstep(0.08, 0.8, max(w.x, w.y)));
-        float tone = windowHash(room.yx + wall * 1.37 + 19.7), cool = step(0.92, windowHash(room + wall + 3.1));
-        // a room's light is brightest at the window's top, where the ceiling is lit; a blind lets some through
-        float glow = mix(mix(0.5, 1.0, tone), 0.5, far) * mix(0.7, 1.05, lightAt) * mix(1.0, 0.45, blindShare);
-        cityWindowLight = cityPane * on * windowNight * glow * ROOM_POWER
-          * mix(windowRoom, windowRoomCool * 0.65, cool * (1.0 - far));
+        if (windowNight > 0.0) {
+          float span = 1.0 + mod(variant, 2.0);
+          vec2 room = vec2(floor(cell.x / span), cell.y);
+          float lit = shop ? windowShares.z : style > 4.5 ? windowShares.y : windowShares.x;
+          float pick = windowHash(room + vec2(wall * 7.13, wall * 3.71));
+          // each room lit or not until a window is less than a pixel (a glow of their share only then, or the
+          // wall would shimmer), and the farther, the dimmer: from afar a street at night is lit windows here and
+          // there, not a lit wall
+          float tiny = smoothstep(0.6, 1.4, max(w.x, w.y));
+          float on = mix(step(pick, lit), lit, tiny) * mix(1.0, DIM_FAR, smoothstep(0.08, 0.8, max(w.x, w.y)));
+          float tone = windowHash(room.yx + wall * 1.37 + 19.7), cool = step(0.92, windowHash(room + wall + 3.1));
+          // a room's light is brightest at the window's top, where the ceiling is lit; a blind lets some through
+          float glow = mix(mix(0.5, 1.0, tone), 0.5, far) * mix(0.7, 1.05, lightAt) * mix(1.0, 0.45, blindShare);
+          cityWindowLight = cityPane * on * windowNight * glow * ROOM_POWER
+            * mix(windowRoom, windowRoomCool * 0.65, cool * (1.0 - far));
+        }
         cityMirror *= faint;
         if (!arch) diffuseColor.rgb = mix(wallColour, colour, inGrid);
         else {
@@ -220,15 +221,17 @@ export function drawWindows(shader) {
       .replaceAll('ROOM_POWER', f(ROOM_POWER)))
     .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
       if (cityWindow > 0.0) {
-        // the pane mirrors the sky above the horizon and the ground below it, more at a slant (Schlick)
-        vec3 cityView = normalize(cameraPosition - vCityWorld);
-        vec3 cityFace = normalize(cross(dFdx(vCityWorld), dFdy(vCityWorld)));
-        if (dot(cityFace, cityView) < 0.0) cityFace = -cityFace;
-        float cityCos = clamp(dot(cityView, cityFace), 0.0, 1.0);
-        float cityFresnel = MIRROR_SHARE + (1.0 - MIRROR_SHARE) * pow(1.0 - cityCos, 5.0);
-        vec3 cityR = reflect(-cityView, cityFace);
-        vec3 cityAround = mix(cityGround * 0.8, citySky, smoothstep(-0.12, 0.2, cityR.y));
-        totalEmissiveRadiance += cityPane * cityMirror * cityFresnel * cityAround * 0.55;
+        if (cityPane > 0.0) {
+          // the pane mirrors the sky above the horizon and the ground below it, more at a slant (Schlick)
+          vec3 cityView = normalize(cameraPosition - vCityWorld);
+          vec3 cityFace = normalize(cross(cityPx, cityPy));
+          if (dot(cityFace, cityView) < 0.0) cityFace = -cityFace;
+          float cityCos = clamp(dot(cityView, cityFace), 0.0, 1.0);
+          float cityFresnel = MIRROR_SHARE + (1.0 - MIRROR_SHARE) * pow(1.0 - cityCos, 5.0);
+          vec3 cityR = reflect(-cityView, cityFace);
+          vec3 cityAround = mix(cityGround * 0.8, citySky, smoothstep(-0.12, 0.2, cityR.y));
+          totalEmissiveRadiance += cityPane * cityMirror * cityFresnel * cityAround * 0.55;
+        }
         totalEmissiveRadiance += cityWindowLight;
       }`.replaceAll('MIRROR_SHARE', f(MIRROR)));
 }

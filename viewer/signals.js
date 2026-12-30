@@ -9,6 +9,7 @@
 // is green in one and the street across it in the other, with those who walk across the first.
 import * as THREE from 'three';
 import { warmMaterials, loadBinary, fileCount, pixelsPerMetre } from './layer.js';
+import { slice } from './slice.js';
 
 // m, each kind's longest side, about; in the order of source/signals.py
 const SIZE = { mast: 3.5, arm: 5, car: 0.8, over: 1.4, foot: 0.8, bike: 0.4, tram: 0.27, box: 0.26 };
@@ -196,7 +197,7 @@ export function createSignals({ url, frame, query = '', shade, extend, invalidat
 
   const chunks = [], view = new THREE.Frustum(), viewMatrix = new THREE.Matrix4(), eye = new THREE.Vector3();
   let inView = false;
-  const loaded = Promise.resolve(after).then(() => loadBinary(url + query)).then((buffer) => {
+  const loaded = Promise.resolve(after).then(() => loadBinary(url + query)).then(async (buffer) => {
     const count = fileCount(buffer, 'CSIG', 'signals'), rows = new Int32Array(buffer, 12, COLUMNS * count);
     group.matrix.copy(frame).multiply(new THREE.Matrix4().makeTranslation(2600000, 1200000, 0));   // ORIGIN in source/city_ground.py
     const byChunk = new Map();
@@ -209,6 +210,7 @@ export function createSignals({ url, frame, query = '', shade, extend, invalidat
     const forms = Object.fromEntries(Object.entries(shapes()).map(([name, shape]) => [name, shape.geometry()]));
     const m4 = new THREE.Matrix4(), up = new THREE.Vector3(0, 0, 1), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3();
     for (const [key, lists] of byChunk) {
+      await slice();
       const heads = new Set();   // what tells how its lights change: a row of LIT and where in it, as phase has them
       const meshes = lists.flatMap((list, kind) => {
         if (!list.length) return [];
