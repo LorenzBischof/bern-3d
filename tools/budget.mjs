@@ -93,7 +93,11 @@ async function countFrame() {
     // the city's tiles by layer, the trees and the others by kind: their parts change more often
     const name = kind === 'city' ? layer : kind || 'other';
     layers[name] = (layers[name] ?? 0) + render.triangles - before;
-    for (const a of [...Object.values(geometry.attributes), geometry.index]) if (a) arrays.add((a.data ?? a).array);
+    for (const a of [...Object.values(geometry.attributes), geometry.index]) {
+      if (!a) continue;
+      const buffer = a.data ?? a;
+      arrays.add(buffer.array ?? buffer);   // freed once sent, the buffer says its size (freeOnceSent in viewer/city.js)
+    }
   };
   // one frame: the water keeps others coming
   const { frame: last } = render;

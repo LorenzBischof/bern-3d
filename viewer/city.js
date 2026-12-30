@@ -227,7 +227,8 @@ function leaveOut(mesh, hide) {
 // drawn is in memory twice. The ground's corners stay, for casting a ray at (docs/embedding.md); a ray
 // passes the rest by. three.js can't make the buffers again after a lost context (createCity does).
 function freeOnceSent(mesh, layer) {
-  const free = function () { this.array = null; };
+  // tools/budget.mjs still counts them
+  const free = function () { this.byteLength = this.array.byteLength; this.array = null; };
   const { attributes, index } = mesh.geometry;
   if (layer === 'ground') {
     attributes.color.onUpload(free);
