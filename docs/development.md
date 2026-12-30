@@ -180,8 +180,8 @@ node tools/gpu-check.mjs
 It builds the working tree and the commit it left `origin/main` at, both with `tiles/made/` as it is here
 (so it doesn't show what a change to `source/` does), and runs the smoke test,
 takes pictures before and after with what differs in red, and measures by turns the time per
-frame of the GPU and of JavaScript, a flight with tiles arriving and the cold start. Three laps round
-the same places show whether what the page holds goes on growing. It fails on
+frame of the GPU and of JavaScript, a flight and a pan with tiles arriving, the pan again with
+them in, and the cold start. Three laps round the same places show whether what the page holds goes on growing. It fails on
 errors and on what is more than 25% slower beyond the spread of its runs, and warns from 10%.
 Pictures that differ never fail: look at them and say whether the change is meant.
 
