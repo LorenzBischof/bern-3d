@@ -21,6 +21,7 @@ from scipy.linalg import solve_banded
 from scipy.spatial import cKDTree
 
 from city_ground import ORIGIN, Ground
+from cores import side_by_side
 from pack import unpack
 from rail_heights import TrackHeights, on_track
 from swissdata import MADE, write_index
@@ -753,13 +754,12 @@ def main():
             if (cos > 0.7) if turns else (cos < 0):
                 return other
         return []
-    hop_list = []
-    for i, (netkey, a, b, way, sa, sb) in enumerate(found):
+    def place(i):
+        netkey, a, b, way, sa, sb = found[i]
         if way is None:
             # the trip runs on, unseen between the two stops
             (e0, n0), (e1, n1) = stops[a][:2], stops[b][:2]
-            hop_list.append((np.array([[e0, n0, 0.0], [e1, n1, 0.0]]), np.zeros(2, bool)))
-            continue
+            return np.array([[e0, n0, 0.0], [e1, n1, 0.0]]), np.zeros(2, bool)
         pre, post = neighbour(before[i], -1, way), neighbour(after[i], 0, way)
         start = len(pre[:-1])
         # a bus that turned back at the stop (a terminus) starts where it stopped, on the other side
@@ -780,7 +780,11 @@ def main():
             if s[4] > 60:
                 p = np.array([*stops[stop][:2], xyz[at, 2]])
                 xyz, seen = (np.vstack([p, xyz]), np.r_[False, seen]) if at == 0 else (np.vstack([xyz, p]), np.r_[seen, False])
-        hop_list.append((xyz, seen))
+        return xyz, seen
+
+    hop_list = []
+    for i, placed in enumerate(side_by_side(place, len(found))):
+        hop_list.append(placed)
         if i % 500 == 0:
             print(f'{i} of {len(found)} ways between stops placed', file=sys.stderr)
     pts = np.vstack([h[0] for h in hop_list])
