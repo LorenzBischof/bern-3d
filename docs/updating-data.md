@@ -29,7 +29,7 @@ and some:
 
 | Tool | For |
 |---|---|
-| [osmium-tool](https://osmcode.org/osmium-tool/) (`osmium`) | the scripts that read OpenStreetMap: `swissground.py`, `swisscrossings.py`, `bernmarkings.py`, `swisswater.py`, `bernsignals.py`, `streetfurniture.py`, `swissfountains.py`, `swisssports.py`, `transit_network.py`, `facades.py` |
+| [osmium-tool](https://osmcode.org/osmium-tool/) (`osmium`) | the scripts that read OpenStreetMap: `swissground.py`, `swisscrossings.py`, `bernmarkings.py`, `swisswater.py`, `bernsignals.py`, `streetfurniture.py`, `scanitems.py`, `swissfountains.py`, `swisssports.py`, `transit_network.py`, `facades.py` |
 | [GDAL](https://gdal.org/) (`gdal_translate`, `ogr2ogr`) | `swissregion.py`, `swissforest.py`, `swisstunnels.py`, `swissstairs.py`, `swisssports.py`, `mountain_relief.py`, `survey.py` |
 | Node.js, the npm modules and Chromium | `tree_models.mjs` |
 
@@ -42,6 +42,7 @@ nix develop -c python3 source/bernmarkings.py --bfs 351
 nix develop -c python3 source/swissregion.py --bfs 351
 nix develop -c python3 source/bernshelters.py
 nix develop -c python3 source/bernsignals.py
+nix develop -c python3 source/scanitems.py
 nix develop -c python3 source/swissfountains.py --bfs 351
 nix develop -c python3 source/swisswater.py
 nix develop -c python3 source/swisstunnels.py
@@ -93,6 +94,7 @@ opentransportdata.swiss (about 130 MB).
 fixed to it, so it runs after `swissbuildings.py` and `bernshelters.py` too.
 `bernsignals.py` finds the traffic signals' masts: it reads the crossings, the ground and the scan's unclassified
 points in the squares with signals, so it runs after both; `signals.py` then puts them on the ground.
+`scanitems.py` measures small street furniture in the same points, for `streetfurniture.py`.
 `swissdoors.py` downloads the official building address directory (about 140 MB) and puts the
 doors on the walls of `tiles/made/buildings`, so it runs after `swissbuildings.py`.
 `facades.py` downloads the federal register of buildings and dwellings for the canton (about 120 MB) and keeps,

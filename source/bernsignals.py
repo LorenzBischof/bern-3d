@@ -121,16 +121,22 @@ def clusters(points, link):
     return np.split(order, np.flatnonzero(np.diff(label[order])) + 1)
 
 
+def scanned_near(places, reach, ground):
+    """The scan's points of class OTHER within `reach` of the places, (east, north, m over the ground)."""
+    squares = sorted({(math.floor((e + a) / 1000), math.floor((n + b) / 1000))
+                      for e, n in places for a in (-reach, reach) for b in (-reach, reach)} & set(ground.squares))
+    with ProcessPoolExecutor(3) as pool:
+        points = np.concatenate(list(pool.map(scanned, squares)))
+    points = points[cKDTree(places).query(points[:, :2], distance_upper_bound=reach)[0] < reach]
+    points[:, 2] -= ground.heights(points[:, :2])
+    return points
+
+
 class Scan:
     """What the scan has round the signals: points (east, north, over the ground)."""
 
     def __init__(self, places, reach, ground):
-        squares = sorted({(math.floor((e + a) / 1000), math.floor((n + b) / 1000))
-                          for e, n in places for a in (-reach, reach) for b in (-reach, reach)} & set(ground.squares))
-        with ProcessPoolExecutor(3) as pool:
-            points = np.concatenate(list(pool.map(scanned, squares)))
-        points = points[cKDTree(places).query(points[:, :2], distance_upper_bound=reach)[0] < reach]
-        points[:, 2] -= ground.heights(points[:, :2])
+        points = scanned_near(places, reach, ground)
         self.low = points[(points[:, 2] > MAST_UP[0]) & (points[:, 2] < MAST_UP[1])]
         self.high = points[(points[:, 2] > ARM_UP[0]) & (points[:, 2] < ARM_UP[1])]
         self.tree = cKDTree(self.low[:, :2])
