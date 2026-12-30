@@ -69,17 +69,23 @@ class Merged(unittest.TestCase):
         swiss = [(egid, surfaces(house(e)), 'sheet') for egid, e in ((1, 0), (2, 20), (0, 60))]
         city = [(1, house(0)), (2, house(20)), (4, house(80))]
         with mock.patch.object(swissbuildings, 'city_buildings', lambda: ('v', city)):
-            _, found = swissbuildings.merged(swiss)
+            _, found = swissbuildings.merged(swiss, [])
         self.assertEqual([(egid, item) for egid, _, item in found], [(1, None), (2, None), (4, None), (0, 'sheet')])
         with mock.patch.object(swissbuildings, 'city_buildings', lambda: ('v', city)), mock.patch.object(swissbuildings, 'LEFT_OUT', {2}):
-            _, found = swissbuildings.merged(swiss)
+            _, found = swissbuildings.merged(swiss, [])
         self.assertEqual([(egid, item) for egid, _, item in found], [(1, None), (4, None), (2, 'sheet'), (0, 'sheet')])
 
     def test_a_part_of_one_that_stays(self):
         swiss = [(1, surfaces(house(size=30)), 'sheet')]
         with mock.patch.object(swissbuildings, 'city_buildings', lambda: ('v', [(1, house())])):   # a corner of it
-            _, found = swissbuildings.merged(swiss)
+            _, found = swissbuildings.merged(swiss, [])
         self.assertEqual([(egid, item) for egid, _, item in found], [(1, 'sheet')])
+
+    def test_a_shelter_stands_for_one(self):
+        swiss = [(1, surfaces(house()), 'sheet'), (0, surfaces(house(20)), 'sheet')]
+        with mock.patch.object(swissbuildings, 'city_buildings', lambda: ('v', [])):
+            _, found = swissbuildings.merged(swiss, [house()[10:]])
+        self.assertEqual([egid for egid, *_ in found], [0])
 
     def test_roof_key(self):
         self.assertEqual(swissbuildings.roof_key(5, surfaces(house())), (5,))

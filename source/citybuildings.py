@@ -9,8 +9,9 @@ the side it is seen from, found with rays (`seen`). Counting the surfaces under 
 outside, as the dormers and chimneys are solids of their own, some open, some reaching into each other. The slab under
 each building is left out, as swissBUILDINGS3D's is.
 
-The model ends at the municipality's border and leaves out most canopies, platform roofs and the like. A building of
-swissBUILDINGS3D stays where the city's cover less than COVERED of it in plan (`uncovered`)."""
+The model ends at the municipality's border and has most canopies, platform roofs and the like in a layer of their own,
+the shelters (bernshelters.py): the city's are open roofs, where swissBUILDINGS3D often has a box closed to the ground. A
+building of swissBUILDINGS3D stays where the city's buildings and shelters cover less than COVERED of it in plan (`uncovered`)."""
 from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np

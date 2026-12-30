@@ -1,9 +1,9 @@
 """The buildings for squares of 1 km on the LV95 grid, into tiles/made/: those of the City of Bern's 3D city
-model (citybuildings.py), and those of swissBUILDINGS3D 3.0 that it doesn't have. One file of buildings for each
-square (pack.py), and in tiles/made/index.json what each holds and where it comes from. The roofs' colours are read
-off SWISSIMAGE, gigabytes for the city, so they are kept in source/roofs.txt: a line for each building with its EGID,
-or without one its place (roof_key), and its roof's colour, - for none. By EGID, so that a colour stays with the
-building when another model has it, or a newer edition.
+model (citybuildings.py), and those of swissBUILDINGS3D 3.0 that it has neither as a building nor as a shelter
+(bernshelters.py). One file of buildings for each square (pack.py), and in tiles/made/index.json what each holds and
+where it comes from. The roofs' colours are read off SWISSIMAGE, gigabytes for the city, so they are kept in
+source/roofs.txt: a line for each building with its EGID, or without one its place (roof_key), and its roof's colour,
+- for none. By EGID, so that a colour stays with the building when another model has it, or a newer edition.
 
     nix develop -c python3 source/swissbuildings.py --bfs 351
     nix develop -c python3 source/swissbuildings.py 2600-1200 2601-1201
@@ -20,8 +20,8 @@ from pathlib import Path
 import numpy as np
 
 from citybuildings import LAYER, SOURCE as CITY, city_buildings, surfaces as city_surfaces, uncovered
-from pack import pack
-from swissdata import MADE, catalogue, fetch, read_png, squares_asked, write_index
+from pack import pack, unpack
+from swissdata import MADE, TILES, catalogue, fetch, read_png, squares_asked, write_index
 
 ROOFS = Path(__file__).resolve().parent / 'roofs.txt'
 PHOTO = ('https://wms.geo.admin.ch/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=ch.swisstopo.swissimage'
@@ -119,13 +119,13 @@ def roof_key(egid, surfaces):
     return tuple(min(round(p[k] * 1000) for p in points) for k in (0, 1))
 
 
-def merged(swiss):
+def merged(swiss, shelters):
     """The city's model's version and the buildings there are to be, [(EGID, surfaces, item or None), ...]: the city's,
-    and of swissBUILDINGS3D's [(EGID, surfaces, item), ...] those that the city's don't cover."""
+    and of swissBUILDINGS3D's [(EGID, surfaces, item), ...] those that the city's and its shelters (triangles) don't cover."""
     version, city = city_buildings()
     city = [b for b in city if b[0] not in LEFT_OUT]
     triangles = lambda surfaces: np.array([poly for kind, poly in surfaces if kind != 'GroundSurface'])   # it comes triangulated
-    kept = [b for b, own in zip(swiss, uncovered([triangles(s) for _, s, _ in swiss], [tris for _, tris in city])) if own]
+    kept = [b for b, own in zip(swiss, uncovered([triangles(s) for _, s, _ in swiss], [tris for _, tris in city] + shelters)) if own]
     # where the city's model has only a part of a building that stays, that part goes
     whole = {egid for egid, *_ in kept if egid}
     city = [b for b in city if b[0] not in whole]
@@ -158,7 +158,7 @@ def main():
         found = [(egid, surfaces, item) for egid, surfaces in read_buildings(path) if place(surfaces)[0] in squares]
         print(f'{item}: {len(found)} buildings in the squares', file=sys.stderr)
         swiss += found
-    version, buildings = merged(swiss)
+    version, buildings = merged(swiss, [tris for path in sorted((TILES / 'shelters').glob('*.bin')) for _, tris, _ in unpack(path)])
     for egid, surfaces, item in buildings:
         square, middle = place(surfaces)
         if square in squares and all(math.dist(middle, p) > 3 for p in REPLACED):
