@@ -87,7 +87,7 @@ without a GPU, such as a CI runner:
 ```sh
 nix develop -c node tools/shots.mjs --serve=public before                 # the views in its VIEWS
 # make the change and build again, then
-nix develop -c node tools/shots.mjs --serve=public after
+nix develop -c node tools/shots.mjs --serve=public after --compare=before   # and what differs, in red on grey
 nix develop -c node tools/shots.mjs --serve=public out \
   street='cam=1330,60,290,1140,10,345&time=12:00&weather=none&transit=off'
 ```

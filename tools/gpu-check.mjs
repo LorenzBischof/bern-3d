@@ -26,6 +26,7 @@ import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launch, rendererOf, serve } from './chrome.mjs';
 import { grows, laps } from './laps.mjs';
+import { difference } from './difference.mjs';
 import { options } from './options.mjs';
 import { waitLoaded } from './readiness.mjs';
 
@@ -179,31 +180,6 @@ if (only.includes('smoke')) {
 
 // ---- pictures -----------------------------------------------------------------------------------
 
-// In the page: how much of two pictures differs by more than a few levels, and a picture of where
-// (the change's in grey, what differs in red).
-const difference = async (a, b) => {
-  const [before, after] = await Promise.all([a, b].map(async (data) => {
-    const image = new Image();
-    image.src = 'data:image/png;base64,' + data;
-    await image.decode();
-    const canvas = document.createElement('canvas');
-    [canvas.width, canvas.height] = [image.width, image.height];
-    const g = canvas.getContext('2d');
-    g.drawImage(image, 0, 0);
-    return { canvas, g, pixels: g.getImageData(0, 0, image.width, image.height) };
-  }));
-  const p = before.pixels.data, q = after.pixels.data;
-  let n = 0;
-  for (let i = 0; i < q.length; i += 4) {
-    const off = Math.max(Math.abs(p[i] - q[i]), Math.abs(p[i + 1] - q[i + 1]), Math.abs(p[i + 2] - q[i + 2])) > 8;
-    if (off) n++;
-    const grey = (q[i] + q[i + 1] + q[i + 2]) / 6;
-    [q[i], q[i + 1], q[i + 2]] = off ? [255, 0, 0] : [grey, grey, grey];
-  }
-  after.g.putImageData(after.pixels, 0, 0);
-  return { percent: 400 * n / q.length, png: after.canvas.toDataURL('image/png').split(',')[1] };
-};
-
 if (only.includes('shots')) {
   const out = resolve(outDir ?? mkdtempSync(join(process.env.TMPDIR ?? '/tmp', 'bern3d-gpu-check-')));
   const taken = await Promise.all(SIDES.map((side) => tool('shots.mjs', urls[side], join(out, side), '--gpu', '--timeout=120',
@@ -224,9 +200,9 @@ if (only.includes('shots')) {
   for (const name of Object.keys(SHOTS)) {
     const [a, b] = SIDES.map((side) => readFileSync(join(out, side, `${name}.png`)));
     if (a.equals(b)) { console.log(`  ${name.padEnd(12)} the same`); continue; }
-    const { percent, png } = await evaluate(`(${difference})('${a.toString('base64')}', '${b.toString('base64')}')`);
+    const { percent, png } = await difference(evaluate, a, b);
     const file = join(out, `${name}-difference.png`);
-    writeFileSync(file, Buffer.from(png, 'base64'));
+    writeFileSync(file, png);
     console.log(`  ${name.padEnd(12)} ${percent < 0.01 ? 'hardly' : `${percent.toFixed(2)}% of it`} differs: ${file}, base/${name}.png, change/${name}.png`);
   }
 }

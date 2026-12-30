@@ -26,7 +26,9 @@ moves.
   frames and how many were loading. A tile outside the first view can cover the
   next turn. Verify parent coverage before changing sibling requests.
 - Compare fixed shots with hold, including close and distant views of the
-  addition. Repeat unchanged controls for noise. Run tools/smoke.mjs and
+  addition. Look at the difference pictures (red on grey: tools/shots.mjs
+  --compare=DIR, tools/gpu-check.mjs) first, then at both pictures where they
+  are red: side by side alone, small changes are missed. Repeat unchanged controls for noise. Run tools/smoke.mjs and
   keep software rendering working for CI. Use hardware for timing claims.
 - Before pushing a change to viewer/, build/ or tiles/ from a machine with a GPU,
   run tools/gpu-check.mjs (docs/development.md, "Before pushing, on a GPU"). Look at the

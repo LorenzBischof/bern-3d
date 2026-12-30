@@ -10,11 +10,11 @@
 //   their share of the colour instead of flickering stripes. Where two beds overlap (a switch), the
 //   main line's is drawn over the siding's: each line is moved a little towards the camera by its
 //   rank (`railBias`), which changes nothing on the screen but the depth.
-// - the rails are their profile, widened to at least RAIL_PX pixels across and faded into the
-//   ballast's colour by the square root of their real share of that width, as the thin lines of the
+// - the rails are their profile, widened to at least RAIL_PX pixels across and blended over
+//   what lies below by the square root of their real share of that width, as the thin lines of the
 //   street are (Persson's "phone-wire AA"): narrower than a pixel they would break into dashes.
 //   Where their height is less than a pixel they are only their top and two slopes
-//   down to the foot, which look the same. They are left out where they have a tenth of their colour left (farOf).
+//   down to the foot, which look the same. Farther off they fade to their real share and are left out (FAINT).
 // - a street rail is a flat strip blended over whatever lies there (asphalt, paint, grass), its head, groove, lip and
 //   joints averaged over each pixel in the shader. The ground under it is drawn simplified, by up to a pixel, and would
 //   cover it here and there, more so from afar: so it is tested against the ground as if it lay LIFT m or LIFT_PX
@@ -55,7 +55,15 @@ const NEAR = 60, FADE = 0.25;  // m within which the sleepers are boxes; the sha
 const MOVE = 6;               // m the camera moves before the boxes are placed again
 const MAX_SLEEPERS = 12000;
 const CHUNK = 2000;           // m, the squares the beds and rails are drawn by (culled by the camera)
-const farOf = (width) => 100 * width / RAIL_PX;   // m a pixel is large from which rails are left out: widened a hundredfold (a yard full of them still shows till then)
+// Rails thinner than a pixel are drawn stronger than their real share, or they would be lost at once. From FAINT[0] times
+// widened that is taken back, until at FAINT[1] times (a pixel is 2 m) they have their real share, 3%, and can be left out.
+// In aerial photos, too, only the beds show from there.
+const FAINT = [4, 35];
+const RAIL_GAIN = /* glsl */`
+  float railGain(float widened) {
+    return mix(sqrt(widened), 1.0, smoothstep(${Math.log2(FAINT[0]).toFixed(3)}, ${Math.log2(FAINT[1]).toFixed(3)}, log2(widened)));
+  }`;
+const farOf = (width) => FAINT[1] * width / RAIL_PX;   // m a pixel is large from which rails are left out
 const BED_FAR = 2500;         // m beyond which track beds drop out (ground COVER.Bahn matches TRACK_AREA)
 const STREET = 2;             // the rank of a track in the street (source/swissrails.py)
 // a park's small railway, a funicular's track on ballast with steel sleepers, and one on a steel frame, whose
@@ -409,30 +417,32 @@ function bedMaterial(stones, context) {
 function railMaterial(context, viewport) {
   const m = material('rails-rail', context, (shader) => {
     Object.assign(shader.uniforms, { railSteel: { value: new THREE.Color(STEEL) }, railRustColour: { value: new THREE.Color(RUST) },
-      railBallast: { value: new THREE.Color(TRACK_AREA) }, railViewport: viewport });
+      railViewport: viewport });
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
         attribute vec3 widen;
         attribute float steel;
         uniform float railViewport;
-        varying float vRailSteel, vRailShare;`)
+        varying float vRailSteel, vRailShare;${RAIL_GAIN}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         // a pixel's size here, and the rail widened to RAIL_PX of them across
         float railPixel = 2.0 * max(-(modelViewMatrix * vec4(position, 1.0)).z, 1e-3) / (projectionMatrix[1][1] * railViewport);
         float railNarrow = steel > 9.5 ? ${NARROW.toFixed(2)} : 1.0;   // a small railway's
         float railWiden = max(1.0, ${RAIL_PX.toFixed(2)} * railPixel / (${RAIL.head.toFixed(3)} * railNarrow));
         transformed.xy += widen.xy * widen.z * (railWiden - 1.0);
-        vRailShare = inversesqrt(railWiden);
+        vRailShare = railGain(railWiden) / railWiden;
         vRailSteel = mod(steel, 10.0);
         railBias = 1e-4;`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
-        uniform vec3 railSteel, railRustColour, railBallast;
+        uniform vec3 railSteel, railRustColour;
         varying float vRailSteel, vRailShare;`)
       .replace('#include <color_fragment>', `
-        // 0 rust, 1 steel, fading into the ballast
-        diffuseColor.rgb = mix(railBallast, mix(railRustColour, railSteel, vRailSteel), vRailShare);`);
+        // 0 rust, 1 steel, blended over what lies below: not ballast everywhere, as on a bridge without its bed far off
+        diffuseColor = vec4(mix(railRustColour, railSteel, vRailSteel), vRailShare);`);
   });
+  m.transparent = true;
+  m.forceSinglePass = true;
   m.side = THREE.DoubleSide;   // the profile's faces aren't wound alike
   return m;
 }
@@ -450,16 +460,16 @@ function streetMaterial(context, viewport) {
         attribute vec2 widen, across;
         uniform float railViewport;
         varying float vRailAcross, vRailGroove, vRailGain;
-        varying vec3 vRailUp;`)
+        varying vec3 vRailUp;${RAIL_GAIN}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         vec3 railEye = (modelViewMatrix * vec4(position, 1.0)).xyz;
         float railPixel = 2.0 * max(-railEye.z, 1e-3) / (projectionMatrix[1][1] * railViewport);
-        // at least RAIL_PX pixels of the rail's own width, and as much stronger as the root of what that adds
+        // at least RAIL_PX pixels of the rail's own width, and stronger by railGain
         float railWiden = max(1.0, ${RAIL_PX.toFixed(2)} * railPixel / ${f(G.head + inner)});
         transformed.xy += widen * across.x * (railWiden - 1.0);
         vRailAcross = across.x * railWiden;
         vRailGroove = across.y;
-        vRailGain = sqrt(railWiden);
+        vRailGain = railGain(railWiden);
         vRailUp = normalize(normalMatrix * vec3(0.0, 0.0, 1.0));
         float railRise = max(dot(vRailUp, normalize(-railEye)), 0.06);
         railBias = min(max(${LIFT.toFixed(2)}, ${LIFT_PX.toFixed(1)} * railPixel) / (railRise * length(railEye)), 0.1);`);
