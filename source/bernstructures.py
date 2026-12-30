@@ -7,9 +7,7 @@ gives the deck the streets' colour.
 
 The city publishes the model for download in its geoportal (DWG, IFC, Esri GDB, by area) and
 streams the same layers as I3S scene layers for its 3D viewer; this reads the layer `Kunstbauten`
-from there, the full detail of each structure (the leaves of its tree). Squares without a structure
-have no file. Downloads are kept in ~/.cache/bern-3d/downloads, by the layer's version, so
-that a new edition of the layer is downloaded anew.
+from there (i3s.py). Squares without a structure have no file.
 
 The city's model leaves some bridges out, or parts of them: the motorway's, footbridges, the
 Tiefenau bridge's span over the land at its south end. swissSURFACE3D's laser scan classes the
@@ -18,7 +16,7 @@ where it has them but the city's model has no structure, a deck is made from the
 its top the scan's, its sides and underside DECK_DEPTH (a small one's SMALL_DEPTH) under it, as the scan can't see them.
 Its outline in the scan is as ragged as 1 m cells are, and behind the railings and trees beside it often short, so where the
 cadastral survey has the bridge, or the street on it, the outline is the survey's (surveyed)."""
-import gzip, hashlib, json, math, struct, sys, urllib.request
+import hashlib, math, sys
 from collections import defaultdict
 
 import numpy as np
@@ -29,14 +27,15 @@ from scipy.spatial import cKDTree
 
 from pack import pack
 from city_ground import Ground
+from i3s import SERVER, features
 from scan import BRIDGE, STEP, scan_ground
 from survey import SOURCE as SURVEY, objects as survey_objects
 import funicular_stop
 import transit_network
 import under_bridges
-from swissdata import MADE, AGENT, fetch, read_index, write_index
+from swissdata import MADE, read_index, write_index
 
-LAYER = 'https://gisapp.bern.ch/server/rest/services/Hosted/StadtBern_Kunstbauten/SceneServer/layers/0'
+LAYER = SERVER.format('StadtBern_Kunstbauten')
 DECK_AREA = 20    # m²: the least of a deck made from the scan
 DECK_WIDTH = 2    # m: nor narrower, unless the survey has it (the scan's bridge points on a railing beside the city's deck)
 DECK_DEPTH = 1.0  # m from a deck's top to its underside (a guess: the scan sees only the top)
@@ -65,49 +64,13 @@ SOURCES = {
 }
 
 
-def get(url, name):
-    """A file of the layer, unpacked: the server sends I3S's resources gzipped."""
-    data = fetch(url, name).read_bytes()
-    return gzip.decompress(data) if data[:2] == b'\x1f\x8b' else data
-
-
 def structures(layer=LAYER, cached='bern-kunstbauten'):
     """The layer's version and {feature id: [triangle, ...]} with each triangle three (east,
-    north, height) in m, LV95 and LN02 as swissBUILDINGS3D. Downloads are cached under the name
-    `cached`, by the layer's version."""
-    with urllib.request.urlopen(urllib.request.Request(f'{layer}?f=json', headers={'User-Agent': AGENT}), timeout=60) as r:
-        info = json.load(r)
-    if info['spatialReference'].get('latestWkid') != 2056 or info['spatialReference'].get('latestVcsWkid') != 5728:
-        sys.exit(f'the layer is no longer in LV95 / LN02: {info["spatialReference"]}')
-    buffer = info['geometryDefinitions'][0]['geometryBuffers'][0]
-    if [k for k in buffer if k != 'offset'] != ['position', 'normal', 'uv0', 'color', 'featureId', 'faceRange']:
-        sys.exit(f'the layer\'s geometry is laid out otherwise: {buffer}')
-    version = info['version']
-    nodes, page = [], 0
-    while True:
-        found = json.loads(get(f'{layer}/nodepages/{page}', f'{cached}-{version}-nodes-{page}.json'))['nodes']
-        nodes += found
-        if len(found) < info['nodePages']['nodesPerPage']:
-            break
-        page += 1
+    north, height) in m."""
+    version, found = features(layer, cached)
     out = defaultdict(list)
-    for node in nodes:
-        if node.get('children') or 'mesh' not in node:
-            continue   # the coarser levels; the leaves have each structure in full
-        r = node['mesh']['geometry']['resource']
-        data = get(f'{layer}/nodes/{r}/geometries/0', f'{cached}-{version}-{r}.bin')
-        vertices, features = struct.unpack_from('<II', data, 0)
-        position = struct.unpack_from(f'<{3 * vertices}f', data, 8)
-        at = 8 + (12 + 12 + 8 + 4) * vertices   # past position, normal, uv0 and colour
-        ids = struct.unpack_from(f'<{features}Q', data, at)
-        ranges = struct.unpack_from(f'<{2 * features}I', data, at + 8 * features)
-        # the corners are offsets from the middle of the node's box, in the layer's frame
-        ce, cn, ch = node['obb']['center']
-        for k, fid in enumerate(ids):
-            for t in range(ranges[2 * k], ranges[2 * k + 1] + 1):
-                out[fid].append(tuple((ce + position[3 * v], cn + position[3 * v + 1], ch + position[3 * v + 2])
-                                      for v in range(3 * t, 3 * t + 3)))
-    print(f'{layer.split("/")[-4]} {version}: {len(out)} features, {sum(map(len, out.values()))} triangles', file=sys.stderr)
+    for fid, _, triangles in found:
+        out[fid] += [tuple(map(tuple, t)) for t in triangles.tolist()]
     return version, out
 
 
