@@ -29,7 +29,7 @@ and some:
 
 | Tool | For |
 |---|---|
-| [osmium-tool](https://osmcode.org/osmium-tool/) (`osmium`) | the scripts that read OpenStreetMap: `swissground.py`, `swisscrossings.py`, `bernmarkings.py`, `swisswater.py`, `bernsignals.py`, `streetfurniture.py`, `transit_network.py`, `facades.py` |
+| [osmium-tool](https://osmcode.org/osmium-tool/) (`osmium`) | the scripts that read OpenStreetMap: `swissground.py`, `swisscrossings.py`, `bernmarkings.py`, `swisswater.py`, `bernsignals.py`, `streetfurniture.py`, `swissfountains.py`, `transit_network.py`, `facades.py` |
 | [GDAL](https://gdal.org/) (`gdal_translate`, `ogr2ogr`) | `swissregion.py`, `swissforest.py`, `swisstunnels.py`, `swissstairs.py`, `mountain_relief.py`, `survey.py` |
 | Node.js, the npm modules and Chromium | `tree_models.mjs` |
 

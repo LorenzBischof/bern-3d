@@ -1,4 +1,4 @@
-"""The fountains of the cadastral survey, for squares of 1 km on the LV95 grid, into
+"""The fountains of the cadastral survey and those only OpenStreetMap has, for squares of 1 km on the LV95 grid, into
 tiles/fountains/: one file a square, in the buildings' format (pack.py), each part
 with EGID 0. A basin is a stone rim round water; a column stands where the survey draws one.
 
@@ -12,22 +12,29 @@ and leaves the others. Squares without a fountain have no file.
 The survey's single objects (Einzelobjekte) of the kind `Brunnen` give the outlines: areas, and
 closed lines, for basins and the columns in them. Some basins it draws twice, the rim's outer
 and inner edge, and the inner one is then the water's outline (EDGE). Its open lines (a
-partition, a spout?) are left out. The heights are measured in swissSURFACE3D's point cloud (2023): the rim's top is the median
-of the points on it, a column's the highest point on it, the ground the median of the ground's
+partition, a spout?) are left out. The survey has about a third of the city's fountains; the others come from
+OpenStreetMap (osmfountains.py), which has their parts too, and drinking fountains as points.
+
+The heights are measured in swissSURFACE3D's point cloud (2023): the rim's top is the median
+of the points on it, a column's the highest point on it, a wider block's the median, the ground the median of the ground's
 points round the fountain. swissSURFACE3D's raster has street furniture taken out: it is flat over
-the fountains. What the points can't tell (the laser sees no water, the rim's thickness and the
-column's shape at 10 points a m²) is taken as in WATER_DOWN, RIM and the columns' straight sides,
+the fountains. A rim that the laser saw no higher than the ground is LOW; and a pond without a rim that the survey's
+land cover has as water is the ground's already, and left out. What the points can't tell (the laser sees no water, the
+rim's thickness and the column's shape at 10 points a m²) is taken as in WATER_DOWN, RIM and the columns' straight sides,
 and a fountain with too few points on it gets GUESS's heights; the script counts those.
 
 The point cloud comes as 120 to 150 MB a km² zipped (LAS), kept in ~/.cache/bern-3d/downloads
 (swissground.py reads it too), and the points near a square's fountains beside it."""
-import argparse, hashlib, math, os, sys
+import argparse, functools, hashlib, os, sys
+from dataclasses import replace
 
 import numpy as np
 import shapely
 
+import osm, osmfountains
+from osmfountains import Shape, width
 from pack import pack
-from scan import las_points, scan_item
+from scan import STEP, las_points, scan_ground, scan_item
 from survey import SOURCE as SURVEY, objects as survey_objects
 from swissdata import CACHE, TILES, fetch, squares_asked, write_index
 
@@ -38,12 +45,22 @@ WATER_DOWN = 0.15    # m from the rim's top down to the water: the laser sees no
 COLUMN = 1.0         # m, an outline no wider than this inside or without a basin is a column
 EDGE = 1.0           # m: an outline inside a basin's, nowhere further from it than this, is the
                      # rim's inner edge (the survey draws some rims as two lines), not a basin
+LOW = 0.12           # m, the rim of a basin that the scan sees no higher than the ground (guess)
+LOW_POINTS = 3       # points a m² on a rim that show that it is as low as that
+TOWER = 2.0          # m: a column no wider than this may be outlined as a basin
+HIGHEST_RIM = 1.4    # m: above it nobody could drink, so what the laser saw there is a figure or a bush
+ROUND = 0.6          # the share of a pond's edge with a rim from which on it stands above the ground
 GUESS = {'rim': 0.7, 'column': 1.5}   # m above the ground where the scan has too few points
 BELOW = 0.3          # m the sides reach under the lowest ground, so that none stands in the air
 STONE = (0xa1, 0x9f, 0x99)   # the tops of rims and columns: the outdoor steps' colour (COVER.Treppe)
 WATER = (0x96, 0xa2, 0xa9)   # the survey's basins in the aerial photo (COVER.Wasserbecken)
-OBJECT, GROUND, NOISE = 1, 2, 7   # the scan's classes: unclassified (street furniture), ground, low noise
+COLOURS = {'stone': STONE, 'metal': (138, 141, 143), 'wood': (156, 123, 91)}   # the last two the street furniture's
+OBJECT, GROUND = 1, 2   # the scan's classes: unclassified (street furniture), ground
+GROUND_CELLS = 10    # m round a fountain whose ground is taken where the laser saw none beside it
+WATER_COVER = {'Wasserbecken', 'Gewaesser_stehendes', 'Gewaesser_fliessendes'}
+COUNTS = ('basins', 'columns', 'inner edges', 'rim guessed', 'rim low', 'in the ground', 'column guessed', 'no ground')
 SOURCES = {
+    'OpenStreetMap (fountains the survey lacks)': {'url': osm.URL, 'licence': '© OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright'},
     'Cadastral survey, single objects (amtliche Vermessung)': SURVEY,
     'swissSURFACE3D': {
         'url': 'https://www.swisstopo.admin.ch/en/height-model-swisssurface3d',
@@ -51,6 +68,7 @@ SOURCES = {
 }
 
 
+@functools.cache
 def outlines(square):
     """The survey's fountains whose middle is in the square, as shapely polygons (areas and closed
     lines), each once, in a fixed order."""
@@ -103,6 +121,10 @@ def prism(ring, bottom, top, inward=False):
             for a, b in zip(ring, ring[1:] + ring[:1])]
 
 
+def largest(area):
+    return max(getattr(area, 'geoms', [area]), key=lambda g: g.area, default=shapely.Polygon())
+
+
 def lid(poly, height):
     """A flat polygon (holes too) at a height as triangles facing up."""
     out = []
@@ -112,12 +134,26 @@ def lid(poly, height):
     return out
 
 
-def fountain_parts(polys, points, counts):
-    """The parts to draw, as (surfaces, roof colour) in the order of the outlines: for a basin its
-    rim (sides and stone top) and its water, for a column its sides and top."""
-    e, n, h, c = points
-    columns = [p for p in polys if max(p.bounds[2] - p.bounds[0], p.bounds[3] - p.bounds[1]) <= COLUMN]
-    basins = [p for p in polys if not any(p is q for q in columns)]
+def ground_near(square, point):
+    """The scan's ground round a point: the median of the cells within GROUND_CELLS; None without any."""
+    grid = scan_ground(square)[1]
+    i, j = int((point.x - square[0] * 1000) / STEP), int((point.y - square[1] * 1000) / STEP)
+    cells = grid[max(j - GROUND_CELLS, 0):j + GROUND_CELLS + 1, max(i - GROUND_CELLS, 0):i + GROUND_CELLS + 1]
+    return float(np.nanmedian(cells)) if np.isfinite(cells).any() else None
+
+
+def plane(ground, base):
+    """The height of the ground's slope at (east, north) points, from its points; level at `base` with too few."""
+    if len(ground) < 10:
+        return lambda at: np.full(len(at), base)
+    middle = ground[:, :2].mean(0)
+    fit = np.linalg.lstsq(np.c_[ground[:, :2] - middle, np.ones(len(ground))], ground[:, 2])[0]
+    return lambda at: np.c_[at - middle, np.ones(len(at))] @ fit
+
+
+def survey_shapes(polys, counts):
+    """The survey's outlines as shapes to draw, in their order."""
+    basins = [p for p in polys if width(p) > COLUMN]
     # a basin's inner edge, where the survey draws one: the water's outline, not a basin of its own
     edges = {}
     for poly in basins:
@@ -127,55 +163,117 @@ def fountain_parts(polys, points, counts):
                     and (id(poly) not in edges or q.area > edges[id(poly)].area)):
                 edges[id(poly)] = q
     inner = {id(q) for q in edges.values()}
-    parts = []
-    for poly in polys:
-        if id(poly) in inner:
-            counts['inner edges'] += 1
-            continue
-        shape = shapely.buffer(poly, REACH)
-        inside = shapely.contains_xy(shape, e, n)
-        ground = h[inside & (c == GROUND) & ~shapely.contains_xy(poly, e, n)]
-        if not len(ground):
-            ground = h[inside & (c != NOISE)]
-        if not len(ground):
-            counts['no ground'] += 1
-            continue
-        base, bottom = np.median(ground), ground.min() - BELOW
+    counts['inner edges'] += len(inner)
+    return [Shape(p, width(p) <= COLUMN, [edges[id(p)]] if id(p) in edges else [])
+            for p in polys if id(p) not in inner]
+
+
+def solid_top(shape, points, base, slope, counts):
+    """The height of a solid's top."""
+    e, n, h, c = points
+    poly = shape.outline
+    if width(poly) <= COLUMN:
         on = shapely.contains_xy(shapely.buffer(poly, 0.25), e, n) & (c == OBJECT) & (h > base + 0.2)
-        if any(poly is q for q in columns):
-            top = h[on].max() if on.sum() >= 1 else math.nan
-            if math.isnan(top) or top - base > 15:
-                counts['column guessed'] += 1
-                top = base + GUESS['column']
+        if on.any() and h[on].max() - base <= shape.highest:
+            return h[on].max()
+        guess = GUESS['column']
+    else:   # its top, not that of what stands on it
+        on = shapely.contains_xy(poly, e, n) & ((c == OBJECT) | (c == GROUND))
+        if np.count_nonzero(on) >= 3:
+            up = h[on] - slope(np.c_[e, n][on]) > 0.2
+            # hardly above the ground: over its highest point there, so that no lawn shows through
+            return np.median(h[on]) if np.median(up) else h[on][~up].max() + LOW
+        guess = GUESS['rim']
+    counts['column guessed'] += 1
+    return base + (shape.usual or guess)
+
+
+def is_tower(poly, points, base):
+    """Whether a small outline is a column's: all the laser saw on it is above a rim (the Meret Oppenheim fountain)."""
+    e, n, h, c = points
+    on = h[shapely.contains_xy(poly, e, n) & (c == OBJECT)]
+    return width(poly) <= TOWER and len(on) >= 5 and np.percentile(on, 10) > base + HIGHEST_RIM
+
+
+def rim_top(poly, standing, points, base, slope, covered, counts):
+    """The heights of a basin's rim and of its water under it; None for a pond the ground has already."""
+    e, n, h, c = points
+    # the points on the outline's band, not on a solid standing in the basin
+    band = shapely.difference(shapely.buffer(poly.exterior, 0.3), shapely.union_all([shapely.buffer(q, 0.3) for q in standing]))
+    raised = shapely.contains_xy(band, e, n) & (c == OBJECT) & (h > base + 0.2) & (h < base + 2.5)
+    metres = np.unique(shapely.line_locate_point(poly.exterior, shapely.points(e[raised], n[raised])).astype(int))
+    if shapely.intersection(poly, covered).area > poly.area / 2 and len(metres) < ROUND * poly.length:
+        counts['in the ground'] += 1
+        return None
+    rim = h[raised]
+    # what is above the ground's slope on the rim itself: the scan takes some troughs for the ground
+    edge = shapely.intersection(band, poly)
+    on = shapely.contains_xy(edge, e, n) & ((c == GROUND) | (c == OBJECT)) & (h < base + 2.5)
+    up = h[on] - slope(np.c_[e, n][on]) > 0.2
+    # a bush over a flat basin is on one side of it. (In many a basin the laser sees the floor, and some of the survey's
+    # outlines are the step round it, so flat points alone don't make a rim low)
+    sides = np.unique(np.c_[e > poly.centroid.x, n > poly.centroid.y][raised], axis=0)
+    if len(sides) == 1 and np.count_nonzero(~up) > 2 * len(rim):
+        rim = rim[:0]
+    elif len(rim) < 3 and np.count_nonzero(up) >= max(3, len(up) / 4):
+        rim = h[on][up]
+    drinkable = rim < base + HIGHEST_RIM
+    if len(rim) / 4 <= np.count_nonzero(drinkable) < len(rim) / 2:    # with fewer, it is a wall
+        rim = rim[drinkable]
+    flat = h[on][~up]
+    if len(rim) >= 3:   # on a slope not under its upper end
+        return float(max(np.median(rim), flat.max(initial=0) + LOW)), WATER_DOWN
+    if len(up) >= max(3, LOW_POINTS * edge.area):    # the laser saw it, hardly above the ground
+        counts['rim low'] += 1
+        return float(flat.max()) + LOW, LOW / 2
+    counts['rim guessed'] += 1
+    return base + GUESS['rim'], WATER_DOWN
+
+
+def fountain_parts(shapes, points, ground_below, covered, counts):
+    """The parts to draw, as (surfaces, roof colour) in the order of the shapes: for a basin its
+    rim (sides and top) and its water, for a solid its sides and top. `ground_below(point)`: the ground's height
+    from further round, for a fountain whose own the laser didn't see; `covered`: the water the ground has already."""
+    e, n, h, c = points
+    drawn = []
+    for shape in shapes:
+        poly = shape.outline
+        at = shapely.contains_xy(shapely.buffer(poly, REACH), e, n) & (c == GROUND) & ~shapely.contains_xy(poly, e, n)
+        ground = h[at]
+        if not len(ground):
+            below = ground_below(poly.centroid)
+            if below is None:
+                counts['no ground'] += 1
+                continue
+            ground = np.array([below])
+        base, slope = float(np.median(ground)), plane(np.c_[e, n, h][at], np.median(ground))
+        if not shape.solid and is_tower(poly, points, base):
+            shape = replace(shape, solid=True)
+        if shape.solid:
             counts['columns'] += 1
-            parts.append((prism(poly.exterior.coords, bottom, top) + lid(poly, top), STONE))
-            continue
-        # the rim: the points on the outline's band, not on a column standing in the basin
-        band = shapely.difference(shapely.buffer(poly.exterior, 0.3), shapely.union_all(
-            [shapely.buffer(q, 0.3) for q in columns if poly.contains(q.centroid)] or [shapely.Polygon()]))
-        rim = h[shapely.contains_xy(band, e, n) & (c == OBJECT) & (h > base + 0.2) & (h < base + 2.5)]
-        if len(rim) >= 3:
-            top = float(np.median(rim))
+            top, water_down = solid_top(shape, points, base, slope, counts), 0
         else:
-            counts['rim guessed'] += 1
-            top = base + GUESS['rim']
-        counts['basins'] += 1
-        water = edges.get(id(poly)) or shapely.buffer(poly, -RIM, join_style='mitre')
-        if water.is_empty or water.area < 0.05:
-            parts.append((prism(poly.exterior.coords, bottom, top) + lid(poly, top), STONE))
-            continue
-        water = max(getattr(water, 'geoms', [water]), key=lambda g: g.area)
-        # what stands in the basin (a column, a smaller basin) has a hole in the water
-        within = [q for q in polys if q is not poly and q.area < poly.area and poly.contains(q.centroid)
-                  and id(q) not in inner]
-        if within:
-            water = shapely.difference(water, shapely.union_all(within))
-            water = max(getattr(water, 'geoms', [water]), key=lambda g: g.area)
-        level = top - WATER_DOWN
-        rim_top = shapely.difference(poly, water)
-        sides = prism(poly.exterior.coords, bottom, top) + prism(water.exterior.coords, level, top, inward=True)
-        parts.append((sides + lid(rim_top, top), STONE))
-        parts.append((lid(water, level), WATER))
+            standing = [s.outline for s in shapes if s.solid and poly.contains(s.outline.centroid)]
+            heights = rim_top(poly, standing, points, base, slope, covered, counts)
+            if heights is None:
+                continue
+            counts['basins'] += 1
+            top, water_down = heights
+        drawn.append((shape, ground.min() - BELOW, top, top - water_down))
+    parts = []
+    for shape, bottom, top, level in drawn:
+        poly, colour = shape.outline, COLOURS[shape.material]
+        waters = [] if shape.solid else shape.waters or [shapely.buffer(poly, -RIM, join_style='mitre')]
+        # what stands in the basin (a column, a smaller basin) has a hole in the water, unless the water is over it
+        within = [s.outline for s, _, height, _ in drawn
+                  if height > level and s.outline.area < poly.area and poly.contains(s.outline.centroid)]
+        waters = [largest(shapely.difference(w, shapely.union_all(within)) if within else w) for w in waters]
+        waters = [w for w in waters if w.area >= 0.05]
+        sides = prism(poly.exterior.coords, bottom, top)
+        for water in waters:
+            sides += prism(water.exterior.coords, level, top, inward=True)
+        parts.append((sides + lid(shapely.difference(poly, shapely.union_all(waters)) if waters else poly, top), colour))
+        parts += [(lid(water, level), WATER) for water in waters]
     return parts
 
 
@@ -185,22 +283,33 @@ def main():
     folder = TILES / 'fountains'
     folder.mkdir(parents=True, exist_ok=True)
     done, total = {}, {}
+    mapped, points = osmfountains.read(osm.only('fountains', *osmfountains.FILTER))
     for square in sorted(chosen):
         name = '{}-{}'.format(*square)
         old = folder / f'{name}.bin'
-        polys = outlines(square)
+        surveyed = outlines(square)
+        near = [p for east in (-1, 0, 1) for north in (-1, 0, 1) for p in outlines((square[0] + east, square[1] + north))]
+        counts = dict.fromkeys(COUNTS, 0)
+        groups = [survey_shapes(surveyed, counts)] if surveyed else []
+        groups += osmfountains.fountains(square, near, mapped)
+        groups += [[post] for post in osmfountains.posts(square, near, mapped, points)]
+        polys = [s.outline for g in groups for s in g]
         if not polys:
             old.unlink(missing_ok=True)
             done[name] = None
             continue
         item, _ = scan_item(square)
-        counts = dict.fromkeys(('basins', 'columns', 'inner edges', 'rim guessed', 'column guessed', 'no ground'), 0)
-        parts = fountain_parts(polys, scan_points(square, polys), counts)
-        data = pack([(0, surfaces, colour) for surfaces, colour in parts if surfaces],(square[0] * 1000, square[1] * 1000))
+        scanned = scan_points(square, polys)
+        covered = osmfountains.cover(shapely.union_all(polys).bounds, WATER_COVER)
+        parts = [p for g in groups for p in fountain_parts(g, scanned, lambda at: ground_near(square, at), covered, counts)]
+        data = pack([(0, surfaces, colour) for surfaces, colour in parts if surfaces], (square[0] * 1000, square[1] * 1000))
         old.write_bytes(data)
+        sources = {'single objects': 'source/survey'} if surveyed else {}
+        if len(groups) > bool(surveyed):
+            sources['OpenStreetMap'] = osm.FILE.name
         done[name] = {**{k: v for k, v in counts.items() if v}, 'bytes': len(data),
                       'sha256': hashlib.sha256(data).hexdigest(),
-                      'sources': {'single objects': 'source/survey', 'swissSURFACE3D': item}}
+                      'sources': {**sources, 'swissSURFACE3D': item}}
         for k, v in counts.items():
             total[k] = total.get(k, 0) + v
         print(f'{name}: {counts}', file=sys.stderr)
