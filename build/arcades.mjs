@@ -1,4 +1,4 @@
-// The old town's arcades ("Lauben"), built into the buildings that stand over them: swissBUILDINGS3D closes a house
+// The old town's arcades ("Lauben"), built into the buildings that stand over them: both models close a house
 // with its front at the arcade's pillars, from the street to the roof. Where OpenStreetMap has a way under arcades
 // (covered=arcade) along such a front and the cadastral survey has pillars (Pfeiler) on it, the front's storey over
 // the arcade is taken out, with whatever other walls stand in the arcade (the walls between the houses, which the
@@ -11,7 +11,7 @@
 // mapped in its middle, the arches' rise (RISE of their span) and that every arch is the same.
 //
 // A wall here is one of facades.mjs's: a plane with its normal n ([x, z], pointing out of the building, as
-// swissBUILDINGS3D winds its walls) and offset d, reaching from u0 to u1 along it.
+// tiles/made/buildings winds its walls) and offset d, reaching from u0 to u1 along it.
 import { Cells } from './bridges.mjs';
 
 const ARCADE_HEIGHT = [3.0, 4.2];   // m above the ground in front, the arcade's ceiling
@@ -98,8 +98,7 @@ export function findArcades(shapes, ways, pillars, groundAt, storeyOf) {
         const [u, off] = inWall(w, p.cx, p.cz);
         if (Math.abs(off) > ON_FRONT || u < w.u0 - 0.2 || u > w.u1 + 0.2) continue;
         const us = p.ring.map(([x, z]) => inWall(w, x, z)[0]);
-        on.push({ u0: Math.max(w.u0, Math.min(...us)), u1: Math.min(w.u1, Math.max(...us)), ring: p.ring, draw: !drawn.has(p) });
-        drawn.add(p);
+        on.push({ u0: Math.max(w.u0, Math.min(...us)), u1: Math.min(w.u1, Math.max(...us)), ring: p.ring, p });
       }
       if (!on.length) continue;
       on.sort((a, c) => a.u0 - c.u0);
@@ -108,7 +107,13 @@ export function findArcades(shapes, ways, pillars, groundAt, storeyOf) {
       const g0 = before(w.u0 + 0.3), g1 = before(w.u1 - 0.3);
       if (!Number.isFinite(g0) || !Number.isFinite(g1)) continue;
       const storey = storeyOf(b, walls), high = Math.min(ARCADE_HEIGHT[1], Math.max(ARCADE_HEIGHT[0], Number.isFinite(storey) ? storey : 3.6));
-      found.push({ b, w, depth: arcadeDepth(w, ways), floor: [g0, g1], top: Math.max(g0, g1) + high, pillars: on });
+      const top = Math.max(g0, g1) + high;
+      if (w.bottom > top) continue;   // a dormer's front, or the edge of a roof, over it
+      for (const o of on) {
+        o.draw = !drawn.has(o.p);
+        drawn.add(o.p);
+      }
+      found.push({ b, w, depth: arcadeDepth(w, ways), floor: [g0, g1], top, pillars: on });
     }
   }
   return found;
