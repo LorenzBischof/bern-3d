@@ -1,5 +1,5 @@
 """The buildings' front doors, where the official address directory has an entrance, on the wall
-of swissBUILDINGS3D's building closest to it: tiles/made/doors/, one file a square of 1 km (the
+of the building closest to it: tiles/made/doors/, one file a square of 1 km (the
 building's, tiles/made/buildings), in the buildings' format (pack.py), the parts of the doors
 of a building as three entries with its EGID (frame, leaf and handle, each its colour on all its
 faces), so that the viewer leaves them out with the building. Build tiles/made/buildings and
@@ -10,7 +10,7 @@ tiles/made/ground first.
 The official building address directory (amtliches Gebäudeadressverzeichnis, swisstopo, one file
 for Switzerland, about 140 MB zipped) has each address's entrance point with its building's EGID;
 the federal register (GWR) defines it as the entrance's reference point, which can lie inside the
-outline. A door is placed on the building's wall nearest to that point, within REACH, where one
+outline. A door is placed on the building's wall nearest to that point, within REACH, of those that come down to the ground, where one
 wall is clearly the nearest (the next more than AMBIGUOUS further) and the whole door fits on it;
 two doors of a building at least a door's width apart. It starts at the ground in front of it or
 the wall's foot, whichever is higher. Its size (1.06 m by 2.15 m), how far it stands out of the
@@ -23,6 +23,7 @@ import numpy as np
 from shapely.geometry import Polygon, box as rectangle
 from shapely.ops import unary_union
 
+from citybuildings import SOURCE as CITY
 from city_ground import Ground
 from pack import WALL, pack, unpack
 from swissdata import MADE, fetch, write_index
@@ -30,6 +31,7 @@ from swissdata import MADE, fetch, write_index
 ADDRESSES = ('https://data.geo.admin.ch/ch.swisstopo.amtliches-gebaeudeadressverzeichnis/'
              'amtliches-gebaeudeadressverzeichnis_ch/amtliches-gebaeudeadressverzeichnis_ch_2056.csv.zip')
 REACH = 2.0          # m from the entrance point to the wall
+FOOT = 1.5           # m over the ground that a door's wall starts at most: not a dormer's front, nor one over an entrance
 AMBIGUOUS = 0.25     # m: a second wall this much further or less, and it isn't clear which
 WIDTH, HEIGHT = 1.06, 2.15   # m, the door's opening with its frame (a usual size)
 FRAME, LEAF, HANDLE = (151, 143, 128), (86, 77, 66), (184, 177, 158)
@@ -37,7 +39,8 @@ SOURCES = {
     'Official building address directory (amtliches Gebäudeadressverzeichnis)': {
         'url': 'https://www.swisstopo.admin.ch/en/official-directory-of-building-addresses',
         'licence': 'swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices'},
-    'swissBUILDINGS3D 3.0 (the walls, tiles/made/buildings)': {
+    '3D-Stadtmodell der Stadt Bern, Gebäude (the walls, tiles/made/buildings)': CITY,
+    'swissBUILDINGS3D 3.0 (the walls the city\'s model lacks)': {
         'url': 'https://www.swisstopo.admin.ch/en/landscape-model-swissbuildings3d-3-0',
         'licence': 'swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices'},
 }
@@ -106,12 +109,14 @@ def doors(triangles, points, ground):
             x, y = e + dx * u, n + dy * u
             distance = abs(nx * (east - x) + ny * (north - y))
             if distance <= REACH:
-                candidates.append((distance, u, x, y, face))
+                foot = ground.heights(np.array([(x + nx * 0.15, y + ny * 0.15)]))[0] - z
+                if shape.bounds[1] < foot + FOOT:
+                    candidates.append((distance, u, x, y, foot, face))
         candidates.sort(key=lambda c: c[0])
         if not candidates or (len(candidates) > 1 and candidates[1][0] - candidates[0][0] < AMBIGUOUS):
             continue
-        _, u, x, y, (e, n, z, nx, ny, slope, dx, dy, shape) = candidates[0]
-        h = max(shape.bounds[1], ground.heights(np.array([(x + nx * 0.15, y + ny * 0.15)]))[0] - z)
+        _, u, x, y, foot, (e, n, z, nx, ny, slope, dx, dy, shape) = candidates[0]
+        h = max(shape.bounds[1], foot)
         if not shape.buffer(0.02).covers(rectangle(u - WIDTH / 2, h, u + WIDTH / 2, h + HEIGHT)):
             continue
         if any(math.hypot(x - px, y - py) < WIDTH for px, py in placed):
