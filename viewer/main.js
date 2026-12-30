@@ -112,6 +112,10 @@ let bare = false;
 transit?.loaded.then(() => still.compile()).then(invalidate);
 
 const windTo = new THREE.Vector3();
+// The buildings' shadows stay as they are while the page is open, until the sun is this far from where it was for them:
+// about 40 minutes. Made again more often, they would move and cost the GPU for a change hardly seen.
+const SHADOWS_AGAIN = 10 * Math.PI / 180;
+let shadowSun = null;
 let lightPending = false;
 function light() {
   lightPending = document.hidden;
@@ -143,7 +147,9 @@ function light() {
   city.signals.setNight(1 - day);
   setWindowTime(bern(new Date(ms)).seconds / 3600, streetLighting(deg));
   // while anything falls the sun is too weak for its shadows to be seen: they are left out, as at night
-  city.setSun(dir, what ? 0 : deg);
+  if (what || deg <= 0) shadowSun = null;
+  else if (!shadowSun || shadowSun.angleTo(dir) > SHADOWS_AGAIN) shadowSun = dir;
+  city.setSun(shadowSun ?? dir, what ? 0 : deg);
   city.water.setDate(ms);
   invalidate();
 }
