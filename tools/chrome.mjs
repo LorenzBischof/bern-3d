@@ -3,7 +3,7 @@
 // the browser (default: chromium).
 import http from 'node:http';
 import { spawn } from 'node:child_process';
-import { createReadStream, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 
@@ -72,6 +72,17 @@ function software() {
   return { args: [...GPU, '--use-angle=vulkan', '--enable-features=Vulkan'], env: { VK_DRIVER_FILES: driver } };
 }
 
+// Ends a detached Chrome, with its whole group, and deletes its profile once this script ends. A shell
+// waits for its pipe from here to close, which the system does even on SIGKILL. Chrome's own
+// --remote-debugging-pipe isn't enough: a long draw in software holds up its quitting. Its helpers
+// write to the profile for a moment longer, hence the retries.
+export function endWithScript(chrome, profile) {
+  const shell = spawn('sh', ['-c', 'read _; [ "$1" ] && kill -9 "-$1"; for _ in 1 2 3 4 5 6 7 8 9 10; do rm -rf "$2" && break; sleep 1; done',
+    'sh', chrome.pid ?? '', profile], { stdio: ['pipe', 'ignore', 'ignore'], detached: true });
+  shell.unref();
+  shell.stdin.unref();
+}
+
 // Chrome, killed with its whole group however the script ends, drawing in software unless gpu.
 // Returns its page's connection (connect).
 export async function launch({ width = 1280, height = 720, gpu = false } = {}) {
@@ -88,11 +99,7 @@ export async function launch({ width = 1280, height = 720, gpu = false } = {}) {
   let exited = null;
   chrome.on('error', (e) => { exited = e.message; });
   chrome.on('exit', (code, signal) => { exited ??= signal ?? code; });
-  // its helpers go on writing to the profile after Chrome itself has gone
-  process.on('exit', () => {
-    try { process.kill(-chrome.pid, 'SIGKILL'); } catch {}
-    rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-  });
+  endWithScript(chrome, profile);
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => process.exit(130));
 
   let port = null;
