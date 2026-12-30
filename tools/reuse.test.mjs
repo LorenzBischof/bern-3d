@@ -120,11 +120,15 @@ test('two tiles with the same content in one build share one file', (t) => {
   assert.equal(f.cache().tile(['b'], f.out(), never).name, a.name);
 });
 
-test('another build module makes every tile again', async (t) => {
+test('a change to a module that content.mjs imports makes every tile again, to another one none', async (t) => {
   // reuse.mjs copied beside a node_modules that leads to the same meshoptimizer
   const f = fixture(t), code = join(f.root, 'code');
   mkdirSync(join(code, 'build'), { recursive: true });
   cpSync(new URL('../build/reuse.mjs', import.meta.url), join(code, 'build', 'reuse.mjs'));
+  const write = (name, text) => writeFileSync(join(code, 'build', name), text);
+  write('content.mjs', "import { a } from './near.mjs';\n");
+  write('near.mjs', "import {\n  b,\n} from './far.mjs';\n");
+  write('far.mjs', 'export const b = 1;\n');
   symlinkSync(meshopt.slice(0, meshopt.lastIndexOf('/node_modules/') + 13), join(code, 'node_modules'));
   const load = async (n) => (await import(`${pathToFileURL(join(code, 'build', 'reuse.mjs'))}?${n}`)).TileCache;
   const cacheWith = (Cache) => {
@@ -133,12 +137,26 @@ test('another build module makes every tile again', async (t) => {
   };
   cacheWith(await load(1)).tile(['k'], f.out(), () => glb('old code'));
   assert.equal(cacheWith(await load(2)).tile(['k'], f.out(), never).bytes, 8);
-  writeFileSync(join(code, 'build', 'other.mjs'), 'export const x = 1;\n');
+  write('other.mjs', 'export const x = 1;\n');
+  assert.equal(cacheWith(await load(3)).tile(['k'], f.out(), never).bytes, 8);
+  write('far.mjs', 'export const b = 2;\n');
   let made = 0;
-  const cache = cacheWith(await load(3));
+  const cache = cacheWith(await load(4));
   cache.tile(['k'], f.out(), () => (made++, glb('new code')));
   assert.equal(made, 1);
   assert.equal(cache.hits, 0);
+});
+
+test('processes that share the tiles make each once', (t) => {
+  const f = fixture(t), keys = Array.from({ length: 20 }, (_, i) => ['k', i]), made = [];
+  for (const k of [0, 1]) {
+    const cache = f.cache(), out = f.out();
+    cache.share = [k, 2];
+    for (const key of keys) cache.tile(key, out, () => (made.push(key[1]), glb(`tile ${key[1]}`)));
+  }
+  assert.ok(made.length === 20 && new Set(made).size === 20);
+  const cache = f.cache(), out = f.out();
+  for (const key of keys) assert.ok(existsSync(join(out, cache.tile(key, out, never).name)));
 });
 
 test('--no-cache, and a cache that cannot be written, make every tile', (t) => {

@@ -180,7 +180,7 @@ jobs:
         shell: bash   # with pipefail, so that a failure isn't lost in the pipe
         run: nix develop .#viewer -c node -p 'require("node:path").dirname(process.execPath)' | tail -1 >> "$GITHUB_PATH"
       - if: steps.built.outputs.cache-hit != 'true'
-        run: node build/build.mjs tiles public --cache-only-used
+        run: node build/build.mjs tiles public --cache-only-used --jobs=2   # 5 GB each, of 16
       # not from pull requests: some twenty of them would push main's out of the 10 GB
       - if: steps.built.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

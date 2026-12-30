@@ -4,7 +4,7 @@
 //
 // A tile's content is made from what is in its square alone (its buildings, structures, ground and
 // water as they are once the bridges and the water are done, or the land's heights), the square
-// and the code. Its key is a digest of those and of the code (build/*.mjs, meshoptimizer and node),
+// and the code. Its key is a digest of those and of the code (content.mjs, the modules it imports, meshoptimizer and node),
 // and the cache holds KEY.glb and KEY.json (what else the build needs of it) for each.
 import { createHash } from 'node:crypto';
 import { copyFileSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync,
@@ -61,11 +61,15 @@ export function digestOf(v) {
   return digests.get(v);
 }
 
-// what the tiles are made with: the build's modules, meshoptimizer and node
+// what the tiles are made with: this module, content.mjs with those it imports, meshoptimizer and node
 function codeDigest() {
   const here = dirname(fileURLToPath(import.meta.url)), meshopt = dirname(fileURLToPath(import.meta.resolve('meshoptimizer')));
+  const modules = new Set(['content.mjs', 'reuse.mjs']);
+  for (const f of modules) {   // goes on to those added
+    for (const [, name] of readFileSync(join(here, f), 'utf8').matchAll(/\bfrom '\.\/([^']+)'/g)) modules.add(name);
+  }
   const files = [
-    ...readdirSync(here).filter((f) => f.endsWith('.mjs')).map((f) => join(here, f)),
+    ...[...modules].map((f) => join(here, f)),
     ...readdirSync(meshopt).filter((f) => /\.(m?js|json|wasm)$/.test(f)).map((f) => join(meshopt, f)),
   ].sort();
   return hash(process.version, ...files.flatMap((f) => [f.slice(f.lastIndexOf('/')), readFileSync(f)]));
@@ -75,6 +79,7 @@ export class TileCache {
   hits = 0;
   made = 0;
   used = new Set();
+  share = null;   // [k, n]: make only the tiles that fall to process k of n, and give null for the others
 
   // In $XDG_CACHE_HOME/bern-3d/tiles or BERN3D_TILE_CACHE; none with --no-cache, or where it can't be written.
   constructor(args) {
@@ -101,6 +106,7 @@ export class TileCache {
   tile(parts, out, make) {
     if (!this.dir) return this.write(make(), out);
     const key = digest([this.code, parts]).slice(0, 32), at = join(this.dir, key);
+    if (this.share && parseInt(key.slice(0, 8), 16) % this.share[1] !== this.share[0]) return null;
     this.used.add(key);
     try {
       const entry = JSON.parse(readFileSync(`${at}.json`, 'utf8'));

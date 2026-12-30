@@ -64,9 +64,9 @@ node_modules/.bin/esbuild viewer/main.js --bundle --format=esm --outfile=public/
 ```
 
 The build keeps the tiles it makes in `~/.cache/bern-3d/tiles` (`BERN3D_TILE_CACHE`, up to some
-2.5 GB) and takes a tile from there when neither what is in its square nor `build/` has changed
+2.5 GB) and takes a tile from there when neither what is in its square nor the code that makes its content has changed
 (`build/reuse.mjs`): after a change to a few squares it makes only their tiles, while a change to
-`build/` makes them all again. The tiles in the output are hard links to the cache's, so don't edit
+`build/content.mjs` or a module it imports makes them all again. `--jobs=2` makes them in two processes, of 5 GB each. The tiles in the output are hard links to the cache's, so don't edit
 them in place. `--no-cache` builds without it; `--cache-only-used` (CI's) leaves only this
 build's tiles in it.
 
