@@ -8,14 +8,15 @@
 // any junction: each has the same two phases (CYCLE), begun at a time of its own. The street a head is for
 // is green in one and the street across it in the other, with those who walk across the first.
 import * as THREE from 'three';
-import { warmMaterials, loadBinary, fileCount, pixelsPerMetre } from './layer.js';
+import { loadBinary, fileCount, pixelsPerMetre, cullDistance } from './layer.js';
 import { slice } from './slice.js';
 
-// m, each kind's longest side, about; in the order of source/signals.py
-const SIZE = { mast: 3.5, arm: 5, car: 0.8, over: 1.4, foot: 0.8, bike: 0.4, tram: 0.27, box: 0.26 };
+// m, each kind's [cross-section width, span length] for area-based culling (cullDistance); in the order of source/signals.py
+const SIZE = { mast: [0.114, 3.5], arm: [0.11, 5], car: [0.27, 0.8], over: [0.6, 1.4], foot: [0.27, 0.8], bike: [0.14, 0.4], tram: [0.26, 0.27], box: [0.11, 0.26] };
 const KINDS = Object.keys(SIZE);
 const COLUMNS = 8;
-const CHUNK = 1000;  // m
+const CHUNK = 2000;  // m
+const PHASE_WIDTH = 64;
 // seconds: a street's green, then its yellow, and half the cycle later the other street's; what is left
 // between them is for the junction to clear. On foot green begins WALK_FROM later, and yellow is longer.
 export const CYCLE = 64;
@@ -166,7 +167,9 @@ export function createSignals({ url, frame, query = '', shade, extend, invalidat
   const group = new THREE.Group();
   group.name = 'signals';
   group.matrixAutoUpdate = false;
-  const look = { signalTime: { value: 0 }, signalNight: { value: 0 } };
+  const dummyPhase = new THREE.DataTexture(new Uint8Array(4), 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+  dummyPhase.needsUpdate = true;
+  const look = { signalTime: { value: 0 }, signalNight: { value: 0 }, signalPhase: { value: dummyPhase } };
   const material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide });
   material.customProgramCacheKey = () => 'signals';
   material.onBeforeCompile = (shader) => {
@@ -174,14 +177,16 @@ export function createSignals({ url, frame, query = '', shade, extend, invalidat
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
         attribute float lens;
-        attribute vec2 phase;   // 1 on foot; seconds from when its cycle began to midnight
+        uniform highp sampler2D signalPhase;   // r: 1 on foot; g: seconds from cycle start to midnight
         uniform int signalTime;
         const int LIT[${LIT.length}] = int[](${LIT.join()});
         varying float vLens;
         varying float vLit;`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
+        int sid = int(getIndirectIndex(gl_DrawID)), sw = textureSize(signalPhase, 0).x;
+        vec4 sp = texelFetch(signalPhase, ivec2(sid % sw, sid / sw), 0);
         int part = int(lens + 0.5);
-        int lit = LIT[int(phase.x) * ${CYCLE} + (signalTime + int(phase.y)) % ${CYCLE}];
+        int lit = LIT[int(sp.r * 255.0 + 0.5) * ${CYCLE} + (signalTime + int(sp.g * 255.0 + 0.5)) % ${CYCLE}];
         vLens = part > 0 ? 1.0 : 0.0;
         vLit = (part & lit) > 0 ? 1.0 : 0.0;`);
     shader.fragmentShader = shader.fragmentShader
@@ -193,12 +198,29 @@ export function createSignals({ url, frame, query = '', shade, extend, invalidat
     shade(shader);
     extend?.(shader, 'signals');
   };
-  const retire = warmMaterials(group, [material], { instanced: true });
+  // Compile the BatchedMesh signals shader on the first frame (degenerate triangle draws 0 pixels).
+  const warmGeo = new THREE.BufferGeometry();
+  warmGeo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(9), 3));
+  warmGeo.setAttribute('color', new THREE.Uint8BufferAttribute(new Uint8Array(12), 4, true));
+  warmGeo.setAttribute('lens', new THREE.Uint8BufferAttribute(new Uint8Array(3), 1));
+  let warmMesh = new THREE.BatchedMesh(1, 3, 0, material);
+  warmMesh.addInstance(warmMesh.addGeometry(warmGeo));
+  warmMesh.frustumCulled = false;
+  warmMesh.onAfterRender = () => { if (warmMesh) warmMesh.visible = false; };
+  group.add(warmMesh);
+  const retire = () => {
+    if (!warmMesh || warmMesh.visible) return;
+    warmMesh.removeFromParent();
+    warmMesh.dispose();
+    warmGeo.dispose();
+    warmMesh = null;
+  };
 
   const chunks = [], view = new THREE.Frustum(), viewMatrix = new THREE.Matrix4(), eye = new THREE.Vector3();
-  let inView = false;
+  let batch = null, shown = 0, inView = false;
   const loaded = Promise.resolve(after).then(() => loadBinary(url + query)).then(async (buffer) => {
     const count = fileCount(buffer, 'CSIG', 'signals'), rows = new Int32Array(buffer, 12, COLUMNS * count);
+    if (!count) return;
     group.matrix.copy(frame).multiply(new THREE.Matrix4().makeTranslation(2600000, 1200000, 0));   // ORIGIN in source/city_ground.py
     const byChunk = new Map();
     for (let i = 0; i < count; i++) {
@@ -207,45 +229,61 @@ export function createSignals({ url, frame, query = '', shade, extend, invalidat
       if (!byChunk.has(key)) byChunk.set(key, KINDS.map(() => []));
       byChunk.get(key)[kind].push(i);
     }
-    const forms = Object.fromEntries(Object.entries(shapes()).map(([name, shape]) => [name, shape.geometry()]));
+    const forms = KINDS.map((name) => shapes()[name].geometry());
+    const maxVertices = forms.reduce((s, g) => s + g.attributes.position.count, 0);
+    const mesh = new THREE.BatchedMesh(count, maxVertices, 0, material);
+    mesh.name = 'signals: all';
+    mesh.userData.outside = true;
+    mesh.sortObjects = false;
+    mesh.perObjectFrustumCulled = false;
+    mesh.frustumCulled = false;
+    mesh.visible = false;
+    const geomIds = forms.map((g) => { const id = mesh.addGeometry(g); g.dispose(); return id; });
+    const phaseRows = Math.ceil(count / PHASE_WIDTH);
+    const phaseData = new Uint8Array(PHASE_WIDTH * phaseRows * 4);
     const m4 = new THREE.Matrix4(), up = new THREE.Vector3(0, 0, 1), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3();
-    for (const [key, lists] of byChunk) {
+    for (const [, lists] of byChunk) {
       await slice();
-      const heads = new Set();   // what tells how its lights change: a row of LIT and where in it, as phase has them
-      const meshes = lists.flatMap((list, kind) => {
-        if (!list.length) return [];
-        const name = KINDS[kind], phase = new Float32Array(2 * list.length), foot = name === 'foot';
-        const geometry = new THREE.BufferGeometry();
-        for (const [attribute, values] of Object.entries(forms[name].attributes)) geometry.setAttribute(attribute, values);
-        const mesh = new THREE.InstancedMesh(geometry, material, list.length);
-        list.forEach((i, k) => {
+      const heads = new Set(), box = new THREE.Box3(), groups = [];
+      for (let kind = 0; kind < KINDS.length; kind++) {
+        const list = lists[kind];
+        if (!list.length) continue;
+        const name = KINDS[kind], foot = name === 'foot', ids = new Int32Array(list.length);
+        for (let k = 0; k < list.length; k++) {
+          const i = list[k];
           const [, x, y, z, way, size, road, junction] = rows.subarray(COLUMNS * i, COLUMNS * (i + 1));
           q.setFromAxisAngle(up, THREE.MathUtils.degToRad(way / 100));
           s.set(name === 'arm' ? size / 100 : 1, 1, name === 'mast' ? size / 100 : 1);
-          mesh.setMatrixAt(k, m4.compose(p.set(x / 100, y / 100, z / 100), q, s));
+          p.set(x / 100, y / 100, z / 100);
+          box.expandByPoint(p);
+          const id = mesh.addInstance(geomIds[kind]);
+          mesh.setMatrixAt(id, m4.compose(p, q, s));
+          mesh.setVisibleAt(id, false);
+          ids[k] = id;
           const began = (junction * 23 + CYCLE - shift(foot, road === 1)) % CYCLE;
-          phase.set([foot ? 1 : 0, began], 2 * k);
+          phaseData[4 * id] = foot ? 1 : 0;
+          phaseData[4 * id + 1] = began;
           if (!['mast', 'arm', 'box'].includes(name)) heads.add(began + (foot ? CYCLE : 0));
-        });
-        geometry.setAttribute('phase', new THREE.InstancedBufferAttribute(phase, 2));
-        mesh.name = `signals: ${name} ${key}`;
-        mesh.userData.outside = true;
-        mesh.visible = false;
-        mesh.computeBoundingSphere();
-        group.add(mesh);
-        return [{ mesh, size: SIZE[name] }];
-      });
-      const bounds = new THREE.Sphere();
-      meshes.forEach(({ mesh }, i) => (i ? bounds.union(mesh.boundingSphere) : bounds.copy(mesh.boundingSphere)));
-      bounds.applyMatrix4(group.matrix);
+        }
+        groups.push({ width: SIZE[name][0], length: SIZE[name][1], ids, visible: false });
+      }
+      box.expandByScalar(SIZE.arm[1]);
+      const worldBox = box.clone().applyMatrix4(group.matrix);
+      const bounds = worldBox.getBoundingSphere(new THREE.Sphere());
       // the seconds of the cycle at which one of its lights changes
       const changes = new Set();
       for (const h of heads) for (let t = 0; t < CYCLE; t++) {
         const row = h < CYCLE ? 0 : CYCLE, at = (t + h) % CYCLE;
         if (LIT[row + at] !== LIT[row + (at + CYCLE - 1) % CYCLE]) changes.add(t);
       }
-      chunks.push({ meshes, bounds, changes, seen: false });
+      chunks.push({ groups, box: worldBox, bounds, changes, seen: false });
     }
+    const phaseTex = new THREE.DataTexture(phaseData, PHASE_WIDTH, phaseRows, THREE.RGBAFormat, THREE.UnsignedByteType);
+    phaseTex.needsUpdate = true;
+    look.signalPhase.value = phaseTex;
+    dummyPhase.dispose();
+    batch = mesh;
+    group.add(mesh);
     group.updateMatrixWorld(true);
     invalidate?.();
   });
@@ -258,16 +296,26 @@ export function createSignals({ url, frame, query = '', shade, extend, invalidat
     // before each frame, with the camera's matrices up to date
     update(camera, height) {
       retire();
+      if (!batch) return;
       view.setFromProjectionMatrix(viewMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
       eye.setFromMatrixPosition(camera.matrixWorld);
       inView = false;
       const pixels = pixelsPerMetre(camera, height);
+      const headFar = cullDistance(pixels, ...SIZE.over);
       for (const c of chunks) {
-        const dist = c.bounds.distanceToPoint(eye);
-        c.seen = dist < SIZE.over * pixels && view.intersectsSphere(c.bounds);
+        const inFrustum = view.intersectsSphere(c.bounds);
+        const dist = inFrustum ? c.box.distanceToPoint(eye) : Infinity;
+        c.seen = inFrustum && dist < headFar;
         inView ||= c.seen;
-        for (const { mesh, size } of c.meshes) mesh.visible = dist < size * pixels;
+        for (const g of c.groups) {
+          const show = inFrustum && dist < cullDistance(pixels, g.width, g.length);
+          if (show === g.visible) continue;
+          g.visible = show;
+          shown += show ? g.ids.length : -g.ids.length;
+          for (let k = 0; k < g.ids.length; k++) batch.setVisibleAt(g.ids[k], show);
+        }
       }
+      batch.visible = shown > 0;
     },
     // the time of day in seconds; true when that changes a light in view
     setTime(seconds) {

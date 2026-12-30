@@ -267,15 +267,18 @@ class CityTiles extends TilesRenderer {
   }
 }
 
-// Once the first tiles have dissolved in, the trees in view, the street lamps and the sun's shadows are asked for
-// alongside the preview's other tiles: they are small beside those, and missed more. The other trees, the full
-// pictures, the tracks and the vehicles wait for the preview at FIRST_ERROR_TARGET (firstView), or FIRST_VIEW_WAIT if it
-// stalls. The page can fetch the tileset alongside the modules and pass the response in as tileset.
+// Once the first tiles have dissolved in, the trees in view, the sun's shadows and (at night) the street
+// lighting are asked for alongside the preview's other tiles. Full trees wait for the preview (firstView),
+// while secondary details (tracks, signals, 3D lamp poles/heads, and transit vehicles) wait until the initial
+// view's sharp ground & houses tiles are in (sharpView, capped at SHARP_VIEW_WAIT after firstView).
 const FIRST_VIEW_WAIT = 20000;   // ms
+const SHARP_VIEW_WAIT = 4000;    // ms after firstView
 export function createCity({ url, tileset, frame = FRAME, hide = new Set(), camera, renderer, invalidate, extend }) {
-  let viewIn;
+  let viewIn, sharpIn;
   const firstView = new Promise((done) => { viewIn = done; });
   setTimeout(viewIn, FIRST_VIEW_WAIT);
+  const sharpView = new Promise((done) => { sharpIn = done; });
+  firstView.then(() => setTimeout(sharpIn, SHARP_VIEW_WAIT));
   let firstTilesIn;
   const firstTiles = new Promise((done) => { firstTilesIn = done; });
   firstView.then(firstTilesIn);   // the same timeout if no tiles arrive
@@ -294,15 +297,15 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   trees.loaded.catch((e) => console.warn(`no trees: ${e.message}`));
   // the railway tracks, lit and curved as the ground (rails.js)
   const rails = createRails({ url: new URL('rails.bin', base).href, query: VERSION || base.search, frame, extend, invalidate,
-    shade: outdoorsLit, after: firstView });
+    shade: outdoorsLit, after: sharpView });
   rails.loaded.catch((e) => console.warn(`no rails: ${e.message}`));
-  // the street lamps, lit and curved as the rest (lamps.js)
+  // the street lamps: night street lighting comes at firstTiles, 3D poles/heads wait for sharpView
   const lamps = createLamps({ url: new URL('lamps.bin', base).href, query: VERSION || base.search, frame, extend, invalidate,
-    shade: outdoors, after: firstTiles });
+    shade: outdoors, after: firstTiles, detailAfter: sharpView });
   lamps.loaded.catch((e) => console.warn(`no lamps: ${e.message}`));
   // the traffic signals, lit and curved as the rest (signals.js)
   const signals = createSignals({ url: new URL('signals.bin', base).href, query: VERSION || base.search, frame, extend, invalidate,
-    shade: outdoorsLit, after: firstView });
+    shade: outdoorsLit, after: sharpView });
   signals.loaded.catch((e) => console.warn(`no signals: ${e.message}`));
   // the buildings' shadows by day (sun.js)
   const sunShadows = createSunShadows({ url: new URL('shadows/', base).href, query: VERSION || base.search, frame, renderer,
@@ -392,7 +395,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   // the tileset or tiles for the view as it is still to load or dissolve in (loadProgress is 1
   // before the tileset itself has come)
   const tilesLoading = () => !tiles.root || tiles.loadProgress < 1 || (revealStart !== null && reveal.value < 1);
-  let extrasIn = false, sharpened = false;
+  let extrasIn = false, sharpened = false, sharpQueued = false, sharpDone = false;
   Promise.allSettled([trees.loaded, rails.loaded, lamps.loaded, signals.loaded]).then(() => { extrasIn = true; invalidate(); });
   const seen = new THREE.Matrix4(), seenProjection = new THREE.Matrix4(), size = new THREE.Vector2(), seenSize = new THREE.Vector2();
   const viewChanged = () => {
@@ -439,6 +442,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
         stale = false;
         tiles.setResolutionFromRenderer(camera, renderer);
         tiles.update();
+        if (sharpened) sharpQueued = true;
       }
       // the first view in, or but for tiles that failed: everything else may come, and the view sharpens
       if (!sharpened && !tilesLoading() && (tiles.visibleTiles.size || !failed.pending)) {
@@ -449,6 +453,9 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
         tiles.errorTarget = ERROR_TARGET;
         stale = true;
         invalidate();
+      } else if (sharpened && sharpQueued && !sharpDone && !tilesLoading()) {
+        sharpDone = true;
+        sharpIn();
       }
       this.waterMoving = water.update();
       const height = size.y;   // from viewChanged()
@@ -468,6 +475,8 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
     get loading() { return tilesLoading() || failed.pending || !sharpened || !extrasIn || trees.loading || lamps.loading || sunShadows.loading; },
     // when the first view's tiles are in (or FIRST_VIEW_WAIT has passed)
     firstView,
+    // when the initial view's sharp ground & houses tiles are in (or SHARP_VIEW_WAIT after firstView)
+    sharpView,
     tiles,
     water,
     trees,

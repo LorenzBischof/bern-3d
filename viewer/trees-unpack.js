@@ -8,7 +8,7 @@
 // kindOf and packed (the crown's scale and height in steps of 1/`steps` m, the turn and the rank as shares of 65535);
 // the box round them ({ min, max }); and the grid of cells near the camera looks in, with the trees numbered as in the city
 // ({ min, w, h, start, ids, radius, tallest, maxHeight, maxTopY }).
-export function unpack({ buffer, squares, count, first, frame: e, kinds, cell, thinWidest, packed: steps }) {
+export function unpack({ buffer, squares, count, first, frame: e, kinds, cell, thinWidest, packed: steps, bands = 16 }) {
   const u16 = new Uint16Array(buffer, 0, 6 * count), u8 = new Uint8Array(buffer, 0, 12 * count);
   const foot = new Float32Array(3 * count), size = new Float32Array(3 * count), worldCentre = new Float32Array(3 * count);
   const boundRadius = new Float32Array(count), outerRadius = new Float32Array(count), crownBaseY = new Float32Array(count);
@@ -16,11 +16,29 @@ export function unpack({ buffer, squares, count, first, frame: e, kinds, cell, t
   const packed = new Uint16Array(4 * count);
   let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity, maxHeight = 0, maxTopY = -Infinity;
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
-  // a file's trees come square by square, shuffled: a tree's rank is its place in its square
+  // Group trees by quadratic rank band (finer at low ranks where high-altitude thinning cuts tight,
+  // wider at high ranks) and by species kind within each band for GPU texture-array L1 cache coherence.
   const squareOf = new Uint8Array(count), rankOf = new Float32Array(count);
+  const numKinds = kinds.length, buckets = bands * numKinds;
+  const bandOf = (rk) => Math.min(bands - 1, Math.floor(Math.sqrt(rk) * bands));
+  const counts = new Uint32Array(buckets + 1);
   let read = 0;
-  squares.forEach(([, , , n], q) => { for (let s = 0; s < n; s++, read++) { squareOf[read] = q; rankOf[read] = s / n; } });
-  const order = Uint32Array.from(rankOf.keys()).sort((a, b) => rankOf[a] - rankOf[b] || a - b), rank = Float32Array.from(order, (t) => rankOf[t]);
+  squares.forEach(([, , , n], q) => {
+    for (let s = 0; s < n; s++, read++) {
+      const rk = s / n;
+      squareOf[read] = q;
+      rankOf[read] = rk;
+      counts[bandOf(rk) * numKinds + u8[12 * read + 9] + 1]++;
+    }
+  });
+  for (let b = 0; b < buckets; b++) counts[b + 1] += counts[b];
+  const bandEnd = new Uint32Array(bands);
+  for (let b = 0; b < bands; b++) bandEnd[b] = counts[(b + 1) * numKinds];
+  const pos = counts.slice(0, buckets), order = new Uint32Array(count);
+  for (let t = 0; t < count; t++) {
+    order[pos[bandOf(rankOf[t]) * numKinds + u8[12 * t + 9]]++] = t;
+  }
+  const rank = Float32Array.from(order, (t) => rankOf[t]);
   for (let i = 0; i < count; i++) {
     const t = order[i], [se, sn, base] = squares[squareOf[t]];
     // the frame is a turn and a shift, so the model's up stays up; in double precision before
@@ -82,7 +100,7 @@ export function unpack({ buffer, squares, count, first, frame: e, kinds, cell, t
   }
 
   for (let j = 0; j < count; j++) ids[j] += first;
-  return { foot, size, worldCentre, boundRadius, outerRadius, crownBaseY, kindOf, packed, box: { min, max },
+  return { foot, size, worldCentre, boundRadius, outerRadius, crownBaseY, kindOf, packed, bandEnd, box: { min, max },
     grid: { min: [x0, z0], w: gridW, h: gridH, start, ids, radius, tallest, maxHeight, maxTopY } };
 }
 

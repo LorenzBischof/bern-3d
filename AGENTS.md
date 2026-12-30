@@ -42,16 +42,24 @@ moves.
   makes the layer, the build, or the viewer. Measure it in the data, or colour
   the suspect part in the shader. If a fix didn't help, take it out before
   trying the next.
-- Take out what didn't help before you commit, and what will need attention
-  again with every new object.
+- Fix classes of problems generally, not one instance at a time: put shared
+  solutions in a common helper or default (like `cullDistance` or `warmMaterials`
+  in `viewer/layer.js`) so other layers and future objects get them automatically
+  and the same mistake doesn't repeat. Take out what didn't help before you
+  commit, and what will need attention again with every new object.
 - Leave the tools and instructions better than you found them: when a script
-  fails, needs a workaround, or takes several tries to get right, fix the
-  script or add a short, durable rule so future runs start stronger. Keep docs
-  and rules simple and current — no changelogs or history. Use your judgement on
-  engineering and workflow choices — test assumptions with small prototypes or
-  measurements when you can to ground the call — and note the decisions in your
-  final summary; ask only when a trade-off materially changes what the user
-  gets.
+  fails, needs a workaround, or takes several tries to get right, fix small
+  issues directly or add a short, durable rule that steers future work in the
+  right direction — file a GitHub issue for larger improvements so the current
+  task stays focused. Keep docs and rules simple and current — no changelogs
+  or history. Use your judgement on engineering and workflow choices — test
+  assumptions with small prototypes or measurements when you can to ground the
+  call — and note the decisions in your final summary; ask only when a trade-off
+  materially changes what the user gets.
+- When you spot something out of scope while working — extra detail in a
+  datasource, a visual or performance issue, an untested improvement, or a
+  feature idea — file a GitHub issue with what you saw rather than dropping it
+  (small adjacent fixes can still go in directly).
 
 ## Working with the sources
 
@@ -117,11 +125,15 @@ still shows. Compare against the scene with the reduction turned off, at several
 heights and over small zoom steps. When speed and this goal conflict, look for
 cheaper work per object first.
 
-- Cull by 3D distance to a chunk's bounding box or sphere (`box.distanceToPoint`
-  / `sphere.distanceToPoint`), never 2D plan distance: zooming straight up leaves
-  XY distance near zero. Scale cutoffs to the object's size (small details like
-  poles, signal boxes or miniature vehicles cull much closer than trains or
-  buildings) and hide chunks whose active instance count reaches zero.
+- Cull by 3D distance to a chunk's bounding box (`box.distanceToPoint`), never
+  2D plan distance (zooming straight up leaves XY distance near zero) or loose
+  bounding spheres on large chunks. Compute cutoffs with
+  `cullDistance(pixels, width, length)` in `viewer/layer.js` (projected area
+  `sqrt(width * length) * pixels`, not raw length alone, so slender poles,
+  masts and arms don't stay drawn kilometres past where they're invisible) and
+  hide chunks whose active instance count reaches zero. Things side by side, like
+  the rails of a yard, show from farther than one alone: before moving a cutoff in,
+  compare pictures with the layer forced on, by day and at night.
 - Give detailed repeated objects a coarse LOD or impostor for mid/far distances
   (coarse vehicle hulls in viewer/vehicles.js & viewer/transit.js, 1-face rail
   ribbons in viewer/rails.js, flat impostors in viewer/trees.js). Use hysteresis

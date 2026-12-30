@@ -57,6 +57,7 @@ const FIRST_REACH = 2500;  // m from the camera to a file's trees, for them to b
 // the impostors' views, as tree_models.mjs made them (models.bin says, and is checked)
 const FRAMES = 9, FRAME = 160;
 const KINDS = 6;           // of tree
+const RANK_BANDS = 16;     // quadratic rank bands so trees group by kind for GPU L1 cache coherence while keeping far thinning tight
 
 // Alpha-tested leaves thin out and vanish with distance, as the texture's smaller mip levels average
 // their alpha below the test's: the alpha is scaled up by the mip level the pixel reads (Ben Golus,
@@ -421,17 +422,6 @@ async function loadModels(url) {
   return head;
 }
 
-// how many of the sorted packed trees have rank below `none` (rank is stored at packed[4 * j + 3] in 0..65535)
-function ranksBelow(packed, n, none) {
-  const limit = none * 65535;
-  let lo = 0, hi = n;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (packed[4 * mid + 3] < limit) lo = mid + 1; else hi = mid;
-  }
-  return lo;
-}
-
 // The trees' files unpacked in a worker (trees-unpack.js). Started from the script's text: a worker's
 // script must come from the page's own origin, and a page elsewhere may import these modules.
 // Where a worker can't be had, here. Gives unpack(input) and end().
@@ -648,7 +638,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     mesh.visible = stage.start !== null;   // else once its stage shows
     group.add(mesh);
     stage.meshes.push(mesh);
-    chunks.push({ mesh, far, materials, alone: SINGLE_TO * Math.min(u.grid.maxHeight, SINGLE_TALL), packed: u.packed, start: first, n: m, sphere: g.boundingSphere, box, stage, first: m, last: -1 });
+    chunks.push({ mesh, far, materials, alone: SINGLE_TO * Math.min(u.grid.maxHeight, SINGLE_TALL), bandEnd: u.bandEnd, start: first, n: m, sphere: g.boundingSphere, box, stage, first: m, last: -1 });
     stale = true;
     invalidate?.();
   }
@@ -776,7 +766,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       const materials = [false, true].map((far) => impostorMaterial(kinds.map((kind) => kind.impostor), atlas, context(stage), far));
       const loads = some.map(async (file) => {
         const { squares, first, count } = file, buffer = await (file.buffer ?? fetchFile(file, 'low'));
-        add(await unpack({ buffer, squares, count, first, frame: [...frame.elements], cell: CELL, thinWidest: THIN_WIDEST, packed: PACKED, kinds: forUnpacking }),
+        add(await unpack({ buffer, squares, count, first, frame: [...frame.elements], cell: CELL, thinWidest: THIN_WIDEST, packed: PACKED, kinds: forUnpacking, bands: RANK_BANDS }),
           first, materials, stage);
       });
       const all = Promise.allSettled(loads);
@@ -875,7 +865,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
         // bands, as three.js changes materials more often the more orders there are
         chunk.mesh.renderOrder = 0.1 * (1 + Math.min(Math.floor(d / 1500), 7));
         chunk.mesh.geometry.index = isFar ? flatIndex : quad.index;
-        const count = none >= 1 ? chunk.n : ranksBelow(chunk.packed, chunk.n, none);
+        const count = none >= 1 ? chunk.n : chunk.bandEnd[Math.min(RANK_BANDS - 1, Math.floor(Math.sqrt(none) * RANK_BANDS))];
         chunk.mesh.geometry.instanceCount = count;
         if (chunk.stage.start !== null) chunk.mesh.visible = count > 0;
       }

@@ -54,8 +54,8 @@ const RAIL_PX = 1.2;
 const NEAR = 60, FADE = 0.25;  // m within which the sleepers are boxes; the share of it they dissolve over
 const MOVE = 6;               // m the camera moves before the boxes are placed again
 const MAX_SLEEPERS = 12000;
-const CHUNK = 1000;           // m, the squares the beds and rails are drawn by (culled by the camera)
-const farOf = (width) => 100 * width / RAIL_PX;   // m a pixel is large from which rails are left out: widened a hundredfold
+const CHUNK = 2000;           // m, the squares the beds and rails are drawn by (culled by the camera)
+const farOf = (width) => 100 * width / RAIL_PX;   // m a pixel is large from which rails are left out: widened a hundredfold (a yard full of them still shows till then)
 const BED_FAR = 2500;         // m beyond which track beds drop out (ground COVER.Bahn matches TRACK_AREA)
 const STREET = 2;             // the rank of a track in the street (source/swissrails.py)
 // a park's small railway, a funicular's track on ballast with steel sleepers, and one on a steel frame, whose
@@ -543,6 +543,7 @@ export function createRails({ url, frame, query = '', shade, extend, invalidate,
   const concrete = new THREE.Color(SLEEPER), steelSleeper = new THREE.Color(STEEL_SLEEPER);
   sleepers.setColorAt(0, concrete);   // before its shader is compiled
   sleepers.count = 0;
+  sleepers.visible = false;
   sleepers.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   sleepers.frustumCulled = false;
   sleepers.userData.outside = true;
@@ -605,10 +606,13 @@ export function createRails({ url, frame, query = '', shade, extend, invalidate,
       const bedMesh = make(bed, materials.bed, 'bed');
       const railMesh = make(rail, materials.rail, 'rails');
       const streetMesh = make(street, materials.street, 'street');
-      const sphere = new THREE.Sphere();
+      const box = new THREE.Box3();
       const own = [bedMesh, railMesh, streetMesh].filter(Boolean);
-      own.forEach((m, i) => (i ? sphere.union(m.geometry.boundingSphere) : sphere.copy(m.geometry.boundingSphere)));
-      chunkMeshes.push({ bed: bedMesh, rail: railMesh, near, far, street: streetMesh, sphere });
+      own.forEach((m, i) => {
+        m.geometry.computeBoundingBox();
+        if (i) box.union(m.geometry.boundingBox); else box.copy(m.geometry.boundingBox);
+      });
+      chunkMeshes.push({ bed: bedMesh, rail: railMesh, near, far, street: streetMesh, box });
     }
     group.add(...meshes);
     group.updateMatrixWorld(true);
@@ -656,6 +660,7 @@ export function createRails({ url, frame, query = '', shade, extend, invalidate,
       sleepers.setMatrixAt(n, m4.compose(t.set(x, y, z), q.setFromAxisAngle(zAxis, turn), s.set(length, hill ? STEEL_DUTY : 1, 1)));
     });
     sleepers.count = found.length;
+    sleepers.visible = found.length > 0;
     if (found.length) {
       sleepers.instanceMatrix.clearUpdateRanges();
       sleepers.instanceMatrix.addUpdateRange(0, 16 * found.length);
@@ -676,7 +681,7 @@ export function createRails({ url, frame, query = '', shade, extend, invalidate,
       camLocal.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(inverse);
       const pixels = pixelsPerMetre(camera, height), detail = RAIL.height * pixels;
       for (const c of chunkMeshes) {
-        const d = c.sphere.distanceToPoint(camLocal);
+        const d = c.box.distanceToPoint(camLocal);
         if (c.bed) c.bed.visible = d < BED_FAR;
         if (c.rail) {
           c.rail.visible = d < farOf(RAIL.head) * pixels;

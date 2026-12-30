@@ -23,7 +23,7 @@ const STEP = 0.5;            // px a vehicle or its doors move before a new pict
                              // half the frames do, and close by it is still every one
 const LAMPS = 4;             // px a metre is large, from which blinkers and brake lights call for one
 // While the camera is moving, advance transit simulation at this cadence so panning/zooming stays smooth on phones.
-const MOVE_STEP_S = 0.12;
+const MOVE_STEP_S = 0.2;
 const MAX_INSTANCES = 3000;
 // of the models, and their triangles' corners, which tools/vehicles.test.mjs counts: with one that doesn't fit there are no vehicles at all
 export const MAX_VERTICES = 240000, MAX_INDICES = 700000;
@@ -328,10 +328,10 @@ export function createTransit({ url, city, camera, extend }) {
 
   // `ready` once the vehicles are built too, which takes a while in slices (slice.js)
   let data = null, ready = false, first = 0, maxDuration = 0, maxTripEnd = 0, tripEnd = null, failed = null;
-  let types = [], patterns = [], pools = [], free = [], used = null, prevUsed = null, signRow = null;
+  let types = [], patterns = [], free = [], signRow = null;
   const inverse = new THREE.Matrix4();
-  // after the tiles, which show more of the city for the same bytes
-  const loading = city.firstView.then(() => loadBinary(url.includes('?') ? url : url + VERSION)).then(async (buffer) => {
+  // after the sharp ground & houses tiles, which show more of the city for the same bytes
+  const loading = (city.sharpView ?? city.firstView).then(() => loadBinary(url.includes('?') ? url : url + VERSION)).then(async (buffer) => {
     data = parse(buffer);
     const [y, m, d] = data.head.first.split('-').map(Number);
     first = Date.UTC(y, m - 1, d) / 864e5;
@@ -390,10 +390,7 @@ export function createTransit({ url, city, camera, extend }) {
     await slice();
     look.signs.value = signAtlas([...texts.values()].map((t) => t.text));
     patterns = new Array(pats);
-    pools = Array.from({ length: geometries.size }, () => []);
     free = Array.from({ length: geometries.size }, () => []);
-    used = new Uint16Array(geometries.size);
-    prevUsed = new Uint16Array(geometries.size);
     ready = true;
   }).catch((err) => { failed = err; console.warn(`no transit: ${err.message}`); });
 
@@ -449,14 +446,8 @@ export function createTransit({ url, city, camera, extend }) {
       mesh.setVisibleAt(id, true);
       return id;
     }
-    const pool = pools[geometryId];
-    const k = used[geometryId];
-    if (k < pool.length) { used[geometryId] = k + 1; mesh.setVisibleAt(pool[k], true); return pool[k]; }
     if (mesh.instanceCount >= MAX_INSTANCES) return null;
-    const id = mesh.addInstance(geometryId);
-    pool.push(id);
-    used[geometryId] = k + 1;
-    return id;
+    return mesh.addInstance(geometryId);
   };
   const release = (a) => {
     for (let j = 0; j < a.count; j++) {
@@ -466,13 +457,14 @@ export function createTransit({ url, city, camera, extend }) {
     a.count = 0;
     a.placed = false;
     a.visible = false;
+    a.placedFront = NaN;
   };
 
-  // active trips at the current timestamp (reused slots, no per-frame allocation); each vehicle's
-  // bodies are placed into the batch only once it enters the frustum, then toggled by visibility.
+  // Persistent per-trip entries kept across frames so vehicles update their BatchedMesh instances
+  // in place (and standing/sub-pixel vehicles skip pose work) instead of rebuilding every tick.
   // Trip membership (start/end/takeover) is cached per second so sub-second frames skip the full day scan.
-  const active = [];
-  let activeCount = 0;
+  const active = [], byTrip = new Map(), freeEntries = [];
+  let activeCount = 0, tripStamp = 0;
   let memberDay = -1, memberSec = -1;
   const memberTrips = [], memberOffsets = [];
   const collectMembers = (onDay, s, offset) => {
@@ -498,23 +490,43 @@ export function createTransit({ url, city, camera, extend }) {
     }
     const trips = data.trips;
     const dayMeta = tripsOn(day), prevMeta = secInt + 86400 <= maxTripEnd ? tripsOn(prevDay) : null;
+    tripStamp++;
+    activeCount = 0;
     for (let m = 0; m < memberTrips.length; m++) {
       const i = memberTrips[m], off = memberOffsets[m], s = sec + off;
       if (trips[4 * i + 2] >= s + 1 || tripEnd[i] <= s) continue;
       const { next, previous } = off ? prevMeta : dayMeta;
       if (next.has(i) && s >= takeover(i, next.get(i))) continue;
       if (previous.has(i) && s < takeover(previous.get(i), i)) continue;
-      const p = trips[4 * i], v = types[trips[4 * i + 3]], { path, hops } = patternOf(i);
-      const tau = s - trips[4 * i + 2], front = distanceAt(hops, tau) + v.ahead;
-      pointAt(path, front - v.length / 2, centre);
-      let a = active[activeCount];
-      if (!a) active[activeCount] = a = { trip: 0, p: 0, v: null, path: null, hops: null, tau: 0, front: 0, cx: 0, cy: 0, cz: 0,
-        placed: false, visible: false, coarse: false, ids: [], geomIds: [], count: 0, doors: 0, lamps: 0, hlOk: false, hlOx: 0, hlOy: 0, hlOz: 0, hlFx: 0, hlFy: 0, hlFz: 0 };
-      a.trip = i; a.p = p; a.v = v; a.path = path; a.hops = hops; a.tau = tau; a.front = front;
-      a.cx = centre.x; a.cy = centre.y; a.cz = centre.z;
-      a.placed = false; a.visible = false; a.coarse = false; a.count = 0; a.hlOk = false;
-      activeCount++;
+      let a = byTrip.get(i);
+      if (!a) {
+        const p = trips[4 * i], v = types[trips[4 * i + 3]], { path, hops } = patternOf(i);
+        a = freeEntries.pop() ?? { trip: 0, p: 0, v: null, path: null, hops: null, tau: 0, front: NaN, cx: 0, cy: 0, cz: 0,
+          placed: false, visible: false, coarse: false, ids: [], geomIds: [], count: 0, doors: 0, lamps: 0,
+          hlOk: false, hlOx: 0, hlOy: 0, hlOz: 0, hlFx: 0, hlFy: 0, hlFz: 0,
+          stamp: 0, placedFront: NaN, s0: NaN, s1: NaN, s2: NaN, s3: NaN };
+        a.trip = i; a.p = p; a.v = v; a.path = path; a.hops = hops;
+        a.front = NaN; a.placed = false; a.visible = false; a.coarse = false; a.count = 0; a.hlOk = false; a.placedFront = NaN;
+        byTrip.set(i, a);
+      }
+      a.stamp = tripStamp;
+      const tau = s - trips[4 * i + 2], front = distanceAt(a.hops, tau) + a.v.ahead;
+      a.tau = tau;
+      if (front !== a.front) {
+        a.front = front;
+        pointAt(a.path, front - a.v.length / 2, centre);
+        a.cx = centre.x; a.cy = centre.y; a.cz = centre.z;
+      }
+      active[activeCount++] = a;
     }
+    let reaped = false;
+    for (const [trip, a] of byTrip) {
+      if (a.stamp === tripStamp) continue;
+      if (a.placed) { release(a); reaped = true; }
+      byTrip.delete(trip);
+      freeEntries.push(a);
+    }
+    return reaped;
   };
   // A tram's or bus's doors, blinkers and brake lights by what it does (`phase`): the doors open
   // from 1.5 s after it stops, over 2.5 s, and are shut 2 s before it leaves; it blinks
@@ -577,18 +589,21 @@ export function createTransit({ url, city, camera, extend }) {
     },
   });
   const state = [0, 0, 0, 0], bodyPoses = [];
-  const placeEntry = (a, coarse) => {
-    const { v, path, front, ids, geomIds } = a;
+  const computeState = (a, coarse) => {
     if (coarse) {
       state[0] = state[1] = state[2] = state[3] = 0;
-      if (v.runLights) state[2] = phase(a.hops, a.tau).stand ? 0 : 1;
+      if (a.v.runLights) state[2] = phase(a.hops, a.tau).stand ? 0 : 1;
       a.doors = 0;
       a.lamps = 0;
     } else {
       stateOf(a, state);
-      a.doors = Math.max(state[0], v.runLights ? state[1] : 0);
+      a.doors = Math.max(state[0], a.v.runLights ? state[1] : 0);
       a.lamps = 4 * state[2] + (look.blink.value ? state[1] : 0);
     }
+  };
+  const placeEntry = (a, coarse) => {
+    const { v, path, front, ids, geomIds } = a;
+    computeState(a, coarse);
     let count = 0;
     a.hlOk = false;
     const poses = coarse ? null : v.mode === 'bus' ? busPoses(path, front, v, bodyPoses) : v.bodies[0].pivots ? railPoses(path, front, v, bodyPoses) : null;
@@ -631,6 +646,58 @@ export function createTransit({ url, city, camera, extend }) {
     a.placed = true;
     a.visible = true;
     a.coarse = coarse;
+    a.placedFront = front;
+    a.s0 = state[0]; a.s1 = state[1]; a.s2 = state[2]; a.s3 = state[3];
+  };
+  // Update an already-placed vehicle's BatchedMesh instances in place without releasing/re-pooling.
+  // Falls back to release + placeEntry only when a body enters or exits a tunnel.
+  const updateEntryInPlace = (a) => {
+    const { v, path, front, ids, coarse } = a;
+    if (a.count !== v.bodies.length) { release(a); placeEntry(a, coarse); return; }
+    computeState(a, coarse);
+    const poses = coarse ? null : v.mode === 'bus' ? busPoses(path, front, v, bodyPoses) : v.bodies[0].pivots ? railPoses(path, front, v, bodyPoses) : null;
+    for (let j = 0; j < v.bodies.length; j++) {
+      const b = v.bodies[j];
+      if (poses) {
+        const p = poses[j];
+        if (!p.seen) { release(a); placeEntry(a, coarse); return; }
+        fwd.set(p.fx, p.fy, p.fz);
+        centre.set(p.x, p.y, p.z);
+        pf.copy(centre).addScaledVector(fwd, b.length / 2);
+      } else {
+        const seenF = pointAt(path, front - b.front, pf), seenR = pointAt(path, front - b.front - b.length, pr);
+        if (!seenF || !seenR) { release(a); placeEntry(a, coarse); return; }
+        fwd.subVectors(pf, pr);
+        centre.addVectors(pf, pr).multiplyScalar(0.5);
+      }
+      if (fwd.lengthSq() < 1e-6) { release(a); placeEntry(a, coarse); return; }
+      fwd.normalize();
+      left.crossVectors(UP, fwd).normalize();
+      upv.crossVectors(fwd, left);
+      matrix.makeBasis(fwd, left, upv).setPosition(centre);
+      const id = ids[j];
+      mesh.setMatrixAt(id, matrix);
+      stateData.set(state, 8 * id);
+      if (poses) { stateData[8 * id + 4] = poses[j].ahead; stateData[8 * id + 5] = poses[j].behind; stateData[8 * id + 6] = poses[j].steer; }
+      if (j === 0) {
+        hlPos.copy(pf).addScaledVector(upv, v.lampZ).applyMatrix4(group.matrixWorld);
+        hlDir.copy(fwd).transformDirection(group.matrixWorld);
+        a.hlOx = hlPos.x; a.hlOy = hlPos.y; a.hlOz = hlPos.z;
+        a.hlFx = hlDir.x; a.hlFy = hlDir.y; a.hlFz = hlDir.z;
+        a.hlOk = !v.runLights || state[2] > 0;
+      }
+    }
+    a.placedFront = front;
+    a.s0 = state[0]; a.s1 = state[1]; a.s2 = state[2]; a.s3 = state[3];
+  };
+  // For standing or sub-pixel vehicles, refresh only doors/blinkers/brake lights in stateData.
+  const updateStateOnly = (a) => {
+    computeState(a, a.coarse);
+    if (state[0] === a.s0 && state[1] === a.s1 && state[2] === a.s2 && state[3] === a.s3) return false;
+    for (let j = 0; j < a.count; j++) stateData.set(state, 8 * a.ids[j]);
+    a.s0 = state[0]; a.s1 = state[1]; a.s2 = state[2]; a.s3 = state[3];
+    if (a.v.runLights) a.hlOk = state[2] > 0;
+    return true;
   };
 
   // Scratch list of visible headlights for binning into the XZ grid (zero per-frame allocations)
@@ -803,19 +870,16 @@ export function createTransit({ url, city, camera, extend }) {
         camLocal.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(inverse);
         frustum.setFromProjectionMatrix(projScreen);
       }
+      let visChanged = false;
       if (timeChanged) {
         lastDay = cachedDay;
         lastSeconds = clock.seconds;
         // blinkers at 1.5 Hz, by the clock: a time held holds them too
         look.blink.value = (clock.seconds * 1.5) % 1 < 0.5 ? 1 : 0;
-        prevUsed.set(used);
-        used.fill(0);
-        for (let g = 0; g < free.length; g++) free[g].length = 0;
-        activeCount = 0;
         // trips of the day running now, and of the day before running past midnight
-        collectAt(cachedDay, cachedPrevDay, clock.seconds);
+        visChanged = collectAt(cachedDay, cachedPrevDay, clock.seconds);
       }
-      let inView = 0, visChanged = false, steaming = null;
+      let inView = 0, steaming = null;
       const cx = camLocal.x, cy = camLocal.y, cz = camLocal.z, beamPad = night.value > 0 ? 1 : 0;
       for (let k = 0; k < activeCount; k++) {
         const a = active[k], v = a.v, maxD = v.length * scale;   // where it is a pixel long
@@ -827,10 +891,17 @@ export function createTransit({ url, city, camera, extend }) {
           const wantCoarse = dist > scale / COARSE;
           if (!a.placed) { placeEntry(a, wantCoarse); visChanged = true; }
           else if (a.coarse !== wantCoarse) { release(a); placeEntry(a, wantCoarse); visChanged = true; }
-          else if (!a.visible) {
-            for (let j = 0; j < a.count; j++) mesh.setVisibleAt(a.ids[j], true);
-            a.visible = true;
-            visChanged = true;
+          else {
+            if (!a.visible) {
+              for (let j = 0; j < a.count; j++) mesh.setVisibleAt(a.ids[j], true);
+              a.visible = true;
+              visChanged = true;
+            }
+            if (timeChanged) {
+              const px = scale / Math.max(dist, 1);
+              if (Math.abs(a.front - a.placedFront) * px >= 0.25) { updateEntryInPlace(a); visChanged = true; }
+              else if (!a.coarse || v.runLights) { if (updateStateOnly(a)) visChanged = true; }
+            }
           }
           inView += a.count;
           if (v.steam) steaming = a;
@@ -838,12 +909,6 @@ export function createTransit({ url, city, camera, extend }) {
           for (let j = 0; j < a.count; j++) mesh.setVisibleAt(a.ids[j], false);
           a.visible = false;
           visChanged = true;
-        }
-      }
-      if (timeChanged) {
-        for (let g = 0; g < pools.length; g++) {
-          const pool = pools[g];
-          for (let k = used[g]; k < prevUsed[g]; k++) mesh.setVisibleAt(pool[k], false);
         }
       }
       if (visChanged) stateTexture.needsUpdate = true;

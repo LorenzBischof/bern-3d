@@ -4,7 +4,7 @@
 // mesh of each for each CHUNK of the city, culled by the camera. Where a pole is thinner than a pixel it has three sides
 // and a head only its top and its lens, and where a pole is lower than a pixel both are left out.
 import * as THREE from 'three';
-import { warmMaterials, loadBinary, fileCount, pixelsPerMetre } from './layer.js';
+import { warmMaterials, loadBinary, fileCount, pixelsPerMetre, cullDistance } from './layer.js';
 import { slice } from './slice.js';
 
 const POLE = '#77797c', HEAD = '#d9d9d6';
@@ -399,8 +399,9 @@ function material(name, options, { shade, extend }) {
   return m;
 }
 
-// `after`, if given, is waited for before the lamps are downloaded.
-export function createLamps({ url, frame, query = '', shade, extend, invalidate, after }) {
+// `after`, if given, is waited for before night street lighting downloads lamps.bin;
+// `detailAfter` is waited for before building 3D pole/head meshes (and before downloading by day).
+export function createLamps({ url, frame, query = '', shade, extend, invalidate, after, detailAfter = after }) {
   const group = new THREE.Group();
   group.name = 'lamps';
   group.matrixAutoUpdate = false;
@@ -444,13 +445,23 @@ export function createLamps({ url, frame, query = '', shade, extend, invalidate,
     });
   };
 
-  const loaded = Promise.resolve(after).then(() => loadBinary(url + query, 'auto')).then(async (buffer) => {
+  let wakeNight;
+  const nightNeeded = new Promise((done) => { wakeNight = done; });
+  const loaded = Promise.race([
+    Promise.resolve(detailAfter),
+    Promise.resolve(after).then(() => nightNeeded),
+  ]).then(() => loadBinary(url + query, night > 0 ? 'auto' : 'low')).then(async (buffer) => {
     const count = fileCount(buffer, 'CLMP', 'lamps', 3);
     const parsed = Float64Array.from(new Int32Array(buffer, 12, COLUMNS * count), (v, k) =>
       k % COLUMNS !== 4 ? v / 100 : v < 0 ? NaN : THREE.MathUtils.degToRad(v / 100));
     const origin = [2600000, 1200000];   // ORIGIN in source/transit.py
     group.matrix.copy(frame).multiply(new THREE.Matrix4().makeTranslation(origin[0], origin[1], 0));
     lampLook.lampFrom.value.copy(group.matrix).invert();
+    rows = parsed;
+    lampCount = count;
+    // At night, build the street-lighting grid immediately ahead of the 3D pole/head details.
+    if (night > 0) ensureGrid();
+    await detailAfter;
     const byChunk = new Map();
     for (let i = 0; i < count; i++) {
       const key = `${Math.floor(parsed[COLUMNS * i] / CHUNK)},${Math.floor(parsed[COLUMNS * i + 1] / CHUNK)}`;
@@ -481,18 +492,16 @@ export function createLamps({ url, frame, query = '', shade, extend, invalidate,
       for (const [mesh, part] of [[poles, 'poles'], [heads, 'heads']]) {
         mesh.name = `lamps: ${part} ${key}`;
         mesh.userData.outside = true;
+        mesh.computeBoundingBox();
         mesh.computeBoundingSphere();
         group.add(mesh);
       }
-      const sphere = heads.boundingSphere.clone();
-      if (poles.boundingSphere) sphere.union(poles.boundingSphere);
-      chunks.push({ poles, heads, sphere });
+      const box = heads.boundingBox.clone();
+      if (poles.boundingBox) box.union(poles.boundingBox);
+      chunks.push({ poles, heads, box });
     }
     group.updateMatrixWorld(true);
-    rows = parsed;
-    lampCount = count;
     meshesReady = true;
-    if (night > 0) ensureGrid();
     invalidate?.();
   }).catch((err) => { failed = true; throw err; });
 
@@ -508,14 +517,19 @@ export function createLamps({ url, frame, query = '', shade, extend, invalidate,
       retire();
       const pixels = pixelsPerMetre(camera, height);
       lampLook.lampPixels.value = pixels;
-      if (!meshesReady) return false;
-      camLocal.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(lampLook.lampFrom.value);
-      for (const c of chunks) {
-        const away = c.sphere.distanceToPoint(camLocal);
-        c.poles.visible = c.heads.visible = away < HIGH * pixels;
-        const near = away < THICK * pixels;
-        c.poles.geometry = near ? pole : farPole;
-        c.heads.geometry = near ? head : farHead;
+      if (meshesReady) {
+        camLocal.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(lampLook.lampFrom.value);
+        const poleFar = cullDistance(pixels, THICK, HIGH);
+        // Glowing lamp heads stay visible farther at night against dark streets than grey poles by day.
+        const headFar = night > 0 ? poleFar * 2.5 : poleFar;
+        for (const c of chunks) {
+          const away = c.box.distanceToPoint(camLocal);
+          c.poles.visible = away < poleFar;
+          c.heads.visible = away < headFar;
+          const near = away < THICK * pixels;
+          c.poles.geometry = near ? pole : farPole;
+          c.heads.geometry = near ? head : farHead;
+        }
       }
       if (!gridReady || up === 1) return false;
       up = Math.min(1, (performance.now() - since) / LIGHT_UP_MS);
@@ -526,7 +540,10 @@ export function createLamps({ url, frame, query = '', shade, extend, invalidate,
     setNight(amount) {
       if (night === amount) return;
       night = amount;
-      if (night > 0 && rows) ensureGrid();
+      if (night > 0) {
+        wakeNight();
+        if (rows) ensureGrid();
+      }
       light();
       invalidate?.();
     },
