@@ -152,9 +152,12 @@ const drawn = `new Promise((done) => {
 check('all is drawn from high up', await page(drawn) === 0);
 const again = await copyLink();
 check('and is copied as it was', again === `${url}#${view}&${rest}`, again);
-await holdDraws();
 await page('(bern3d.camera.position.y = 110, bern3d.controls.update(), bern3d.invalidate())');
-const near = await until('bern3d.city.sunShadows.close');
+// their shaders are compiled for what a draw of the main camera goes into (compileClose in viewer/city.js): held before
+// that, they never come
+const compiling = await until("bern3d.renderer.info.programs.some((p) => p.cacheKey.includes('CLOSE_SHADOWS'))");
+await holdDraws();
+const near = compiling && await until('bern3d.city.sunShadows.close');
 await drawAgain();
 check('and from close by, with the close shadows', near && await page(drawn) === 0);
 check('no errors', errors.length === 0, [...new Set(errors)].join('\n     ').slice(0, 2000));
