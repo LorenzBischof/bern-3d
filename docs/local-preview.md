@@ -33,7 +33,7 @@ The two squares build in about a minute, in some 0.9 GB of memory
 | the land round the city (4 to 128 km) | 404 tiles, 16 MB | 387 tiles, 16 MB |
 | trees | 397 000, 4.8 MB | 6 700, 0.1 MB |
 | tracks, timetable, lamps, mountains, tree models | 13 MB | 13 MB |
-| the buildings' shadows | 10 MB | 1 MB |
+| the buildings' shadows | 2 MB | 0.1 MB |
 | the site with its page | 260 MB | 45 MB |
 
 ## What it leaves out

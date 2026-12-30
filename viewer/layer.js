@@ -54,8 +54,8 @@ export async function loadBinary(url, priority = 'low') {
 }
 
 // A file gzipped by the build. A host that says so (Content-Encoding) has the browser unpack it.
-export async function loadGzip(url) {
-  const buffer = await loadBinary(url), start = new Uint8Array(buffer, 0, 2);
+export async function loadGzip(url, priority) {
+  const buffer = await loadBinary(url, priority), start = new Uint8Array(buffer, 0, 2);
   if (start[0] !== 0x1f || start[1] !== 0x8b) return buffer;
   return new Response(new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
 }

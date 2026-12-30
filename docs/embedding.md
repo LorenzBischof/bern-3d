@@ -77,6 +77,8 @@ What to know before you build on it:
 
 - A city lives as long as the page. There is no `dispose()`: to take it off the screen, set
   `city.group.visible = false` and stop calling `city.update()`.
+- A page that draws only when `invalidate` is called goes on calling `city.update()` while `city.loading`: the shadows
+  are made a few squares at a time.
 - There can be one city on a page, as its light, lamps and shadows are shared by all its materials.
 - `city.tiles` dispatches `load-retry` each time a tile is asked for again after a failure in passing,
   and `load-error` once it has failed for good. Such a tile is tried again later, and the coarser
@@ -134,8 +136,8 @@ had exceptions and does not establish a current dimming schedule for each street
 
 ## Shadows
 
-The buildings keep out the sun by day (`city.setSun`), from files the build makes (`build/shadows.mjs`,
-`shadows/` in the site), which `viewer/sun.js` loads once it is day. Trees, bridges, vehicles and the
+The buildings keep out the sun by day (`city.setSun`), from a file the build makes (`build/shadows.mjs`,
+`shadows/` in the site), which `viewer/sun.js` loads once it is day; the shadows are the same from near and afar. Trees, bridges, vehicles and the
 terrain throw no shadows, nor does a model placed in the city, while a building in `hide` still does.
 Each building is solid up to its roof, so the sun doesn't reach into an arcade or under a canopy.
 Nothing stops the street lamps' light, which shows little: some houses are lit from the street at the back.
