@@ -8,13 +8,13 @@ glow at night.
 
 Benches, bins, post boxes, fire hydrants,
 recycling points, bike stands and picnic tables, as plain shapes of usual sizes. Those mapped as a point are turned to
-the nearest road, and moved out of a photo scan's foot (tiles/sculptures, a statue's stair wall, say) to CLEAR in front of it,
+the nearest road (a bench to a road or path), and moved out of a photo scan's foot (tiles/sculptures, a statue's stair wall, say) to CLEAR in front of it,
 as the scan measured the wall and the map's point is rough.
 
 What the map says of a bench is followed (bench()): whether it has a backrest, the way a sitter faces (at a point), its colour or else
-its material's, and its length or seats. Without the tag it has a backrest, has its back on the right of the nearest road in the direction that
-is drawn in, is BENCH_LENGTH long and has the city's GREEN: as most without a colour or material have in SWISSIMAGE. A bench mapped as a line is drawn along it, the line in its middle; its back is on that same side,
-and inside a ring, as round a tree; without the tags it is concrete, as most of them show there.
+its material's, and its length or seats. Without the tag it has a backrest, faces the nearest road or path (an assumption), is BENCH_LENGTH
+long and has the city's GREEN: as most without a colour or material have in SWISSIMAGE. A bench mapped as a line is drawn along it, the line in its middle; its back is on the side
+away from the road or path, and inside a ring, as round a tree; without the tags it is concrete, as most of them show there.
 
 Bike stands are drawn only for bicycle_parking=stands or wide_stands, not for wheel loops, racks, bollards,
 sheds, mere floor and so on (kind_of()): one for two bikes of the capacity. At a point they stand in one row
@@ -358,6 +358,19 @@ def main():
     bridges = {line.wkb for line in segments_of(ROADS | PATHS | {'pedestrian'}, bridge=True)}
     tunnels = {line.wkb for line in segments_of(ROADS | PATHS | {'pedestrian'}, tunnel=True)}
 
+    walks = [line for line in segments_of(ROADS - FEDERAL | PATHS - {'steps'} | {'pedestrian'}) if line.wkb not in tunnels]
+    walked_by = shapely.STRtree(walks)
+
+    def seated(e, n):
+        """What thing() turns a bench to, so that it faces the nearest point of a road or path."""
+        at = shapely.Point(e, n)
+        way = walks[walked_by.nearest(at)]
+        _, (to_e, to_n) = shapely.get_coordinates(shapely.shortest_line(at, way))
+        if (to_e, to_n) == (e, n):   # a point of the way itself: along it
+            (from_e, from_n), (to_e, to_n) = shapely.get_coordinates(way)
+            return math.atan2(to_n - from_n, to_e - from_e)
+        return math.atan2(to_n - n, to_e - e) - math.pi / 2
+
     motorways = shapely.STRtree(segments_of(FEDERAL, bridge=True))
 
     corners = np.array(list(ground.squares)) * 1000
@@ -442,7 +455,7 @@ def main():
         T = Things(ground)
         counts = defaultdict(int)
         for kind, e, n, tags, shape in sorted(things[square], key=lambda row: row[:3]):
-            if placed(T, kind, e, n, angle(e, n), tags, shape):
+            if placed(T, kind, e, n, (seated if kind == 'bench' else angle)(e, n), tags, shape):
                 counts[kind] += 1
             else:
                 off += 1
