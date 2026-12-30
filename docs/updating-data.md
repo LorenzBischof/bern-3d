@@ -110,6 +110,9 @@ and commit `source/roofs.txt`:
 nix develop -c python3 source/swissbuildings.py --bfs 351 --photo
 ```
 
+Roofs that lie in the shade in the current photo have their colour from an older one. When swisstopo publishes a new photo, look at the
+years and their order in `OLDER_YEARS`. To look a roof up again, take its line out of `source/roofs.txt` first.
+
 Then build the site again ([development.md](development.md#building)): with its cache, the build
 makes again only the tiles of the squares that changed.
 

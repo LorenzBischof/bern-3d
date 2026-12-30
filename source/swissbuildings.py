@@ -27,6 +27,10 @@ ROOFS = Path(__file__).resolve().parent / 'roofs.txt'
 PHOTO = ('https://wms.geo.admin.ch/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=ch.swisstopo.swissimage'
          '&STYLES=&CRS=EPSG:2056&BBOX={},{},{},{}&WIDTH={size}&HEIGHT={size}&FORMAT=image/png')
 PHOTO_SIZE = 2048   # px across a square of 1 km, about 50 cm a pixel
+# the older photos for roofs that lie in the shade in the current one (2024), best first: that of 2021 has the shortest shadows
+OLDER = PHOTO.replace('swissimage&', 'swissimage-product&') + '&TIME={year}'
+OLDER_YEARS = 2021, 2018
+SHADE = 45          # a darker colour (luminance of the sRGB bytes) is mostly shade; dark tiles and solar panels in the sun are lighter
 SOURCES = {
     '3D-Stadtmodell der Stadt Bern, Gebäude': CITY,
     'swissBUILDINGS3D 3.0': {
@@ -84,6 +88,10 @@ def parse_buildings(gml):
             yield egid, surfaces
 
 
+def luminance(c):
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+
 def roof_colour(surfaces, photo, box):
     """The colour of a building's roofs in the aerial photo, as sRGB bytes: the median of what is
     under them, the darkest 40% left out as shade. The photo shows a roof a little off its
@@ -106,9 +114,33 @@ def roof_colour(surfaces, photo, box):
                         samples.append(tuple(rows[y][3 * x:3 * x + 3]))
     if len(samples) < 10:
         return None
-    samples.sort(key=lambda c: 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2])
+    samples.sort(key=luminance)
     lit = samples[int(len(samples) * 0.4):]
     return tuple(int(statistics.median(c[k] for c in lit)) for k in range(3))
+
+
+def roof_colours(roofs, square):
+    """{key: colour or None} of the roofs, {key: surfaces}, in a square (E, N in km). One in the shade has its colour from the
+    first older photo where it isn't. Green is mostly a tree over it (the photo of 2021 has them in full leaf), so another
+    year goes first. One that is dark in all photos, as solar panels are, keeps that of the current one."""
+    e, n = square
+    box = (e * 1000, n * 1000, e * 1000 + 1000, n * 1000 + 1000)
+    name = f'photo-{e}-{n}-{PHOTO_SIZE}'
+    photo = read_png(fetch(PHOTO.format(*box, size=PHOTO_SIZE), f'{name}.png'))
+    colours = {k: roof_colour(surfaces, photo, box) for k, surfaces in roofs.items()}
+    shaded = lambda c: luminance(c) < SHADE
+    green = lambda c: c[1] > max(c[0], c[2]) + 8
+    left = [k for k, c in colours.items() if c and shaded(c)]
+    for year in OLDER_YEARS:
+        if not left:
+            break
+        photo = read_png(fetch(OLDER.format(*box, size=PHOTO_SIZE, year=year), f'{name}-{year}.png'))
+        for k in left:
+            c = roof_colour(roofs[k], photo, box)
+            if c and not shaded(c) and (shaded(colours[k]) or not green(c)):
+                colours[k] = c
+        left = [k for k in left if shaded(colours[k]) or green(colours[k])]
+    return colours
 
 
 def roof_key(egid, surfaces):
@@ -174,17 +206,15 @@ def main():
                 old.unlink()
     for (e, n), found in sorted(squares.items()):
         name = f'{e}-{n}'
-        square = (e * 1000, n * 1000, e * 1000 + 1000, n * 1000 + 1000)
         keys = {roof_key(egid, surfaces): surfaces for egid, surfaces, _ in found}
         named |= set(keys)
         new = {k: surfaces for k, surfaces in keys.items() if k not in roofs}
         if new and args.photo:
-            photo = read_png(fetch(PHOTO.format(*square, size=PHOTO_SIZE), f'photo-{name}-{PHOTO_SIZE}.png'))
-            roofs |= {k: roof_colour(surfaces, photo, square) for k, surfaces in new.items()}
+            roofs |= roof_colours(new, (e, n))
         unknown += len(new)
         buildings = [(egid, surfaces, roofs.get(roof_key(egid, surfaces)))
                      for egid, surfaces, _ in sorted(found, key=lambda b: key(*b[:2]))]
-        data = pack(buildings, square[:2])
+        data = pack(buildings, (e * 1000, n * 1000))
         (MADE / 'buildings' / f'{name}.bin').write_bytes(data)
         triangles = sum(sum(len(poly) - 2 for kind, poly in s if kind != 'GroundSurface') for _, s, _ in buildings)
         tiles[name] = {'buildings': len(buildings), 'triangles': triangles, 'bytes': len(data),
