@@ -37,6 +37,7 @@ import shapely
 from scipy.ndimage import gaussian_filter1d
 from scipy.spatial import Delaunay, QhullError, cKDTree
 
+import ground_cache
 from ground_streets import mask
 from swissdata import union
 
@@ -81,7 +82,7 @@ class Tin:
         which the kerbs' profiles are taken, so that two boxes side by side agree where they
         meet; `outlines`: more polygons (shapely) whose edges are to be edges of the triangles
         too, such as the other kinds of cover, so that each triangle has one; `own`: the heights (LV95 points
-        -> m, NaN where it has none) of a ground known better than all of these, a photo scan's own
+        -> m, NaN where it has none; `made_from` tells it from another) of a ground known better than all of these, a photo scan's own
         (sculptures.py), which wins over them."""
         self.alti, self.street, self.own = alti, street, own
         self.origin = np.array(box[:2], float)
@@ -131,10 +132,17 @@ class Tin:
         tolerance = np.where(smooth, TOLERANCE_STREET, TOLERANCE)
         points = np.array(points, float)
 
-        self.triangulate(points, segments, samples, sample_heights, sample_walk, tolerance)
+        # most of the time goes into what follows, so it is kept by all it is made from
+        made_from = [box, points, sorted(segments), samples, sample_heights, sample_walk, tolerance, alti.z, street.z, street.mask,
+                     (alti.e0, alti.n0, alti.w, alti.step), self.walk_area, self.street_area, self.kerb, self.kerb_height, self.edge,
+                     self.edge_heights, *(own.made_from if own else ())]
+        kept = ground_cache.kept('ground_tin.py', 'Tin', made_from, lambda: self.triangulate(points, segments, samples, sample_heights, sample_walk, tolerance))
+        self.points, self.ground, self.walk_heights, self.triangles, self.walk = (
+            kept[k] for k in ('points', 'ground', 'walk_heights', 'triangles', 'walk'))
+        self.rounds, self.given_up = int(kept['rounds']), int(kept['given_up'])
 
     def triangulate(self, points, segments, samples, sample_heights, sample_walk, tolerance):
-        """The triangles that keep the breaklines (`points` and the `segments` between them) and meet the samples."""
+        """The triangles that keep the breaklines (`points` and the `segments` between them) and meet the samples, as arrays by name."""
         used, judged = set(), np.zeros(0, np.int64)
         sample_points = shapely.points(samples)
         self.points = points
@@ -204,7 +212,8 @@ class Tin:
             if not add:
                 break
             self.add(np.array(add))
-        self.walk, self.triangles = walk, self.ccw(tri.simplices)
+        return {'points': self.points, 'ground': self.ground, 'walk_heights': self.walk_heights, 'walk': walk,
+                'triangles': self.ccw(tri.simplices), 'rounds': self.rounds, 'given_up': self.given_up}
 
     def kerb_profile(self):
         """The kerbs: where the sidewalks meet the streets. Along each, the street's height every

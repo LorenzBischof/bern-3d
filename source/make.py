@@ -18,7 +18,7 @@ other are made at the same time.
 It needs numpy, scipy, shapely and osmium. On GitHub, .github/workflows/pages.yml runs it and keeps the layers in
 the cache; there --drop-scan deletes each laser scan once its extracts are made, as the disk is smaller than all
 of them."""
-import argparse, hashlib, json, os, struct, subprocess, sys, time
+import argparse, hashlib, json, os, shutil, struct, subprocess, sys, time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
@@ -168,6 +168,8 @@ def main():
 
     # not made until its script is done, so that a run that is stopped, or fails, is gone on with
     if args.remake:
+        import ground_cache
+        shutil.rmtree(ground_cache.KEPT, ignore_errors=True)
         for name in LAYERS:
             mark(name, forget=True)
     had = downloads()

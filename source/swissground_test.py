@@ -7,6 +7,7 @@ from unittest import mock
 import numpy as np
 import shapely
 
+import digests
 import swissground
 
 SQUARE = (2600, 1200)
@@ -64,7 +65,7 @@ class MadeFrom(unittest.TestCase):
                 self.assertEqual(self.digest(**change), self.digest())
 
     def test_which_squares_there_are_does_not(self):
-        self.assertFalse([name for name in swissground.made_with()[0] if name.startswith('area.py')])
+        self.assertFalse([name for name in digests.code('swissground.py', 'packed_square') if name.startswith('area.py')])
 
 
 if __name__ == '__main__':

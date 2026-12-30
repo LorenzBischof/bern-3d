@@ -29,9 +29,9 @@ make reaching out through them. What the ground is made of where OpenStreetMap s
 of each triangle beside its cover, and those areas' outlines are edges as well. The sports pitches' lines (pitch_markings.py) are paint too,
 on whatever cover the pitch is.
 
-A square is made again only when what it is made from has changed: the code, the pinned packages, or what inputs()
-reads near it. A digest of these is kept with it in tiles/made/index.json (`from`)."""
-import argparse, functools, hashlib, json, os, struct, sys, warnings
+A square is made again only when what it is made from has changed: the code that packed_square() uses (digests.py), the pinned
+packages, or what inputs() reads near it. A digest of these is kept with it in tiles/made/index.json (`from`)."""
+import argparse, hashlib, json, os, struct, sys, warnings
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from itertools import repeat
 
@@ -40,10 +40,9 @@ import shapely
 from scipy.ndimage import gaussian_filter, label, median_filter
 from scipy.spatial import cKDTree
 
-from digests import code
 from scan import BRIDGE, GROUND, STEP, scan_ground, scan_item
-from survey import SOURCE as SURVEY, objects as survey_objects
-from swissdata import MADE, TILES, Grid, alti_items, fetch, read_index, squares_asked, union, write_index
+from survey import FOLDER, SOURCE as SURVEY, objects as survey_objects
+from swissdata import CACHE, MADE, TILES, Grid, alti_items, fetch, read_index, squares_asked, union, write_index
 from street_paint import PAINTS, PAVED, read_crossings, read_markings
 from ground_streets import smooth_streets
 from ground_surfaces import MATERIALS, read_surfaces
@@ -51,6 +50,7 @@ from ground_stairs import build_stairs_mesh, collect_stairs, read_osm_steps, rea
 from pitch_markings import lines, read_fields
 from ground_tin import KERB_DOWN, Tin, areas_only
 from sculpture_file import read_ground as scanned_ground
+import ground_cache
 import osm
 import under_bridges
 
@@ -147,17 +147,17 @@ def inputs(square, osm_steps=(), tlm_stairs=(), surfaces=None, pitch_lines=()):
             'surfaces': {m: near for m, area in (surfaces or {}).items() if not (near := areas_only(shapely.intersection(area, box))).is_empty}}
 
 
-@functools.cache
-def made_with():
-    return [code('swissground.py', 'build_square', 'pack'), (TILES.parent / 'flake.lock').read_text()]
-
-
 def made_from(square, given, items):
     """The digest of all that a square is made from."""
     sheets = sheets_of(reach_of(square))
-    parts = [made_with(), [items[f'{e}-{n}'][0] for e, n in sheets], [scan_item(sheet)[0] for sheet in sheets], given]
+    parts = [ground_cache.made_with('swissground.py', 'packed_square'), [items[f'{e}-{n}'][0] for e, n in sheets], [scan_item(sheet)[0] for sheet in sheets], given]
     plain = lambda v: hashlib.sha256(v.tobytes()).hexdigest() if isinstance(v, np.ndarray) else shapely.to_wkb(v, hex=True)
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=plain).encode()).hexdigest()
+
+
+def scan_kept(sheet, kind):
+    """Whether scan_ground() has its extract of a sheet."""
+    return (CACHE / f'{scan_item(sheet)[0]}-class{kind}-{STEP}m.npy').exists()
 
 
 def ground_grid(bare, reach, covers, objects):
@@ -219,6 +219,14 @@ def land_cover(objects):
     return areas
 
 
+def surfaces_in(box):
+    """read_surfaces() of the box, from the cache if the land cover and OpenStreetMap's extract are the same."""
+    survey = [f'{path.name} {hashlib.sha256(path.read_bytes()).hexdigest()}' for path in sorted(FOLDER.glob('*.LCSF.txt'))]
+    found = ground_cache.kept('ground_surfaces.py', 'read_surfaces', [box, survey, hashlib.sha256(osm.extract().read_bytes()).hexdigest()],
+                              lambda: {str(m): np.frombuffer(shapely.to_wkb(area), np.uint8) for m, area in read_surfaces(box).items()})
+    return {int(m): shapely.from_wkb(area.tobytes()) for m, area in found.items()}
+
+
 def own_ground(cells):
     """The heights of the scans' own ground (east, north, height cells) at points: the median of the cells within
     OWN_REACH, NaN where there is none; None without cells."""
@@ -232,6 +240,7 @@ def own_ground(cells):
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', RuntimeWarning)   # a point with no cell near: NaN
             return np.nanmedian(h, axis=1)
+    own.made_from = cells, ground_cache.made_with('swissground.py', 'own_ground').encode()
     return own
 
 
@@ -343,14 +352,19 @@ def write_square(square, items, osm_steps, tlm_stairs, surfaces, pitch_lines, la
     made = made_from(square, given, items)
     if last.get('from') == made and path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == last['sha256']:
         return name, last
-    corners, triangles, cover, surface, sources = build_square(square, given, items)
-    data = pack(corners, triangles, cover, surface)
+    kept = ground_cache.kept('swissground.py', 'packed_square', [made], lambda: packed_square(square, given, items))
+    data, about = kept['data'].tobytes(), json.loads(str(kept['about']))
     path.write_bytes(data)
+    return name, about | {'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'from': made}
+
+
+def packed_square(square, given, items):
+    """A square's file and, as JSON, what the index says about it."""
+    corners, triangles, cover, surface, sources = build_square(square, given, items)
     named = lambda numbers, names: {names[k]: int(c) for k, c in enumerate(np.bincount(numbers)) if c and k}
-    return name, {'corners': len(corners), 'triangles': len(triangles), 'bytes': len(data),
-                  'sha256': hashlib.sha256(data).hexdigest(), 'from': made,
-                  'cover': named(cover, KINDS), 'surface': named(surface, MATERIALS),
-                  'sources': sources | {'land cover': 'source/survey'}}
+    about = {'corners': len(corners), 'triangles': len(triangles), 'cover': named(cover, KINDS), 'surface': named(surface, MATERIALS),
+             'sources': sources | {'land cover': 'source/survey'}}
+    return {'data': np.frombuffer(pack(corners, triangles, cover, surface), np.uint8), 'about': np.array(json.dumps(about))}
 
 
 def main():
@@ -372,14 +386,14 @@ def main():
         sys.exit(f'elevation sheets missing from the catalogue: {", ".join(sorted(missing))}')
     with ProcessPoolExecutor(args.jobs) as pool:
         for kind in (GROUND, BRIDGE):
-            list(pool.map(scan_ground, sorted(sheets), repeat(kind)))
+            list(pool.map(scan_ground, sorted(sheet for sheet in sheets if not scan_kept(sheet, kind)), repeat(kind)))
     if whole:
         for old in (MADE / 'ground').glob('*.bin'):
             if tuple(map(int, old.stem.split('-'))) not in chosen:
                 old.unlink()
     osm_steps = read_osm_steps(osm.only('stairs', 'w/highway=steps'))
     tlm_stairs = read_tlm_stairs(TILES / 'stairs.json')
-    surfaces, pitch_lines = read_surfaces(box), [lines(field) for field in read_fields()]
+    surfaces, pitch_lines = surfaces_in(box), [lines(field) for field in read_fields()]
     last = read_index().get('ground', {}).get('squares', {})
     done = {}
     with ProcessPoolExecutor(args.jobs) as pool:
@@ -391,6 +405,7 @@ def main():
             done[name] = entry
             if entry != last.get(name):
                 print(f'{name}: {entry["triangles"]} triangles, {entry["bytes"] // 1024} KB', file=sys.stderr)
+    ground_cache.prune()
     same = sum(entry == last.get(name) for name, entry in done.items())
     print(f'{same} of {len(chosen)} squares unchanged', file=sys.stderr)
     write_index('ground', done, {'sources': SOURCES, 'kinds': KINDS, 'materials': MATERIALS}, replace=whole)
