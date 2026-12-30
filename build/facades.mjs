@@ -59,7 +59,7 @@ const BLIND = new Set([1241, 1242, 1251, 1252, 1271, 1272, 1273, 1274, 1275, 127
 // a home with something else in it: shops on its ground floor (GKAT)
 const SHOPS = new Set([1030, 1040]);
 
-// The walls' planes of a building: [{ n: [x, z] its normal, out of the building as swissBUILDINGS3D winds its
+// The walls' planes of a building: [{ n: [x, z] its normal, out of the building as the buildings' files wind their
 // walls, d, triangles, ... }], the triangles' corners as the building has them (x east, y up, z south, in m from
 // ORIGIN).
 function planesOf(b) {
@@ -194,9 +194,10 @@ function layout(entry, own) {
   if (!entry || !own.length) return null;
   const [storeys, , , cls] = entry;
   if (!storeys || BLIND.has(cls)) return null;
-  // the building's foot, and the eaves of most of its walls' length
+  // the building's foot, and the eaves of most of the length of its walls from there up (not a dormer's or a chimney's)
   const foot = Math.min(...own.map((w) => w.bottom));
-  const byLength = own.toSorted((a, c) => a.eaves - c.eaves), total = own.reduce((s, w) => s + w.u1 - w.u0, 0);
+  const up = own.filter((w) => w.bottom < foot + STOREY[1]);
+  const byLength = up.toSorted((a, c) => a.eaves - c.eaves), total = up.reduce((s, w) => s + w.u1 - w.u0, 0);
   let run = 0, eaves = byLength.at(-1).eaves;
   for (const w of byLength) if ((run += w.u1 - w.u0) >= total / 2) { eaves = w.eaves; break; }
   const height = eaves - foot;

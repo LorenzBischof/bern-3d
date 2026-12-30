@@ -7,8 +7,8 @@ shelter with EGID 0, its roof coloured from SWISSIMAGE as a building's.
 Read from the city's I3S scene layer as source/bernstructures.py reads the bridges. The layer has
 the roofs only, mostly as closed slabs some 20 cm thick at their height above the ground, as
 swissBUILDINGS3D has the shelters it knows: what holds them up is not in the data. About half of
-them swissBUILDINGS3D has already, often 0.5 m higher or lower or a metre aside, and not as one
-kind of object (as Flugdach, Offenes Gebaeude, Gebaeude Einzelhaus, each of which holds other
+them are among the buildings already, from swissBUILDINGS3D, often 0.5 m higher or lower or a metre
+aside, and not as one kind of object (as Flugdach, Offenes Gebaeude, Gebaeude Einzelhaus, each of which holds other
 things too), so the script runs after source/swissbuildings.py and leaves out a shelter whose roof
 lies on a building's upward faces (ALREADY, within NEAR). Of the rest each triangle is kept once
 (one shelter has its triangles up to 153 times), a closed slab wound inside out is turned, and an
@@ -35,7 +35,7 @@ SOURCES = {
 }
 UP = 0.5        # a face is the roof's when its normal is within 60° of straight up
 NEAR = 1.2      # m: a point of a roof this close to a building's upward face is on it
-ALREADY = 0.5   # the share of a roof's points on a building's surface for swissBUILDINGS3D to have it
+ALREADY = 0.5   # the share of a roof's points on a building's surface for the buildings to have it
 STEP = 0.5      # m between the points tried on a roof and on the buildings' faces
 
 
@@ -86,7 +86,7 @@ def points(tris):
 
 
 def building_triangles(name):
-    """The triangles of swissBUILDINGS3D's buildings in the square, as an array (n, 3, 3) in m."""
+    """The triangles of the buildings in the square, as an array (n, 3, 3) in m."""
     path = MADE / 'buildings' / f'{name}.bin'
     if not path.exists():
         return np.zeros((0, 3, 3))
@@ -132,7 +132,7 @@ def main():
         opened += not closed
         surfaces = [('RoofSurface' if normal_z(tri) > UP else 'WallSurface', list(tri)) for tri in tris]
         squares[square].append((fid, surfaces))
-    print(f'{sum(map(len, squares.values()))} shelters taken, {known} left out as swissBUILDINGS3D has them, '
+    print(f'{sum(map(len, squares.values()))} shelters taken, {known} left out as the buildings have them, '
           f'{opened} of them open (drawn from both sides)', file=sys.stderr)
     folder = TILES / 'shelters'
     folder.mkdir(parents=True, exist_ok=True)

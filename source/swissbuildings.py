@@ -1,7 +1,9 @@
-"""The buildings of swissBUILDINGS3D 3.0 for squares of 1 km on the LV95 grid, into tiles/made/:
-one file of buildings for each square (pack.py), and in tiles/made/index.json what
-each holds and where it comes from. The roofs' colours are read off SWISSIMAGE, gigabytes for the city, so they are
-kept in source/roofs.txt: a line for each roof with its place (roof_place) and colour, - for none.
+"""The buildings for squares of 1 km on the LV95 grid, into tiles/made/: those of the City of Bern's 3D city
+model (citybuildings.py), and those of swissBUILDINGS3D 3.0 that it doesn't have. One file of buildings for each
+square (pack.py), and in tiles/made/index.json what each holds and where it comes from. The roofs' colours are read
+off SWISSIMAGE, gigabytes for the city, so they are kept in source/roofs.txt: a line for each building with its EGID,
+or without one its place (roof_key), and its roof's colour, - for none. By EGID, so that a colour stays with the
+building when another model has it, or a newer edition.
 
     nix develop -c python3 source/swissbuildings.py --bfs 351
     nix develop -c python3 source/swissbuildings.py 2600-1200 2601-1201
@@ -15,6 +17,9 @@ import argparse, hashlib, math, statistics, sys, zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import numpy as np
+
+from citybuildings import LAYER, SOURCE as CITY, city_buildings, surfaces as city_surfaces, uncovered
 from pack import pack
 from swissdata import MADE, catalogue, fetch, read_png, squares_asked, write_index
 
@@ -23,6 +28,7 @@ PHOTO = ('https://wms.geo.admin.ch/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAY
          '&STYLES=&CRS=EPSG:2056&BBOX={},{},{},{}&WIDTH={size}&HEIGHT={size}&FORMAT=image/png')
 PHOTO_SIZE = 2048   # px across a square of 1 km, about 50 cm a pixel
 SOURCES = {
+    '3D-Stadtmodell der Stadt Bern, Gebäude': CITY,
     'swissBUILDINGS3D 3.0': {
         'url': 'https://www.swisstopo.admin.ch/en/landscape-model-swissbuildings3d-3-0',
         'licence': 'swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices'},
@@ -36,6 +42,10 @@ SOURCES = {
 
 # where a building is that attractions.py has in more detail: here the timber tower is a closed cylinder
 REPLACED = [(2599874, 1196511)]
+# the city's buildings left out, by EGID, so that swissBUILDINGS3D's stay: the Bundeshaus, a landmark, has round domes there
+# and cones in the city's model (90% of the scan's points on them are within 0.40 m, and 0.78 m)
+LEFT_OUT = {2242547}
+
 
 def sheets(box):
     """{sheet: (item id, path of the zip of its CityGML)} for the newest edition of each sheet of
@@ -59,7 +69,7 @@ def parse_buildings(gml):
             continue
         egid = next((int(a.find('{*}value').text) for a in el.iter()
                      if a.tag.endswith('}intAttribute') and a.get('name') == 'EGID'), 0)
-        surfaces = []
+        surfaces, corners = [], {}   # each corner is kept once for all the triangles at it: they are most of the memory
         for s in el.iter():
             kind = s.tag.split('}')[1]
             if kind not in ('GroundSurface', 'WallSurface', 'RoofSurface', 'ClosureSurface'):
@@ -67,7 +77,8 @@ def parse_buildings(gml):
             for p in s.iter():
                 if p.tag.endswith('posList'):
                     v = list(map(float, p.text.split()))
-                    surfaces.append((kind, [tuple(v[i:i + 3]) for i in range(0, len(v) - 3, 3)]))
+                    points = (tuple(v[i:i + 3]) for i in range(0, len(v) - 3, 3))
+                    surfaces.append((kind, [corners.setdefault(p, p) for p in points]))
         el.clear()
         if surfaces:
             yield egid, surfaces
@@ -100,10 +111,33 @@ def roof_colour(surfaces, photo, box):
     return tuple(int(statistics.median(c[k] for c in lit)) for k in range(3))
 
 
-def roof_place(surfaces):
-    """The south-west corner of the box round a building, in mm."""
+def roof_key(egid, surfaces):
+    """What names a building in roofs.txt: its EGID, or the south-west corner of the box round it, in mm."""
+    if egid:
+        return (egid,)
     points = [p for kind, poly in surfaces if kind != 'GroundSurface' for p in poly]
     return tuple(min(round(p[k] * 1000) for p in points) for k in (0, 1))
+
+
+def merged(swiss):
+    """The city's model's version and the buildings there are to be, [(EGID, surfaces, item or None), ...]: the city's,
+    and of swissBUILDINGS3D's [(EGID, surfaces, item), ...] those that the city's don't cover."""
+    version, city = city_buildings()
+    city = [b for b in city if b[0] not in LEFT_OUT]
+    triangles = lambda surfaces: np.array([poly for kind, poly in surfaces if kind != 'GroundSurface'])   # it comes triangulated
+    kept = [b for b, own in zip(swiss, uncovered([triangles(s) for _, s, _ in swiss], [tris for _, tris in city])) if own]
+    # where the city's model has only a part of a building that stays, that part goes
+    whole = {egid for egid, *_ in kept if egid}
+    city = [b for b in city if b[0] not in whole]
+    print(f'{len(city)} buildings of the city\'s model, {len(kept)} of swissBUILDINGS3D of {len(swiss)}', file=sys.stderr)
+    return version, [(egid, city_surfaces(tris), None) for egid, tris in city] + kept
+
+
+def place(surfaces):
+    """The square of 1 km a building belongs to, the one its middle is in, and its middle."""
+    pts = [p for _, poly in surfaces for p in poly]
+    middle = sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
+    return tuple(math.floor(c / 1000) for c in middle), middle
 
 
 def key(egid, surfaces):
@@ -119,22 +153,20 @@ def main():
     squares = {k: [] for k in chosen}
     box = (min(e for e, _ in chosen) * 1000, min(n for _, n in chosen) * 1000,
            (max(e for e, _ in chosen) + 1) * 1000, (max(n for _, n in chosen) + 1) * 1000)
-    items = {}
-    for sheet, (item, path) in sheets(box).items():
-        count = 0
-        for egid, surfaces in read_buildings(path):
-            pts = [p for _, poly in surfaces for p in poly]
-            # a building belongs to the square its middle is in
-            ce, cn = sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
-            square = (math.floor(ce / 1000), math.floor(cn / 1000))
-            if square in squares and all(math.dist((ce, cn), p) > 3 for p in REPLACED):
-                squares[square].append((egid, surfaces))
-                items.setdefault(square, set()).add(item)
-                count += 1
-        print(f'{item}: {count} buildings in the squares', file=sys.stderr)
+    swiss = []
+    for item, path in sheets(box).values():
+        found = [(egid, surfaces, item) for egid, surfaces in read_buildings(path) if place(surfaces)[0] in squares]
+        print(f'{item}: {len(found)} buildings in the squares', file=sys.stderr)
+        swiss += found
+    version, buildings = merged(swiss)
+    for egid, surfaces, item in buildings:
+        square, middle = place(surfaces)
+        if square in squares and all(math.dist(middle, p) > 3 for p in REPLACED):
+            squares[square].append((egid, surfaces, item))
     (MADE / 'buildings').mkdir(parents=True, exist_ok=True)
     rows = (line.split() for line in ROOFS.read_text().splitlines())
-    roofs = {(int(e), int(n)): None if c == '-' else tuple(bytes.fromhex(c)) for e, n, c in rows}
+    roofs = {tuple(map(int, key)): None if c == '-' else tuple(bytes.fromhex(c)) for *key, c in rows}
+    named = set()
     tiles, unknown = {}, 0
     if whole:
         for old in (MADE / 'buildings').glob('*.bin'):
@@ -143,23 +175,28 @@ def main():
     for (e, n), found in sorted(squares.items()):
         name = f'{e}-{n}'
         square = (e * 1000, n * 1000, e * 1000 + 1000, n * 1000 + 1000)
-        new = {roof_place(surfaces): surfaces for _, surfaces in found if roof_place(surfaces) not in roofs}
+        keys = {roof_key(egid, surfaces): surfaces for egid, surfaces, _ in found}
+        named |= set(keys)
+        new = {k: surfaces for k, surfaces in keys.items() if k not in roofs}
         if new and args.photo:
             photo = read_png(fetch(PHOTO.format(*square, size=PHOTO_SIZE), f'photo-{name}-{PHOTO_SIZE}.png'))
-            roofs |= {place: roof_colour(surfaces, photo, square) for place, surfaces in new.items()}
+            roofs |= {k: roof_colour(surfaces, photo, square) for k, surfaces in new.items()}
         unknown += len(new)
-        buildings = [(egid, surfaces, roofs.get(roof_place(surfaces)))
-                     for egid, surfaces in sorted(found, key=lambda b: key(*b))]
+        buildings = [(egid, surfaces, roofs.get(roof_key(egid, surfaces)))
+                     for egid, surfaces, _ in sorted(found, key=lambda b: key(*b[:2]))]
         data = pack(buildings, square[:2])
         (MADE / 'buildings' / f'{name}.bin').write_bytes(data)
         triangles = sum(sum(len(poly) - 2 for kind, poly in s if kind != 'GroundSurface') for _, s, _ in buildings)
         tiles[name] = {'buildings': len(buildings), 'triangles': triangles, 'bytes': len(data),
                        'sha256': hashlib.sha256(data).hexdigest(),
-                       'sources': {'swissBUILDINGS3D 3.0': sorted(items.get((e, n), ())),
+                       'sources': {'3D-Stadtmodell der Stadt Bern, Gebäude': f'{LAYER}, version {version}',
+                                   'swissBUILDINGS3D 3.0': sorted({item for *_, item in found if item}),
                                    'SWISSIMAGE (roof colours)': 'source/roofs.txt'}}
         print(f'{name}: {len(buildings)} buildings, {triangles} triangles, {len(data) // 1024} KB', file=sys.stderr)
     if args.photo:
-        ROOFS.write_text(''.join(f'{e} {n} {bytes(c).hex() if c else "-"}\n' for (e, n), c in sorted(roofs.items())))
+        # without those of buildings that are gone
+        ROOFS.write_text(''.join(f'{" ".join(map(str, k))} {bytes(c).hex() if c else "-"}\n'
+                                 for k, c in sorted(roofs.items(), key=lambda r: (len(r[0]), r[0])) if k in named or not whole))
     elif unknown:
         print(f"::warning::{unknown} roofs aren't in source/roofs.txt and have no colour: run source/swissbuildings.py "
               'with --photo and commit it', file=sys.stderr)
