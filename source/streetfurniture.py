@@ -7,12 +7,25 @@ glow at night.
     nix develop -c python3 source/streetfurniture.py
 
 Benches, bins, post boxes, fire hydrants,
-recycling points, bike stands and picnic tables (nodes), as plain shapes of usual sizes turned to the nearest
-road, and moved out of a photo scan's foot (tiles/sculptures, a statue's stair wall, say) to CLEAR in front of it,
-as the scan measured the wall and the map's point is rough; and the street
-lamps, on a bridge's deck where their street is on it, facing the street or path they stand at. ewb doesn't say how high they
-are: LAMP_HEIGHT, or HUNG_HEIGHT on a wire, but lower under a low bridge. The sizes are a likeness, not measured,
-and the same everywhere in the city. Toboggan runs and towers come from attractions.py. Fences, walls and hedges are not drawn (yet).
+recycling points, bike stands and picnic tables, as plain shapes of usual sizes. Those mapped as a point are turned to
+the nearest road, and moved out of a photo scan's foot (tiles/sculptures, a statue's stair wall, say) to CLEAR in front of it,
+as the scan measured the wall and the map's point is rough.
+
+What the map says of a bench is followed (bench()): whether it has a backrest, the way a sitter faces (at a point), its colour or else
+its material's, and its length or seats. Without the tag it has a backrest, has its back on the right of the nearest road in the direction that
+is drawn in, is BENCH_LENGTH long and has the city's GREEN: as most without a colour or material have in SWISSIMAGE. A bench mapped as a line is drawn along it, the line in its middle; its back is on that same side,
+and inside a ring, as round a tree; without the tags it is concrete, as most of them show there.
+
+Bike stands are drawn only for bicycle_parking=stands or wide_stands, not for wheel loops, racks, bollards,
+sheds, mere floor and so on (kind_of()): one for two bikes of the capacity. At a point they stand in one row
+along the road, ROW_STANDS at most, also without a type, and STANDS of them without a capacity. In a mapped outline they
+stand in rows along it, but without a type none do: of the outlines with one, three in four are something else. Benches
+and bike stands mapped as underground are left out.
+
+The street lamps stand on a bridge's deck where their street is on it, facing the street or path they stand at. ewb
+doesn't say how high they are: LAMP_HEIGHT, or HUNG_HEIGHT on a wire, but lower under a low bridge. The sizes that aren't
+tagged are a likeness, not measured, and the same everywhere in the city. Toboggan runs and towers come from
+attractions.py. Fences, walls and hedges are not drawn (yet).
 
 tiles/made/lamps.bin: b'CLMP', uint32 version, uint32 count; then for each lamp east and north from
 ORIGIN, the height of its foot and the lamp's height, in cm, the direction square to its street, towards
@@ -21,7 +34,7 @@ LAMP_STREET), how far the street's middle is that way, in cm (negative the other
 the wire goes that way and the other, in cm, negative to a mast and positive to a wall or the next lamp, 0 where it is drawn
 from the lamp on that side; 0 and 0 for a lamp on its own pole; and its share of a
 lamp's usual light, in hundredths (all int32)."""
-import functools, hashlib, math, struct, sys
+import functools, hashlib, math, re, struct, sys
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 
@@ -60,11 +73,35 @@ ROADS = {'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified'
 FEDERAL = {'motorway'}
 # what a lamp lights where no road is near
 PATHS = {'footway', 'path', 'cycleway', 'steps', 'track'}
+BENCH_LENGTH = 1.8   # m
+SEAT = 0.45          # m of a bench for each seat: a BENCH_LENGTH for four, the most common number
+BENCH_DEPTH = 0.45   # m
+PIECE = 3.0          # m of a long bench that follow the ground as one, at most
+STANDS = 5           # at a point without a capacity
+STAND_GAP = 0.8      # m from one bike stand to the next, where an outline doesn't say otherwise
+ROW = 1.8            # m across an outline that a row of stands takes at least, a bike's length (a guess)
+ROW_STANDS = 25      # at a point, at most: a larger parking isn't one row, and how it lies the point doesn't tell
 # colours, sRGB
-METAL, DARK, WOOD = (138, 141, 143), (62, 66, 70), (156, 123, 91)
+METAL, DARK = (138, 141, 143), (62, 66, 70)
+WOOD = (150, 129, 106)   # between a new bench's boards and weathered ones, in photos and SWISSIMAGE
 YELLOW, RED, BIN = (242, 194, 0), (184, 72, 58), (93, 106, 95)
+STONE = (161, 159, 153)   # as source/swissfountains.py's
+MATERIALS = {'wood': WOOD, 'lacquered_wood': WOOD, 'varnished_wood': WOOD, 'metal': METAL, 'steel': METAL,
+             'concrete': attractions.CONCRETE, 'stone': STONE, 'granite': STONE}   # a plastic one can have any colour
+# the names in colour=* that Bern's benches have, as paints rather than CSS's pure colours: green is the city's own bench in
+# two street photos (Panoramax, of the benches with a panoramax tag), blue, red, brown and petrol are what SWISSIMAGE shows
+# of benches with that tag, the rest are by hand or, the greys and pale ones, about CSS's
+GREEN = (115, 145, 130)
+COLOURS = {
+    'green': GREEN, 'darkgreen': (62, 90, 80), 'darkseagreen': (143, 188, 143), 'petrol': (65, 105, 115), 'teal': (65, 120, 120),
+    'blue': (75, 98, 178), 'cyan': (95, 185, 200), 'paleturquoise': (175, 238, 238),
+    'red': (214, 95, 75), 'maroon': (105, 50, 45), 'pink': (255, 192, 203), 'yellow': YELLOW,
+    'brown': (118, 104, 86), 'braun': (118, 104, 86), 'lightbrown': WOOD,
+    'black': (40, 41, 43), 'darkslategrey': (47, 79, 79), 'gray': (128, 128, 128), 'grey': (128, 128, 128),
+    'silver': (192, 192, 192), 'lightgray': (211, 211, 211), 'white': (240, 240, 236)}
+COMPASS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW']
 FILTER = ['n/highway=street_lamp', 'w/wikidata=Q1515399',
-          'n/amenity=bench,waste_basket,post_box,recycling,bicycle_parking', 'n/emergency=fire_hydrant',
+          'nw/amenity=bench,bicycle_parking', 'n/amenity=waste_basket,post_box,recycling', 'n/emergency=fire_hydrant',
           'n/leisure=picnic_table', 'w/highway=' + ','.join(sorted(ROADS | PATHS | {'pedestrian'})), *attractions.FILTER]
 SOURCES = {
     'OpenStreetMap (street furniture)': {'url': osm.URL, 'licence': '© OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright'},
@@ -128,12 +165,101 @@ class Things:
                        for k in range(sides)], base, top, colour)
 
 
-def thing(T, kind, e, n, a):
-    """One thing at (e, n), turned to `a` (radians from east, along the nearest road)."""
+def number(text):
+    """The positive number a tag gives, in metres if it has a unit, or None."""
+    found = re.fullmatch(r'(\d+(?:\.\d+)?) ?m?', text or '')
+    return float(found[1]) or None if found else None
+
+
+def bearing(text):
+    """direction=*, degrees or a compass point, in degrees clockwise from north, or None: also for a range."""
+    text = (text or '').strip().upper()
+    if text in COMPASS:
+        return COMPASS.index(text) * 22.5
+    return float(text) % 360 if re.fullmatch(r'\d+(\.\d+)?', text) else None
+
+
+def colour(tags, line=False):
+    """A bench's colour: the tagged one, else its material's, that of its surface first, else GREEN, or for a line concrete."""
+    text = re.sub('[ _-]', '', tags.get('colour', '').lower())
+    if found := re.fullmatch('#([0-9a-f]{3}|[0-9a-f]{6})', text):
+        digits = found[1] if len(found[1]) == 6 else ''.join(d * 2 for d in found[1])
+        return tuple(bytes.fromhex(digits))
+    if text in COLOURS:
+        return COLOURS[text]
+    named = [m.strip() for key in ('surface', 'material') for m in tags.get(key, '').split(';')]
+    return next((MATERIALS[m] for m in named if m in MATERIALS), attractions.CONCRETE if line else GREEN)
+
+
+def bench(tags, line=False):
+    """What a bench's tags say: its length in m, whether it has a back of its own (not with backrest=wall), the bearing
+    a sitter faces or None, and its colour."""
+    seats = number(tags.get('seats'))
+    length = number(tags.get('length')) or (seats * SEAT if seats else BENCH_LENGTH)
+    return length, tags.get('backrest', 'yes') not in ('no', 'wall'), bearing(tags.get('direction')), colour(tags, line)
+
+
+def hidden(tags):
+    """Whether it is mapped as underground."""
+    return any(tags.get(key, '').startswith('-') for key in ('layer', 'level'))
+
+
+def bench_along(T, line, a, back, colour):
+    """A bench along a line (shapely), its back inside a ring, or on the right of the direction `a`."""
+    points = shapely.get_coordinates(shapely.segmentize(shapely.remove_repeated_points(line), PIECE))
+    ring = line.is_ring
+    steps = np.diff(points, axis=0)
+    left = np.column_stack([-steps[:, 1], steps[:, 0]]) / np.hypot(*steps.T)[:, None]
+    before, after = np.vstack([left[-1] if ring else left[0], left]), np.vstack([left, left[0] if ring else left[-1]])
+    # at a corner the pieces meet on the line that halves it, but not far out at a sharp one
+    joint = (before + after) / np.maximum(1 + (before * after).sum(1), 0.5)[:, None]
+    if ring:
+        side = 1 if shapely.is_ccw(line) else -1
+    else:
+        side = 1 if (points[-1] - points[0]) @ (math.cos(a), math.sin(a)) < 0 else -1
+
+    def strip(inner, outer, base, top):
+        for k in range(len(steps)):
+            corners = [points[k] + joint[k] * inner, points[k + 1] + joint[k + 1] * inner,
+                       points[k + 1] + joint[k + 1] * outer, points[k] + joint[k] * outer]
+            T.middle = T.ground.heights(points[k:k + 2].mean(0, keepdims=True))[0]
+            T.standing(corners, base, top, colour)
+    strip(-BENCH_DEPTH / 2, BENCH_DEPTH / 2, 0.42, 0.47)
+    if back:
+        strip(side * 0.22 - 0.025, side * 0.22 + 0.025, 0.5, 0.85)
+
+
+def rows_in(outline, count):
+    """The places of `count` bike stands in an outline (a shapely polygon), or of as many as fit a row STAND_GAP apart if it
+    is None, as (east, north), and the direction of their rows (radians from east): along its longer side, in as few
+    rows as have room for them."""
+    corner, *ends = shapely.get_coordinates(shapely.oriented_envelope(outline))[[1, 0, 2]]
+    across, along = sorted((end - corner for end in ends), key=lambda side: np.hypot(*side))
+    for rows in range(1, max(1, int(np.hypot(*across) / ROW)) + 1):
+        starts = [corner + across * (k + 0.5) / rows for k in range(rows)]
+        inside = shapely.intersection(outline, shapely.MultiLineString([(p, p + along) for p in starts]))
+        # not where a row only touches a corner
+        inside = shapely.MultiLineString([part for part in shapely.get_parts(inside) if part.length])
+        if count is None or inside.length >= count * STAND_GAP:
+            break
+    count = count or int(inside.length / STAND_GAP)
+    places = shapely.line_interpolate_point(inside, (np.arange(count) + 0.5) / count, normalized=True)
+    return shapely.get_coordinates(places), math.atan2(along[1], along[0])
+
+
+def thing(T, kind, e, n, a, tags, shape=None):
+    """One thing at (e, n), turned to `a` (radians from east, along the nearest road; a bench's sitter faces a quarter turn
+    left of it), or in its mapped shape (shapely)."""
     if kind == 'bench':
-        T.box(e, n, a, 1.8, 0.45, 0.42, 0.47, WOOD)
-        c, s = math.cos(a + math.pi / 2), math.sin(a + math.pi / 2)
-        T.box(e - c * 0.22, n - s * 0.22, a, 1.8, 0.05, 0.5, 0.85, WOOD)
+        length, back, faces, paint = bench(tags, shape is not None)
+        if shape is not None:
+            return bench_along(T, shape, a, back, paint)
+        if faces is not None:
+            a = -math.radians(faces)
+        T.box(e, n, a, length, BENCH_DEPTH, 0.42, 0.47, paint)
+        if back:
+            c, s = math.cos(a + math.pi / 2), math.sin(a + math.pi / 2)
+            T.box(e - c * 0.22, n - s * 0.22, a, length, 0.05, 0.5, 0.85, paint)
     elif kind == 'picnic_table':
         c, s = math.cos(a + math.pi / 2), math.sin(a + math.pi / 2)
         T.box(e, n, a, 1.8, 0.75, 0.71, 0.76, WOOD)
@@ -152,9 +278,18 @@ def thing(T, kind, e, n, a):
     elif kind == 'recycling':
         T.box(e, n, a, 1.5, 1.5, 0, 1.6, BIN)
     elif kind == 'bicycle_parking':
-        c, s = math.cos(a), math.sin(a)
-        for k in range(-2, 3):
-            T.box(e + c * k * 0.8, n + s * k * 0.8, a + math.pi / 2, 0.7, 0.05, 0, 0.75, METAL)
+        capacity = number(tags.get('capacity'))
+        count = math.ceil(capacity / 2) if capacity else None
+        if shape is not None:
+            places, a = rows_in(shape, count)
+        else:
+            on = np.arange(min(count or STANDS, ROW_STANDS)) * STAND_GAP
+            places = (e, n) + np.outer(on - on.mean(), (math.cos(a), math.sin(a)))
+        ground = T.ground.heights(places)
+        for k, p in enumerate(places):
+            if shape is not None or count:   # these reach further, over a slope: the height of those next to it, past a dent
+                T.middle = np.median(ground[max(k - 2, 0):k + 3])
+            T.box(*p, a + math.pi / 2, 0.7, 0.05, 0, 0.75, METAL)
 
 
 def clear_of(feet, e, n):
@@ -166,20 +301,26 @@ def clear_of(feet, e, n):
     return q.x, q.y
 
 
-def placed(T, kind, e, n, a):
+def placed(T, kind, e, n, a, tags, shape=None):
     """Adds a thing as thing() does, and whether it did: not where a corner of it is off the ground."""
     before = len(T.parts)
     T.middle = T.ground.heights(np.array([(e, n)]))[0]
-    thing(T, kind, e, n, a)
+    thing(T, kind, e, n, a, tags, shape)
     if all(math.isfinite(z) for surfaces, _ in T.parts[before:] for _, ring in surfaces for _, _, z in ring):
         return True
     del T.parts[before:]
     return False
 
 
-def kind_of(tags):
-    if tags.get('amenity') in ('bench', 'waste_basket', 'post_box', 'recycling', 'bicycle_parking'):
-        return tags['amenity']
+def kind_of(tags, outline=False):
+    """What to draw of what is mapped as a point, or as a line or an outline; or None."""
+    kind = tags.get('amenity')
+    if kind in ('bench', 'bicycle_parking') and hidden(tags):
+        return None
+    if kind == 'bicycle_parking' and tags.get('bicycle_parking', None if outline else 'stands') not in ('stands', 'wide_stands'):
+        return None
+    if kind in ('bench', 'waste_basket', 'post_box', 'recycling', 'bicycle_parking'):
+        return kind
     if tags.get('leisure') == 'picnic_table':
         return 'picnic_table'
     if tags.get('emergency') == 'fire_hydrant':
@@ -252,7 +393,8 @@ def main():
 
     _, feet = scanned_ground((-math.inf, -math.inf, math.inf, math.inf))
     things, lamps, cleared = defaultdict(list), [], 0
-    for e, n, tags in nodes.values():
+    along = {i for tags, ids in ways if kind_of(tags, outline=True) == 'bench' for i in ids}
+    for i, (e, n, tags) in nodes.items():
         square = (math.floor(e / 1000), math.floor(n / 1000))
         if square not in ground.squares:
             continue
@@ -263,10 +405,23 @@ def main():
                 height = LAMP_HEIGHT
             lamps.append((e, n, height))
         kind = kind_of(tags)
-        if kind:
+        if kind and not (kind == 'bench' and i in along):   # a line's own point is the same bench
             if (e, n) != (moved := clear_of(feet, e, n)):
                 cleared += 1
-            things[square].append((kind, *moved))
+            things[square].append((kind, *moved, tags, None))
+    for tags, ids in ways:
+        if tags.get('amenity') not in ('bench', 'bicycle_parking') or not (kind := kind_of(tags, outline=True)):
+            continue
+        points = [nodes[i][:2] for i in ids if i in nodes]
+        if len(set(points)) < (2 if kind == 'bench' else 3):
+            continue
+        shape = shapely.LineString(points) if kind == 'bench' else shapely.make_valid(shapely.Polygon(points))
+        if kind != 'bench' and not shape.area:
+            continue
+        e, n = shape.centroid.coords[0]
+        square = (math.floor(e / 1000), math.floor(n / 1000))
+        if square in ground.squares:
+            things[square].append((kind, e, n, tags, shape))
     print(f'{sum(map(len, things.values()))} things, '
           f'{cleared} moved out of a scan\'s foot', file=sys.stderr)
 
@@ -286,8 +441,8 @@ def main():
     for square in sorted(set(things) | set(sights)):
         T = Things(ground)
         counts = defaultdict(int)
-        for kind, e, n in sorted(things[square]):
-            if placed(T, kind, e, n, angle(e, n)):
+        for kind, e, n, tags, shape in sorted(things[square], key=lambda row: row[:3]):
+            if placed(T, kind, e, n, angle(e, n), tags, shape):
                 counts[kind] += 1
             else:
                 off += 1
