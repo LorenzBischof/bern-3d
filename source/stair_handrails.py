@@ -5,13 +5,15 @@ streetfurniture.py.
 
 Each handrail is a ruler-straight rail bar (~0.92–0.95 m above the step slope, estimated)
 on slender vertical posts spaced every ~2 m, placed just inside the surveyed stair edge where the
-cadastral survey has the stair (`SOSF` `wichtige_Treppe`), or at half the stair's width otherwise."""
+cadastral survey has the stair (`SOSF` `wichtige_Treppe`) or the path it is on, or at half the stair's width otherwise."""
 import math
 
 import numpy as np
 import shapely
 
+from ground_stairs import MIN_STAIR_DROP, path_sides
 from survey import objects as survey_objects
+from swissdata import union
 
 RAIL_HEIGHT = 0.95    # m above the step nosing line (a guess)
 RAIL_WIDTH = 0.045    # m: rail bar width & thickness
@@ -88,6 +90,13 @@ def _post(e, n, z_lo, z_hi, half_w):
                               (*r[(k + 1) % 4], z_hi), (*r[k], z_hi)]) for k in range(4)]
     faces.append(('RoofSurface', [(*p, z_hi) for p in r]))
     return faces
+
+
+def _stepped(line, ground):
+    """Whether the ground along a stair's line has its steps (ground_stairs.py leaves out a stair where the terrain
+    doesn't rise): level for most of the way, and yet rising."""
+    z = ground.heights(shapely.get_coordinates(shapely.line_interpolate_point(line, np.arange(0, line.length, 0.05))))
+    return np.ptp(z) >= MIN_STAIR_DROP and np.mean(np.abs(np.diff(z)) < 0.001) > 0.5
 
 
 def _probe_half_widths(poly, mid, perp):
@@ -337,13 +346,17 @@ def handrails(nodes, ways, ground):
     poly_tree = shapely.STRtree(survey_polys) if survey_polys else None
 
     # Find the Aare polygon to identify surveyed water-entry stairs
-    water = []
+    water, paths = [], []
     for kind, rings in survey_objects(box, 'LCSF'):
+        if kind == 'Strasse_Weg':
+            paths.append(rings)
         if kind == 'Gewaesser_fliessendes' and len(rings[0]) >= 4:
             p = shapely.Polygon(rings[0], rings[1:])
             if not p.is_valid:
                 p = shapely.make_valid(p)
             water.append(p)
+    paths = union(paths)
+    shapely.prepare(paths)
     aare = None
     if water:
         parts = [g for g in shapely.get_parts(shapely.unary_union(water))
@@ -412,6 +425,9 @@ def handrails(nodes, ways, ground):
                    for k in ('handrail', 'handrail:left', 'handrail:right', 'handrail:center')):
             continue
 
+        if matched_poly is None and not _stepped(line, ground):
+            continue   # a rail over a bare slope
+
         explicit_w = None
         if 'width' in tags:
             try:
@@ -430,6 +446,8 @@ def handrails(nodes, ways, ground):
                 continue
             line = max(parts, key=lambda g: g.length)
             pts = [(float(c[0]), float(c[1])) for c in line.coords]
+            if np.ptp(ground.heights(np.array(pts))) < MIN_STAIR_DROP:
+                continue   # surveyed as a stair, but too flat for steps
 
         # Measure a consistent half-width across the stair so handrails stay straight across segments
         hw_r_vals, hw_l_vals = [], []
@@ -446,6 +464,8 @@ def handrails(nodes, ways, ground):
 
         if hw_r_vals:
             hw_r, hw_l = float(np.median(hw_r_vals)), float(np.median(hw_l_vals))
+        elif matched_poly is None and explicit_w is None and (sides := path_sides(line, paths)):
+            hw_r, hw_l = sides   # as wide as ground_stairs.py makes it
         else:
             hw_r = hw_l = explicit_w * 0.5 if explicit_w is not None else DEFAULT_HALF
 

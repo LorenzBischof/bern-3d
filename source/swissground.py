@@ -239,7 +239,8 @@ def build_square(square, given, items):
     ground, scans = ground_grid(bare, reach, through, objects)
     steps = [rings for kind, rings in objects if kind == STEPS]
     treads = [line for _, lines in given['survey']['SOLI'] for line in lines if len(line) >= 2]
-    stair_specs = collect_stairs(reach, steps, treads, survey, given['osm_steps'], given['tlm_stairs'])
+    stair_specs = collect_stairs(reach, steps, treads, survey, given['osm_steps'], given['tlm_stairs'],
+                                 [*given['stripes'], *(p for marks in given['marks'].values() for p in marks)])
     areas = {'street': [p for k in STREET for p in survey.get(k, [])],
              'sidewalk': [p for k in SIDEWALK for p in survey.get(k, [])]}
     planes, changed, kept = smooth_streets(ground, areas['street'])
@@ -279,8 +280,9 @@ def build_square(square, given, items):
     if known.any() and missing.any():
         _, nearest = cKDTree(middles[known]).query(middles[missing])
         cover[missing] = cover[known][nearest]
-    if not covers['Treppe'].is_empty:
-        cover[shapely.contains_xy(covers['Treppe'], middles[:, 0], middles[:, 1])] = KINDS.index('Treppe')
+    # the surveyed stairs too flat for steps; one from a map alone that is too flat stays the ground it lies on
+    surveyed = shapely.union_all([s['poly'] for s in stair_specs if s['source'] == 'survey'])
+    cover[shapely.contains_xy(surveyed, middles[:, 0], middles[:, 1])] = KINDS.index('Treppe')
     street = cover == KINDS.index('Strasse_Weg')
     paved = np.isin(cover, [KINDS.index(k) for k in PAVED])
     # red surfaces under white, blue and yellow lines where they meet

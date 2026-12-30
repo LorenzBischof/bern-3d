@@ -5,7 +5,11 @@ import unittest
 import numpy as np
 import shapely
 
-from ground_stairs import collect_stairs, decompose_stair, solve_step_heights
+from ground_stairs import collect_stairs, decompose_stair, join_surveyed, path_sides, solve_step_heights
+
+
+def ring(*box):
+    return [list(shapely.box(*box).exterior.coords)]
 
 
 class GroundStairsTest(unittest.TestCase):
@@ -141,6 +145,58 @@ class GroundStairsTest(unittest.TestCase):
         z = solve_step_heights(treads, climb)
         self.assertIsNotNone(z)
         self.assertGreater(float(z.max() - z.min()), 2.5)
+
+    def test_surveyed_landing_between_flights_is_one_flat_step(self):
+        # Two flights of ten steps with a landing of 3 m between, each an area of its own, on ground that a coarse
+        # terrain model slopes evenly; beside the lower flight a wall that is an area too.
+        sosf = [ring(0, 0, 3, 2), ring(3, 0, 6, 2), ring(6, 0, 9, 2), ring(0, 2, 3, 2.3)]
+        soli = [[(x + 0.3 * k, 0), (x + 0.3 * k, 2)] for x in (0, 6) for k in range(1, 10)]
+        slope = lambda xy: 500.0 + 0.4 * np.asarray(xy, float).reshape(-1, 2)[:, 0]
+        specs = join_surveyed(collect_stairs((-10, -10, 20, 20), sosf, soli, {}), slope)
+        self.assertEqual(len(specs), 1)
+        treads, cheeks = decompose_stair(specs[0], slope)
+        self.assertEqual((len(treads), len(cheeks)), (21, 1))
+        self.assertAlmostEqual(max(t.area for t in treads), 6, places=2)
+        z = solve_step_heights(treads, slope)
+        rise = np.diff(z[np.argsort([t.centroid.x for t in treads])])
+        self.assertTrue((rise > 0.1).all() and (rise < 0.22).all(), rise)
+
+    def test_step_edges_that_end_short_of_the_side_still_divide(self):
+        poly = shapely.box(0, 0, 3, 2)
+        soli = [shapely.LineString([(0.3 * k, 0), (0.3 * k, 2 - 0.02 * k)]) for k in range(1, 10)]
+        slope = lambda xy: 500.0 + 0.5 * np.asarray(xy, float).reshape(-1, 2)[:, 0]
+        treads, _ = decompose_stair({'poly': poly, 'soli': soli}, slope)
+        self.assertEqual(len(treads), 10)
+
+    def test_long_steep_area_without_step_edges_stays_a_flight(self):
+        soli = [[(0.3 * k, 0), (0.3 * k, 2)] for k in range(1, 10)]
+        slope = lambda xy: 500.0 + 0.5 * np.asarray(xy, float).reshape(-1, 2)[:, 0]
+        specs = collect_stairs((-10, -10, 20, 20), [ring(0, 0, 3, 2), ring(3, 0, 9, 2)], soli, {})
+        self.assertEqual(len(join_surveyed(specs, slope)), 2)
+
+    def test_step_edge_through_two_joined_areas_counts_once(self):
+        soli = [[(0.3 * k, 0), (0.3 * k, 3.8)] for k in range(1, 10)]
+        slope = lambda xy: 500.0 + 0.5 * np.asarray(xy, float).reshape(-1, 2)[:, 0]
+        specs = join_surveyed(collect_stairs((-10, -10, 20, 20), [ring(0, 0, 3, 2), ring(0, 2, 3, 4)], soli, {}), slope)
+        self.assertEqual([len(s['soli']) for s in specs], [9])
+        self.assertEqual(len(decompose_stair(specs[0], slope)[0]), 20)
+
+    def test_osm_steps_on_a_path_fill_it_and_others_end_at_the_street(self):
+        path = [[(0, 0), (30, 0), (30, 2.4), (0, 2.4), (0, 0)]]
+        covers = {'Strasse_Weg': [path]}
+        steps = [{'line': line, 'step_count': None, 'width': None, 'outdoor': True}
+                 for line in ([(5, 0.9), (9, 0.9)], [(20, 1.2), (20, 9)])]
+        along, up = collect_stairs((-10, -10, 40, 40), [], [], covers, steps)
+        beyond, = collect_stairs((-10, -10, 40, 40), [], [], covers, [{**steps[0], 'line': [(22, 1.2), (32, 1.2)]}])
+        np.testing.assert_allclose(beyond['poly'].bounds, (22, 0, 32, 2.4), atol=0.01)
+        np.testing.assert_allclose(along['poly'].bounds, (5, 0, 9, 2.4), atol=0.01)
+        self.assertAlmostEqual(up['poly'].bounds[1], 2.4)
+        stripes = [shapely.box(x, 0, x + 0.5, 2.4) for x in (6, 7, 8)]
+        self.assertEqual([s['source'] for s in collect_stairs((-10, -10, 40, 40), [], [], covers, steps[:1], (), stripes)], [])
+        street = shapely.Polygon(path[0])
+        np.testing.assert_allclose(path_sides(shapely.LineString(steps[0]['line']), street), (0.9, 1.5))
+        self.assertIsNone(path_sides(shapely.LineString(steps[1]['line']), street))
+        self.assertIsNone(path_sides(shapely.LineString([(5, 0), (9, 0)]), shapely.box(-9, -9, 30, 30)))
 
     def test_long_synthesized_flight_inserts_intermediate_landing(self):
         # 12 m straight flight climbing 4.5 m (~27 steps) -> should insert an intermediate landing
