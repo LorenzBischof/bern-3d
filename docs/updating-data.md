@@ -90,7 +90,8 @@ Bern and kept in `~/.cache/bern-3d/osm`; delete it there for a newer one. `trans
 rails and the timetable need of it, and the survey's kerbs and tram tracks, in `tiles/made/transit-network.npz`.
 `transit.py` then needs nothing but the newest GTFS timetable, which it downloads from
 opentransportdata.swiss (about 130 MB).
-`streetfurniture.py` reads the same extract and downloads ewb's street lamps (`bernlamps.py`, 3 MB).
+`streetfurniture.py` reads the same extract and downloads ewb's street lamps (`bernlamps.py`, 3 MB). A lamp under a roof is
+fixed to it, so it runs after `swissbuildings.py` and `bernshelters.py` too.
 `bernsignals.py` finds the traffic signals' masts: it reads the crossings, the ground and the scan's unclassified
 points in the squares with signals, so it runs after both; `signals.py` then puts them on the ground.
 `swissdoors.py` downloads the official building address directory (about 140 MB) and puts the

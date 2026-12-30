@@ -4,7 +4,7 @@ import numpy as np
 import shapely
 
 import bernlamps
-from bernlamps import Streets, below, merged, missing, places, shares
+from bernlamps import Deck, Streets, below, merged, missing, on_deck, places, shares
 
 box = lambda e0, n0, e1, n1: [[(e0, n0), (e1, n0), (e1, n1), (e0, n1), (e0, n0)]]
 # a street 12 m wide to the east, in two areas, with a house along its north side only
@@ -90,6 +90,53 @@ class Lamps(unittest.TestCase):
         (_, _, wire, row), = self.one(50.0, 4.0, streets=wide)
         self.assertIsNone(row)
         self.assertAlmostEqual(wire[1][0], 15 + bernlamps.MAST)
+
+    def test_wires_next_to_each_other_are_one(self):
+        # a lamp on each side of the street, each with a number of its own, 1 m apart along it
+        lamps = places(np.array([[50, 4], [51, 9]], float), np.array([1, 2]), STREET, north)
+        self.assertEqual(len({row for *_, row in lamps} - {None}), 1)
+        self.assertEqual(sum(mast for _, _, (_, *ends), _ in lamps for _, mast in ends), 1)
+        # further along they are two
+        lamps = places(np.array([[50, 4], [55, 9]], float), np.array([1, 2]), STREET, north)
+        self.assertEqual([row for *_, row in lamps], [None, None])
+
+    def test_a_lamp_beside_a_wire_joins_all_of_it(self):
+        lamps = places(np.array([[50, 3], [50, 11], [51, 7]], float), np.array([7, 7, 8]), STREET, north)
+        self.assertEqual([row for *_, row in lamps], [lamps[0][3]] * 3)
+        self.assertEqual([round(ahead[0]) for _, _, (_, ahead, _), _ in lamps][:2], [4, 4])
+
+    def test_a_mast_faces_the_carriageway_it_stands_at(self):
+        way, off = STREET.towards((30, -0.4))
+        np.testing.assert_allclose((*way, off), (0, 1, 6.4), atol=0.01)
+        way, off = STREET.towards((30, 13))   # on the other side
+        np.testing.assert_allclose((*way, off), (0, -1, 7), atol=0.01)
+        self.assertIsNone(STREET.towards((30, -5)))
+
+    def test_a_street_without_carriageway_that_way(self):
+        self.assertTrue(STREET.reaches((30, -0.4), (0, 1), 6.4))
+        self.assertFalse(STREET.reaches((30, -0.4), (0, -1), 2))
+        self.assertFalse(STREET.reaches((30, -8), (0, 1), 14))   # too far from it
+
+    def test_on_a_bridge(self):
+        bridge, street, path = shapely.box(0, 0, 100, 14), shapely.LineString([(-5, 7), (105, 7)]), shapely.LineString([(50, -20), (50, 20)])
+        points = np.array([[10, 0], [20, 14.5], [48, 0], [52, 14], [50, -8]], float)
+        on, lines = on_deck(points, np.array([1, 2, 3, 4, 9]), [bridge], [street], [path])
+        self.assertEqual((on.tolist(), dict(lines)), ([0, 0, 0, 0, -1], {0: [street]}))   # those at the path are of the same series
+        deck = Deck(bridge, [street])
+        np.testing.assert_allclose(deck.onto((20, 14.5)), (20, 14 - bernlamps.MAST))
+        way, off = deck.towards((20, 14 - bernlamps.MAST))
+        np.testing.assert_allclose((*way, off), (0, -1, 7 - bernlamps.MAST), atol=0.01)
+        # over the middle, near the end, which holds nothing: masts at the sides, inside
+        (_, n, (way, *ends), _), = self.one(1, 6, streets=deck)
+        self.assertEqual((n, way), (6, (0, 1)))
+        for (far, mast), at in zip(ends, (8, 6)):
+            self.assertTrue(mast)
+            self.assertAlmostEqual(far, at - bernlamps.MAST)
+
+    def test_a_street_is_on_the_bridge_it_is_longest_in(self):
+        lower, upper = shapely.box(0, 0, 30, 100), shapely.box(-50, 40, 80, 60)
+        street = shapely.LineString([(15, 0), (15, 100)])
+        self.assertEqual(dict(on_deck(np.zeros((1, 2)), np.array([1]), [upper, lower], [street], [shapely.LineString([(0, 0), (1, 0)])])[1]), {1: [street]})
 
     def test_lamps_close_together_share_the_light(self):
         alone, near = shares(np.array([[0, 0], [100, 0]])), shares(np.array([[0, 0], [5, 0], [10, 0]]))

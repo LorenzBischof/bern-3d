@@ -22,8 +22,8 @@ along the road, ROW_STANDS at most, also without a type, and STANDS of them with
 stand in rows along it, but without a type none do: of the outlines with one, three in four are something else. Benches
 and bike stands mapped as underground are left out.
 
-The street lamps stand on a bridge's deck where their street is on it, facing the street or path they stand at. ewb
-doesn't say how high they are: LAMP_HEIGHT, or HUNG_HEIGHT on a wire, but lower under a low bridge. The sizes that aren't
+The street lamps stand on a bridge's deck where their street is on it, facing the street or path they stand at (bernlamps.py). ewb doesn't say how high they are: LAMP_HEIGHT, or HUNG_HEIGHT on a wire. Under a
+low bridge, a shelter's roof or another roof (tiles/made/buildings) a lamp is fixed to that, without a pole. The sizes that aren't
 tagged are a likeness, not measured, and the same everywhere in the city. Toboggan runs and towers come from
 attractions.py. Fences, walls and hedges are not drawn (yet).
 
@@ -32,7 +32,7 @@ ORIGIN, the height of its foot and the lamp's height, in cm, the direction squar
 it, or for a lamp on a wire the wire's, in hundredths of a degree from east to north (-1 without a street within
 LAMP_STREET), how far the street's middle is that way, in cm (negative the other way), and for a lamp on a wire how far
 the wire goes that way and the other, in cm, negative to a mast and positive to a wall or the next lamp, 0 where it is drawn
-from the lamp on that side; 0 and 0 for a lamp on its own pole; and its share of a
+from the lamp on that side; 0 and 0 for a lamp on its own pole, and FIXED on both sides for one under a roof; and its share of a
 lamp's usual light, in hundredths (all int32)."""
 import functools, hashlib, math, re, struct, sys
 import xml.etree.ElementTree as ET
@@ -54,18 +54,22 @@ import under_bridges
 from transit import Decks
 from scan import BRIDGE, STEP as SCAN_STEP, scan_ground
 from survey import SOURCE as SURVEY, objects as survey_objects
-from swissdata import MADE, to_lv95, write_index
+from swissdata import MADE, TILES, to_lv95, write_index
 from sculpture_file import read_ground as scanned_ground
 
 MAGIC, VERSION = b'CLMP', 3
 LAMP_HEIGHT = 6.0    # m: what ewb names for its lamps in side streets
 HUNG_HEIGHT = 7.0    # m, a guess: over the trams' wires
 DECK = 60.0          # m from the ground up to a bridge's deck, at most
+CORNER = 2.0         # m: a lamp at a corner lights the main street rather than a service road this much nearer
 LAMP_STREET = 15     # m from a lamp to the middle of the street it lights, at most; else of a path
 MOTORWAY = 12        # m from the line of a motorway's bridge that it reaches at most (a guess)
 SEEN = 1.0           # m between a structure's height and the scan's of a bridge that is the same
 DECK_THICK = 1.3     # m from a deck's top to a lamp's head under it (a guess, as source/bernstructures.py's DECK_DEPTH)
 LOWEST = 2.5         # m: nor is a lamp under a deck made lower than this
+LOW_ROOF = 2.0       # m over a lamp's foot: a roof lower than this isn't over a lamp but beside it
+ROOF_THICK = 0.3     # m from a roof's top to a lamp's head under it (a guess)
+FIXED = 0.01         # m of wire on both sides of a lamp without a pole or a wire to be seen
 STEP = 0.5           # m: a corner this far off the ground at the middle is over a wall or an edge
 SINK = 0.2           # m a thing reaches into the ground, so that none stands in the air on a slope
 CLEAR = 0.5          # m from a scan's foot to a thing's middle: half a bench's depth, with its back
@@ -121,7 +125,7 @@ LAMP_SOURCES = {
     'swissSURFACE3D (which streets are on a bridge)': {
         'url': 'https://www.swisstopo.admin.ch/en/height-model-swisssurface3d',
         'licence': 'swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices'},
-    'heights': 'the city\'s ground and bridges (tiles/made/ground, tiles/made/structures)',
+    'heights': 'the city\'s ground, bridges and roofs (tiles/made/ground, tiles/made/structures, tiles/made/buildings, tiles/shelters)',
 }
 
 
@@ -359,7 +363,9 @@ def main():
         (a, b) = shapely.get_coordinates(segments[roads.nearest(shapely.Point(e, n))])
         return math.atan2(b[1] - a[1], b[0] - a[0])
 
-    lit = [(shapely.STRtree(lines), lines) for lines in (segments_of(ROADS - FEDERAL | {'pedestrian'}), segments_of(PATHS))]
+    tier = lambda lines: (shapely.STRtree(lines), lines)
+    lit = tier(segments_of(ROADS - FEDERAL | {'pedestrian'})), tier(segments_of(PATHS))
+    main_streets, all_lit = tier(segments_of(ROADS - FEDERAL - {'service'})), tier(lit[0][1] + lit[1][1])
     bridges = {line.wkb for line in segments_of(ROADS | PATHS | {'pedestrian'}, bridge=True)}
     tunnels = {line.wkb for line in segments_of(ROADS | PATHS | {'pedestrian'}, tunnel=True)}
 
@@ -390,11 +396,12 @@ def main():
         near = scans(*km)[max(j - 1, 0):j + 2, max(i - 1, 0):i + 2]
         return np.median(near[np.isfinite(near)]) if np.isfinite(near).any() else math.nan
 
-    def facing(e, n):
+    def facing(e, n, tiers=lit):
         """The direction square to the street a lamp lights, towards it, a unit vector or None without one, how far
         the street's middle is, and whether it is on a bridge: True or False as it is mapped, or None if
-        that doesn't tell, as neither OpenStreetMap nor the survey has a bridge there."""
-        for tree, lines in lit:
+        that doesn't tell, as neither OpenStreetMap nor the survey has a bridge there. The nearest line of
+        the first of the `tiers` that has one in reach: a path only where there is no street."""
+        for tree, lines in tiers:
             near = tree.query_nearest(shapely.Point(e, n), max_distance=LAMP_STREET, all_matches=False)
             if len(near):
                 line = lines[near[0]]
@@ -489,11 +496,14 @@ def main():
     lights, numbers = bernlamps.lights()
     keep = np.array([ground.inside(e, n) for e, n in lights])
     lights, numbers = lights[keep], numbers[keep]
-    lamps = [(e, n, h, None, None) for e, n, h in bernlamps.missing(lamps, lights)]
+    # of each its place, height, wire, row (bernlamps.places), and the bridge's deck it is on with the streets on that (False:
+    # known to be on none)
+    lamps = [(e, n, h, None, None, None) for e, n, h in bernlamps.missing(lamps, lights)]
     print(f'{len(lamps)} lamps that only OpenStreetMap has', file=sys.stderr)
     # those in an underpass, but where it is drawn, under a deck
-    box = (*(lights.min(0) - 100), *(lights.max(0) + 100))
-    walked = [line for _, lines in lit for line in lines]
+    every = np.vstack([lights, *(lamp[:2] for lamp in lamps)])
+    box = (*(every.min(0) - 100), *(every.max(0) + 100))
+    walked = all_lit[1]
     sunk = bernlamps.below(lights, numbers, under_bridges.outlines(box, under_bridges.TUNNEL),
                            [line for line in walked if line.wkb in tunnels], [line for line in walked if line.wkb not in tunnels])
     sunk[sunk] = [not any(deck > z + LOWEST for deck in decks.levels(e, n, z, DECK))
@@ -501,18 +511,49 @@ def main():
     print(f'{sunk.sum()} lights in an underpass that is not drawn', file=sys.stderr)
     lights, numbers = lights[~sunk], numbers[~sunk]
     streets = bernlamps.Streets(list(survey_objects(box, 'LCSF')))
-    lamps += [(e, n, HUNG_HEIGHT if wire else LAMP_HEIGHT, wire, row)
-              for e, n, wire, row in bernlamps.places(lights, numbers, streets, lambda e, n: facing(e, n)[0]) + bernlamps.net()]
+    outlines = under_bridges.outlines(box, under_bridges.BRIDGE)
+    on, decked = bernlamps.on_deck(lights, numbers, outlines, [line for line in walked if line.wkb in bridges],
+                                   [line for line in walked if line.wkb not in bridges])
+    crossed = shapely.STRtree([outlines[k] for k in decked])
+    for k in np.unique(on).tolist():
+        here, which = lights[on == k], numbers[on == k]
+        surface, tiers = streets, lit
+        if k >= 0:
+            surface, tiers = bernlamps.Deck(outlines[k], decked[k]), (tier(decked[k]),)
+            here = np.array([surface.onto(p) for p in here.tolist()])
+        lamps += [(e, n, HUNG_HEIGHT if wire else LAMP_HEIGHT, wire, None if row is None else (k, row),
+                   (surface, tiers) if k >= 0 else False if len(crossed.query(shapely.Point(e, n), 'intersects')) else None)
+                  for e, n, wire, row in bernlamps.places(here, which, surface, lambda e, n: facing(e, n, tiers)[0])]
+    lamps += [(e, n, HUNG_HEIGHT, wire, row, None) for e, n, wire, row in bernlamps.net()]
+    print(f'{len(lights)} lights of ewb, {(on >= 0).sum()} on a bridge\'s deck; '
+          f'{len(lamps)} lamps, {sum(lamp[3] is not None for lamp in lamps)} of them hung, '
+          f'{len({lamp[4] for lamp in lamps} - {None})} wires with more than one', file=sys.stderr)
+    roofs = Decks(MADE / 'buildings'), Decks(TILES / 'shelters')
     at = np.array([lamp[:2] for lamp in lamps])
-    rows, over, lowered, on_wire = [], 0, 0, defaultdict(list)
-    for (e, n, height, wire, row), z, share in zip(lamps, ground.heights(at), bernlamps.shares(at)):
+    rows, over, lowered, roofed, on_wire = [], 0, 0, 0, defaultdict(list)
+    for (e, n, height, wire, row, on_bridge), z, share in zip(lamps, ground.heights(at), bernlamps.shares(at)):
         if not math.isfinite(z):
             continue
-        way, off, bridge = facing(e, n)
+        surface, tiers = on_bridge or (None, lit)
+        way, off, bridge = facing(e, n, tiers)
+        if surface and not wire:
+            way, off = surface.towards((e, n)) or (way, off)
+        elif not wire:
+            main, middle, _ = facing(e, n, (main_streets,))
+            street, near, _ = facing(e, n, lit[:1])
+            ways = [(main, middle)] * bool(main and middle < near + CORNER) + [(street, near)] * bool(street)
+            way, off = (next((to for to in ways if streets.reaches((e, n), *to)), None)
+                        or streets.towards((e, n)) or facing(e, n, (all_lit,))[:2])
         # up to the deck only from a street on it: other lamps stand under the bridge. A street that only the scan
         # has on a bridge is over an underpass (a roof over the street isn't a bridge for it)
         levels = decks.levels(e, n, z, DECK)
-        if bridge is None:
+        if surface:
+            bridge = True
+            if way and not levels:   # the drawn deck can be narrower than the survey's
+                levels = next(filter(None, (decks.levels(e + way[0] * step, n + way[1] * step, z, DECK) for step in (0.5, 1, 1.5, 2))), [])
+        elif on_bridge is False:
+            bridge = False
+        elif bridge is None:
             bridge = bool(levels and abs(levels[-1] - scanned_deck(e, n)) < SEEN)
         # of two under a motorway's bridge the lower
         under = len(levels) > 1 and len(motorways.query(shapely.Point(e, n), 'dwithin', MOTORWAY)) > 0
@@ -520,11 +561,14 @@ def main():
         if math.isfinite(deck):
             over += bridge
             z = max(z, deck)
-        # what is still over it: the head goes under that
-        if above := [deck for deck in decks.levels(e, n, z, height + DECK_THICK) if deck > z + LOWEST]:
-            height = max(LOWEST, above[0] - DECK_THICK - z)
-            lowered += 1
-            row = None   # not up to the others' height
+        # what is still over it: a deck, or a roof of this height or lower, which holds the lamp
+        above = [max(deck - DECK_THICK, z + LOWEST) for deck in decks.levels(e, n, z, height + DECK_THICK) if deck > z + LOWEST]
+        lowered += bool(above)
+        under_roof = [roof - ROOF_THICK for roof in (r.height(e, n, z + (LOW_ROOF + height) / 2, (height - LOW_ROOF) / 2) for r in roofs)
+                      if math.isfinite(roof)]
+        roofed += bool(under_roof)
+        if above := above + under_roof:
+            height, wire, row = min(above) - z, (way or (1, 0), (FIXED, False), (FIXED, False)), None
         ahead = behind = 0
         if wire:
             # the street's middle along the wire, no further than its light can be aimed
@@ -545,7 +589,7 @@ def main():
         height = (rows[row, 2] + rows[row, 3]).max() - rows[row, 2]
         rows[row, 8] = np.round(rows[row, 8] * (rows[row, 3] / height) ** 2)
         rows[row, 3] = height
-    print(f'{(rows[:, 4] < 0).sum()} lamps without a street or path within {LAMP_STREET} m, {over} on a bridge, {lowered} made lower under one', file=sys.stderr)
+    print(f'{(rows[:, 4] < 0).sum()} lamps without a street or path within {LAMP_STREET} m, {over} on a bridge, {lowered} under one, {roofed} under a roof', file=sys.stderr)
     data = MAGIC + struct.pack('<II', VERSION, len(rows)) + rows.tobytes()
     (MADE / 'lamps.bin').write_bytes(data)
     write_index('lamps', {'all': {'lamps': len(rows), 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}},
