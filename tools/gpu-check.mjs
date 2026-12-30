@@ -5,8 +5,9 @@
 //
 // smoke: tools/smoke.mjs on the GPU. shots: pictures of the views in SHOTS, before and after, and
 // what differs. speed: the GPU's and JavaScript's time for a frame in the views in SPOTS, a flight
-// between them with tiles arriving, and the cold start, the two versions by turns. memory: what is
-// held after each of three laps round SPOTS, which should not go on growing.
+// between them with tiles arriving, a pan (PAN) with its tiles arriving and again with them in, and the
+// cold start, the two versions by turns. memory: what is held after each of three laps round SPOTS,
+// which should not go on growing.
 //
 // The base is by default where this branch left origin/main (as last fetched). It exits 1 when
 // smoke fails, when the page logs errors or WebGL complaints the base doesn't or a view doesn't
@@ -45,6 +46,8 @@ const SPOTS = {
   'Wankdorf': [2500, 200, -3000, 1900, 0, -2400],
   'above': [600, 4000, 3600, 600, 0, -600],
 };
+// over the old town and out of it, sideways by 1.3 times the view's width
+const PAN = [[1330, 260, 1090, 1140, 0, 445], [2850, 260, 640, 2660, 0, -5]];
 const LIVE = 'time=12:00&weather=none', RAIN = 'time=21:00&weather=rain';
 const PARTS = ['smoke', 'shots', 'speed', 'memory'];
 
@@ -306,16 +309,12 @@ async function measure(side) {
   await open(side, LIVE);
   const atStart = new Set(await evaluate(programs));
   const spots = Object.entries(SPOTS);
-  await flight(side, spots.map(([, v]) => v));
+  await flight(side, 'pan', PAN, 4000);
+  for (const t of [0, 0.25, 0.5, 0.75, 1]) await stand(side, 'the pan', PAN[0].map((v, k) => v + (PAN[1][k] - v) * t));
+  await flight(side, 'pan again', PAN, 4000, false);
+  await flight(side, 'flight', spots.map(([, v]) => v), 12000);
   for (const [name, v] of spots) {
-    await evaluate(`(() => {
-      const v = ${JSON.stringify(v)};
-      bern3d.camera.position.fromArray(v, 0);
-      bern3d.controls.target.fromArray(v, 3);
-      bern3d.controls.update();
-      bern3d.invalidate();
-    })()`);
-    if (!await waitLoaded(chrome, 120000, 3, 200)) throw new Error(`${side}: ${name} is still loading after two minutes`);
+    await stand(side, name, v);
     still(side, name, await evaluate(`(${frames})(60)`));
   }
   later[side] = (await evaluate(programs)).filter((p) => !atStart.has(p)).length;
@@ -333,17 +332,29 @@ async function measure(side) {
   note('start: view complete', 300, side, marks.loaded);
   note('start: page blocked', 150, side, longTasksMs);
 }
+// the camera at v, and its tiles in
+async function stand(side, name, v) {
+  await evaluate(`(() => {
+    const v = ${JSON.stringify(v)};
+    bern3d.camera.position.fromArray(v, 0);
+    bern3d.controls.target.fromArray(v, 3);
+    bern3d.controls.update();
+    bern3d.invalidate();
+  })()`);
+  if (!await waitLoaded(chrome, 120000, 3, 200)) throw new Error(`${side}: ${name} is still loading after two minutes`);
+}
 function still(side, name, { gpu, js }) {
   if (!(gpu > 0.1 && js > 0)) throw new Error(`${side}: ${name} measured nothing (GPU ${gpu} ms, JavaScript ${js} ms)`);
   note(`${name}: GPU`, 1, side, gpu);
   note(`${name}: JavaScript`, 1, side, js);
 }
-async function flight(side, spots) {
-  const seen = await evaluate(`(${frames})(0, ${JSON.stringify({ spots, ms: 12000 })})`);
-  if (!seen.loading) throw new Error(`${side}: no tiles arrived during the flight, so it measured nothing`);
-  still(side, 'flight', seen);
-  note('flight: JavaScript, slowest 1%', 2, side, seen.slowest);
-  note('flight: in frames over 50 ms', 50, side, seen.late);
+async function flight(side, name, spots, ms, arriving = true) {
+  const seen = await evaluate(`(${frames})(0, ${JSON.stringify({ spots, ms })})`);
+  if (arriving && !seen.loading) throw new Error(`${side}: no tiles arrived during the ${name}, so it measured nothing`);
+  if (!arriving && seen.loading) console.log(`  ${side}: still loading in ${seen.loading} frames of the ${name}`);
+  still(side, name, seen);
+  note(`${name}: JavaScript, slowest 1%`, 2, side, seen.slowest);
+  note(`${name}: in frames over 50 ms`, 50, side, seen.late);
 }
 
 const median = (list) => {
