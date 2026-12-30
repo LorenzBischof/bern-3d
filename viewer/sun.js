@@ -23,6 +23,7 @@ const AREA = EDGE + FAR;              // cells a side of what a tile's ceilings 
 const TILES_A_FRAME = 4;              // made again in a frame
 const OUT = 2;                        // cells out from a wall that its shadow is looked up, past those that its own roof is in
 const FAR_OFF = Math.cos(2.5 * Math.PI / 180);   // the sun moved by this much: ten minutes, so that a tile coming into view hardly changes
+const DARK = 0.85;                    // of the sun a shadow takes: what is lit around it lightens it
 const REVEAL_MS = 250;                // the shadows fade in once, as they are first there
 const LOAD_AGAIN_MS = 60000;
 const f = (v) => v.toFixed(3);        // a float in GLSL
@@ -386,7 +387,7 @@ export function sunShadow(shader) {
     .replace('#include <common>', `#include <common>\n${SHADOW_GLSL}`)
     .replace('#include <lights_fragment_end>', `
       if (sunShade > 0.0)
-        reflectedLight.directDiffuse *= mix(1.0, sunReaching(vCityWorld, cityN), sunShade);
+        reflectedLight.directDiffuse *= mix(1.0, sunReaching(vCityWorld, cityN), ${f(DARK)} * sunShade);
       #include <lights_fragment_end>`);
 }
 
