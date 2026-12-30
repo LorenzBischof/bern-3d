@@ -26,7 +26,7 @@ Anyone who publishes the city or something made from it has to name these source
 | The funiculars' sizes, slopes and platforms | Operators' data sheets: [Gurtenbahn](https://bahnonline.ch/wp-content/uploads/2024/05/Factsheet-neue_Gurtenbahn-Bern_5-24.pdf) and that of the short one in the city | Figures only |
 | Storeys, period and use of each building, for the windows | Federal Statistical Office, [federal register of buildings and dwellings](https://www.housing-stat.ch/de/madd/public.html) (GWR), the canton's public download | Free use with the source named: Federal Statistical Office, federal register of buildings and dwellings |
 | Front doors (where the entrances are) | swisstopo, [official building address directory](https://www.swisstopo.admin.ch/en/official-directory-of-building-addresses) (amtliches Gebäudeadressverzeichnis) | © swisstopo, [open geodata terms](https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices) |
-| Transit routes, the arcades ("Lauben"), railway, tram and funicular tracks, the park railway, the toboggan run, the lookout tower, zebra crossings, lane lines, street furniture, outdoor stairs and handrails missing from the survey, which crossings and stops have traffic signals, the street lamps ewb has not | OpenStreetMap | © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright) |
+| Transit routes, the arcades ("Lauben"), railway, tram and funicular tracks, the park railway, the toboggan run, the lookout tower, zebra crossings, lane lines, street furniture, the fountains the survey lacks, outdoor stairs and handrails missing from the survey, which crossings and stops have traffic signals, the street lamps ewb has not | OpenStreetMap | © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright) |
 | Street lamps | Energie Wasser Bern (ewb), the lights on its [map for reporting a broken one](https://www.ewb.ch/angebot/aues-fuer-baern/oeffentliche-beleuchtung/defekte-beleuchtung-melden.php) | © Energie Wasser Bern, which names no terms of use for them |
 | The traffic signals' sizes, colours and order of lights, and where a mast belongs | City of Bern, [Handbuch Lichtsignalanlagen](https://www.bern.ch/themen/planen-und-bauen/bern-baut/arbeitshilfen/handbuch-lichtsignalanlagen) V 2.1 | Rules and figures only |
 | Rain, snow and wind | [Open-Meteo](https://open-meteo.com/), fetched by the page | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), Weather data by Open-Meteo.com |
@@ -43,7 +43,7 @@ RGEAlti, Institut National de l’information géographique et forestière, donn
 téléchargées sur [geoservices.ign.fr/rgealti](https://geoservices.ign.fr/rgealti#telechargement5m),
 mise à jour du juillet 2023.
 
-`transit.bin`, `transit-network.npz`, `rails.bin`, `signals.bin`, `tiles/signals.json`, `tiles/made/furniture`, `tiles/crossings`, `tiles/markings`, `tiles/water/weirs.json` and the crossings' stripes and lane
+`transit.bin`, `transit-network.npz`, `rails.bin`, `signals.bin`, `tiles/signals.json`, `tiles/made/furniture`, `tiles/fountains`, `tiles/crossings`, `tiles/markings`, `tiles/water/weirs.json` and the crossings' stripes and lane
 lines in `tiles/made/ground` contain data derived from OpenStreetMap and are available under the
 [ODbL](https://opendatacommons.org/licenses/odbl/). So are the lamps in `lamps.bin` that ewb has not
 and the streets the lamps face; most lamps are ewb's.
