@@ -39,7 +39,6 @@ new THREE.TextureLoader().load('mountain-relief.png', (relief) => atmosphere.set
 const city = createCity({
   url: new URL('tileset.json', location.href).href, camera, renderer,
   invalidate() {},                              // called when a new frame is worth drawing
-  sky: atmosphere.sky,                          // what the water reflects
   extend: (shader) => atmosphere.haze(shader),  // changes to every material of the city
 });
 scene.add(city.group);

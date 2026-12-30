@@ -5,7 +5,7 @@
 //
 // The sky is three.js's physically modelled one (Preetham), with one pass over it for the night,
 // stars, clouds and what is below the horizon. It is drawn into a cube map when the sun moves, so
-// that a frame costs one lookup a pixel; the water reflects the same cube.
+// that a frame costs one lookup a pixel.
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { skyColor, smoothstep, daylight } from './sky.js';
@@ -15,9 +15,7 @@ import { makeMountainBackdrop, mountainShader } from './mountains.js';
 // where it is gone: the hills (mountains.js) are drawn from 24 km on
 const HAZE = [2000, 23760];
 // The sun's disc is some 10⁵ in the Preetham sky, past a half float's 65504: infinite in the cube on
-// some GPUs, which spreads in its prefiltered copy and turns the water black. As games keep the sun
-// out of their sky probes, the sky is capped: the disc still shows white, but the directional light
-// alone makes the sun's highlights.
+// some GPUs, which would spread into the haze that reads it. So the sky is capped; the disc still shows white.
 const SKY_MAX = 64;
 
 // Low down the sun shines through so much air that it is warm and weak, up to about 15° above the
@@ -146,7 +144,7 @@ export function createAtmosphere(renderer, { northAngle = 0, type = THREE.HalfFl
 
   const grey = new THREE.Color(), ambientSky = new THREE.Color(), ambientGround = new THREE.Color();
   return {
-    // the sky's cube: for scene.background, for the water, which reflects it (city.js's `sky`), and the rain's veil (rainLook.rainSky)
+    // the sky's cube: for scene.background and the rain's veil (rainLook.rainSky)
     sky: cube.texture,
     // the hills and mountains on the horizon, to be added to the scene
     mountains: makeMountainBackdrop(hills),
@@ -192,8 +190,6 @@ export function createAtmosphere(renderer, { northAngle = 0, type = THREE.HalfFl
       sky.overcast.value = overcast;
       untoneMapAgX(h, exposure);
       camera.update(renderer, scene);
-      // physical materials reflect three.js's prefiltered copy, made again when asked
-      cube.texture.needsPMREMUpdate = true;
       return true;
     },
 

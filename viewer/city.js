@@ -8,8 +8,7 @@
 // buildings the scene draws itself, and `frame`, for a scene with axes of its own, takes LV95 (east,
 // north, height above the sea, z up) to it. `extend(shader, layer)`, if given, changes the
 // materials' shaders further (haze, rain, headlights); the ground's fragment shader has its point in
-// the scene as `vCityWorld`, before the earth's curve. `sky` is the sky's cube, which the water
-// reflects (water.js).
+// the scene as `vCityWorld`, before the earth's curve.
 import { DITHER } from './layer.js';
 import { retryFailedTiles } from './retry.js';
 import { fetchAgain } from './fetch.js';
@@ -274,7 +273,7 @@ class CityTiles extends TilesRenderer {
 // FIRST_VIEW_WAIT if it stalls. The page can fetch the tileset
 // alongside the modules and pass the response in as tileset.
 const FIRST_VIEW_WAIT = 20000;   // ms
-export function createCity({ url, tileset, frame = FRAME, hide = new Set(), camera, renderer, invalidate, extend, sky }) {
+export function createCity({ url, tileset, frame = FRAME, hide = new Set(), camera, renderer, invalidate, extend }) {
   let viewIn;
   const firstView = new Promise((done) => { viewIn = done; });
   setTimeout(viewIn, FIRST_VIEW_WAIT);
@@ -284,8 +283,9 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   const reveal = { value: 0 };
   // the water, as the rest of the city lit by the sun and the sky alone, and curved with the earth;
   // the haze as on the ground (its layer 'water')
-  const water = createWater({ sky, shade: (shader) => {
+  const water = createWater({ shade: (shader) => {
     noPointLights(shader);
+    outdoorAmbient(shader);
     curveProjection(shader);
   }, extend });
   // the trees of the tree register, lit and curved as the rest (trees.js)
