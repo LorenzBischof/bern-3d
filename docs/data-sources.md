@@ -18,7 +18,7 @@ Anyone who publishes the city or something made from it has to name these source
 | Bark, track ballast | [ambientCG](https://ambientcg.com/) Bark001–003, Rocks006 | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) |
 | Land cover, outdoor steps, fountains, the arcades' pillars, kerbs the buses stop at, where the trams' tracks lie, where the lane lines go, the kerbs and islands the traffic signals stand on | Canton of Bern, cadastral survey ([MOPUBE](https://geofiles.be.ch/geoportal/pub/download/MOPUBE/mopube.gpkg.zip)), its part over the city in `source/survey/` | Amtliche Vermessung vereinfacht © Amt für Geoinformation des Kantons Bern. Free use with the source named; [the terms](https://geofiles.be.ch/internet/geo/geodaten/agi-dv-nutzungsbedingungen-de.pdf) bind whoever gets it from here too |
 | Surrounding terrain, mountain panorama | swisstopo swissALTIRegio, height profiles of geo.admin.ch | © swisstopo, see below |
-| Watercourses and flow direction, the tunnels' lines and heights, outdoor stairs missing from the survey and OpenStreetMap | swisstopo swissTLM3D | © swisstopo |
+| Watercourses and flow direction, the tunnels' lines and heights, outdoor stairs missing from the survey and OpenStreetMap, where the sports pitches' lines, goals and nets are | swisstopo swissTLM3D | © swisstopo |
 | Aare discharge | FOEN, station 2135 Bern-Schönau, [hydrodaten.admin.ch](https://www.hydrodaten.admin.ch/en/seen-und-fluesse/stations/2135) | Source: Federal Office for the Environment FOEN |
 | Weirs, drops, bed widths and banks | FOEN, Ökomorphologie Stufe F, [opendata.swiss](https://opendata.swiss/de/dataset/okomorphologie-stufe-f-abschnitte) | Source: Federal Office for the Environment FOEN |
 | Weirs, dams and waterfalls | OpenStreetMap ([Geofabrik](https://download.geofabrik.de/europe/switzerland.html)'s extract) | © OpenStreetMap contributors, ODbL |
@@ -43,7 +43,7 @@ RGEAlti, Institut National de l’information géographique et forestière, donn
 téléchargées sur [geoservices.ign.fr/rgealti](https://geoservices.ign.fr/rgealti#telechargement5m),
 mise à jour du juillet 2023.
 
-`transit.bin`, `transit-network.npz`, `rails.bin`, `signals.bin`, `tiles/signals.json`, `tiles/made/furniture`, `tiles/fountains`, `tiles/crossings`, `tiles/markings`, `tiles/water/weirs.json` and the crossings' stripes, lane
-lines and materials in `tiles/made/ground` contain data derived from OpenStreetMap and are available under the
+`transit.bin`, `transit-network.npz`, `rails.bin`, `signals.bin`, `tiles/signals.json`, `tiles/made/furniture`, `tiles/fountains`, `tiles/sports.json`, `tiles/crossings`, `tiles/markings`, `tiles/water/weirs.json` and the crossings' stripes, lane
+lines, sports pitches' lines and materials in `tiles/made/ground` contain data derived from OpenStreetMap and are available under the
 [ODbL](https://opendatacommons.org/licenses/odbl/). So are the lamps in `lamps.bin` that ewb has not
 and the streets the lamps face; most lamps are ewb's.

@@ -24,17 +24,17 @@ SOURCES = {
 }
 
 
-def fetch_stairs(box):
-    """The stair features of TLM_STRASSE within `box` (LV95 m), with their 3D coordinates."""
+def fetch(layer, box, *options):
+    """The features of a layer within `box` (LV95 m), with their 3D coordinates."""
     try:
         out = subprocess.run(
-            ['ogr2ogr', '-q', '-dim', 'XYZ', '-f', 'GeoJSON', '/vsistdout/', f'{ARCHIVE}/{LAYER}',
-             '-spat', *map(str, box), '-where', "KUNSTBAUTE IN ('Treppe', 'Bruecke mit Treppe', 'Unterfuehrung mit Treppe')"],
+            ['ogr2ogr', '-q', '-dim', 'XYZ', '-f', 'GeoJSON', '/vsistdout/', f'{ARCHIVE}/{layer}',
+             '-spat', *map(str, box), *options],
             check=True, capture_output=True).stdout
     except FileNotFoundError:
         sys.exit('no ogr2ogr: run this in `nix develop`')
     except subprocess.CalledProcessError as e:
-        sys.exit(f'ogr2ogr could not read {LAYER}: {e.stderr.decode().strip()}')
+        sys.exit(f'ogr2ogr could not read {layer}: {e.stderr.decode().strip()}')
     return json.loads(out)['features']
 
 
@@ -45,7 +45,7 @@ def main():
     box = (min(e for e, _ in keys) * 1000, min(n for _, n in keys) * 1000,
            max(e for e, _ in keys) * 1000 + 1000, max(n for _, n in keys) * 1000 + 1000)
     found = []
-    for f in fetch_stairs(box):
+    for f in fetch(LAYER, box, '-where', "KUNSTBAUTE IN ('Treppe', 'Bruecke mit Treppe', 'Unterfuehrung mit Treppe')"):
         p, g = f['properties'], f['geometry']
         for part in ([g['coordinates']] if g['type'] == 'LineString' else g['coordinates']):
             if not any((int(x // 1000), int(y // 1000)) in keys for x, y, _ in part):
