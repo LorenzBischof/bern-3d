@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { gunzipSync } from 'node:zlib';
 import { writeShadows } from '../build/shadows.mjs';
-import { readHeights } from '../viewer/sun.js';
+import { casterGeometry, readHeights } from '../viewer/sun.js';
 
 const ORIGIN = [2600000, 1200000];
 
@@ -15,15 +15,34 @@ function written(t, buildings) {
   const out = mkdtempSync(join(tmpdir(), 'bern-3d-shadows-'));
   t.after(() => rmSync(out, { recursive: true, force: true }));
   writeShadows(out, buildings, ORIGIN);
-  assert.deepEqual(readdirSync(join(out, 'shadows')), ['heights.bin.gz']);
+
   const { buffer } = Uint8Array.from(gunzipSync(readFileSync(join(out, 'shadows', 'heights.bin.gz'))));
-  return readHeights(buffer);
+  const file = readHeights(buffer);
+  const names = file.head.casters.map(({ e, n }) => `${e}-${n}.bin.gz`);
+  assert.deepEqual(readdirSync(join(out, 'shadows')).sort(), [...names, 'heights.bin.gz'].sort());
+  file.meshes = names.map((name, i) => {
+    const data = gunzipSync(readFileSync(join(out, 'shadows', name)));
+    return casterGeometry(Uint8Array.from(data).buffer, file.head.casters[i]);
+  });
+  return file;
 }
 
 test('a roof has its height in the cells it covers, also across tiles', (t) => {
   // a flat roof of 40 m a side, 550 m above the sea (x east, y up, z south), over the border at 500 m east, and a wall of 20 m
   const roof = { position: Float32Array.of(480, 550, -100, 520, 550, -100, 520, 550, -140, 480, 550, -140, 480, 530, -100), index: Uint32Array.of(0, 1, 2, 0, 2, 3, 0, 4, 1) };
-  const { head, heights } = written(t, [roof]);
+  const { head, heights, meshes } = written(t, [roof]);
+  // One complete caster across the seam. Check every expanded triangle in
+  // viewer coordinates, including the wall below the eave.
+  assert.equal(meshes.length, 1);
+  const mesh = meshes[0], { e, n } = head.casters[0];
+  const xyz = mesh.attributes.position;
+  assert.equal(mesh.index.count, roof.index.length);
+  for (let i = 0; i < roof.index.length; i++) {
+    const v = mesh.index.getX(i), p = roof.index[i] * 3;
+    assert.deepEqual([(e + 0.5) * 500 + xyz.getX(v) / 50, 540 + xyz.getZ(v) / 50,
+      -((n + 0.5) * 500 + xyz.getY(v) / 50)], Array.from(roof.position.slice(p, p + 3)));
+    assert.equal(540 + xyz.getW(v) / 50, 530 - 16);   // its foot, and what the ground may fall
+  }
   // and the tiles its shadow may lie in, a tile's length each way
   assert.deepEqual(head.tiles, [-1, 0, 1].flatMap((n) => [-1, 0, 1, 2].map((e) => [e, n])));
   const cells = new Uint16Array(500 * 300);

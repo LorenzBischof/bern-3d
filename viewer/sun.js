@@ -1,12 +1,7 @@
-// The shadows the buildings throw by day, without drawing the city again from the sun, as a shadow
-// map would for every step the sun or the camera takes. The build has the height of the roofs in cells of
-// 2 m, for all of the city (build/shadows.mjs). From those the GPU works out, for each cell, how high the shadow over
-// it reaches (its ceiling): the highest roof towards the sun, less what the sunlight falls on the way, while that is
-// no more than its building's own height and a little. What is below the ceiling is in the shade.
-//
-// There is one grid of ceilings, which stays where it is and has the same cells everywhere, so that neither moving nor
-// zooming changes a shadow. Sharper ones round the camera and coarser ones beyond gave whole walls and roofs another
-// colour as the one took over from the other: with cells of 4 m from 1.5 km on still 6% of the walls' pixels.
+// Close to the camera, project the actual building triangles into a cached
+// depth map. Beyond it the build supplies roof heights every 2 m. The GPU
+// finds the highest shadow above each cell (its ceiling) by looking towards
+// the sun, subtracting the fall of the light from each roof's height.
 //
 // The grid is in tiles of 500 m, those a shadow may lie in. When the sun has moved, the tiles in view are made again, a
 // few a frame, the others once they come into view or the sun is far from where it was for them. The way to the sun is a line of cells, one step along the axis
@@ -38,9 +33,201 @@ const cellTexture = (data, width, height) => Object.assign(
   new THREE.DataTexture(data, width, height, NUMBERS.format, NUMBERS.type), { needsUpdate: true });
 const NONE = Object.assign(new THREE.DataArrayTexture(new Uint16Array(1), 1, 1, 1), { ...NUMBERS, needsUpdate: true });
 
+// Close up, the buildings' triangles are drawn into oblique depth maps. The same shear projects receiver and
+// caster along the sunlight to PLANE, so that a level surface keeps its resolution at a low sun. There are two, side
+// by side in one texture: a wide one round the camera, and a fine one round what it looks at. As the sun is a disc, a
+// shadow's edge is sharp at the foot of a wall and soft far from the roof.
+const RES = globalThis.matchMedia?.('(pointer: coarse)').matches ? 1024 : 2048;   // a map's texels a side
+const MAPS = [{ width: 512, snap: 64, fade: 130 }, { width: 128, snap: 16, fade: 32 }];   // m; drawn again after `snap`
+const SUN_WIDTH = 0.037, SOFTEST = 1;        // radians, four times the disc's, or it would hardly show, and m
+const TAPS = 16;                             // reads across a soft edge
+const AHEAD = 80;                            // m the fine map goes ahead of the camera at most
+const CLOSE = 200, KEEP = 24;                // m to the camera; cache this many nearby chunks
+const PLANE = 540;                           // m above sea level, as in the caster files
+const MIN_SUN = 0.12;                        // near the horizon the shear reaches too far across hills
+
+export function casterGeometry(buffer, { indices }) {
+  const index = new Uint32Array(buffer, 0, indices), corners = new Int16Array(buffer, index.byteLength);
+  return new THREE.BufferGeometry().setIndex(new THREE.BufferAttribute(index, 1))
+    .setAttribute('position', new THREE.BufferAttribute(corners, 4));
+}
+
+// `chunks` are the head's casters
+function closeShadows(renderer, url, query, invalidate, chunks) {
+  const { roofDepth, roofEnds, roofCentres, roofShear, roofEye, roofViews, roofShare } = sunLook;
+  const camera = new THREE.Camera(), scene = new THREE.Scene();
+  scene.background = new THREE.Color(0);   // the end of no shadow
+  const depthTexture = new THREE.DepthTexture(2 * RES, RES, THREE.UnsignedShortType);
+  depthTexture.minFilter = depthTexture.magFilter = THREE.LinearFilter;
+  depthTexture.compareFunction = THREE.LessEqualCompare;
+  const target = new THREE.WebGLRenderTarget(2 * RES, RES, { format: THREE.RGFormat, depthTexture,
+    minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+  target.scissorTest = true;
+  const material = new THREE.RawShaderMaterial({
+    uniforms: { centre: { value: null }, width: { value: 0 }, roofShear }, side: THREE.DoubleSide, blending: THREE.NoBlending, toneMapped: false,
+    vertexShader: /* glsl */`
+      precision highp float;
+      uniform mat4 modelMatrix;
+      uniform vec2 centre, roofShear;
+      uniform float width;
+      attribute vec4 position;
+      varying vec2 span;
+      void main() {
+        vec3 p = position.xyz * 0.02 + modelMatrix[3].xyz;
+        vec2 xy = p.xy - (p.z - ${f(PLANE)}) * roofShear;
+        span = (vec2(position.w * 0.02 + ${f(PLANE)}, p.z) - ${f(FLOOR)}) / ${f(SPAN)};
+        gl_Position = vec4((xy - centre) / (0.5 * width), 1.0 - 2.0 * (p.z - ${f(FLOOR)}) / ${f(SPAN)}, 1.0);
+      }`,
+    fragmentShader: 'precision highp float; varying vec2 span; void main() { gl_FragColor = vec4(span, 0.0, 1.0); }',
+  });
+  // while the first buildings load, or their first frame would wait for it
+  scene.add(new THREE.Mesh(new THREE.BufferGeometry(), material));
+  renderer.compile(scene, camera);
+  scene.clear();
+  const sun = new THREE.Vector3(), centre = new THREE.Vector2(), shear = new THREE.Vector2(), ahead = new THREE.Vector3();
+  const at = new THREE.Vector2(), looked = new THREE.Vector2();   // what the maps are to be round
+  let altitude, active = [], dirty = false, started = 0, retryAt = Infinity;
+  function reset() {
+    sun.set(0, 0, 0);
+    roofShare.value = started = 0;
+    dirty = false;
+  }
+  // The buildings' feet around a point, the nearer chunks counting more, so that it changes evenly.
+  function groundAt({ x, y }) {
+    let sum = 0, weights = 0;
+    for (const { e, n, foot } of chunks) {
+      const weight = 1 / (1e4 + ((e + 0.5) * CELL * SIDE - x) ** 2 + ((n + 0.5) * CELL * SIDE - y) ** 2) ** 2;
+      sum += foot * weight;
+      weights += weight;
+    }
+    return sum / weights;
+  }
+  // whether a chunk's shadows reach a map of this width round a point
+  const reaches = ({ min, max }, at, width) => [0, 1].every((i) => {
+    const slope = shear.getComponent(i), a = (min[2] - PLANE) * slope, b = (max[2] - PLANE) * slope;
+    return min[i] - Math.max(a, b) <= at.getComponent(i) + width / 2 && max[i] - Math.min(a, b) >= at.getComponent(i) - width / 2;
+  });
+  function select() {
+    const eye = roofEye.value;
+    retryAt = Infinity;
+    // A building well above or below the view can project kilometres
+    // away at low sun. Leave long shadows to the height grid.
+    active = chunks.filter((c) => c.min[2] < eye.z + CLOSE && c.max[2] > eye.z - CLOSE - MAPS[0].snap && reaches(c, centre, MAPS[0].width));
+    for (const chunk of active) {
+      chunk.used = performance.now();
+      if (chunk.mesh || chunk.loading) continue;
+      if (chunk.retryAt > performance.now()) {
+        retryAt = Math.min(retryAt, chunk.retryAt);
+        continue;
+      }
+      chunk.loading = true;
+      loadGzip(`${url}${chunk.e}-${chunk.n}.bin.gz${query}`, 'low').then((buffer) => {
+        chunk.mesh = new THREE.Mesh(casterGeometry(buffer, chunk), material);
+        chunk.mesh.position.set((chunk.e + 0.5) * CELL * SIDE, (chunk.n + 0.5) * CELL * SIDE, PLANE);
+        chunk.mesh.frustumCulled = false;
+        chunk.retryAt = 0;
+      }).catch((e) => {
+        console.warn(`no close shadows: ${e.message}`);
+        chunk.retryAt = performance.now() + LOAD_AGAIN_MS;
+        retryAt = Math.min(retryAt, chunk.retryAt);
+      }).finally(() => {
+        chunk.loading = false;
+        invalidate?.();
+      });
+    }
+    dirty = true;
+  }
+  function drawMap(k, at) {
+    const { width, snap } = MAPS[k];
+    roofCentres.value[k].copy(at).divideScalar(snap).round().multiplyScalar(snap);
+    material.uniforms.centre.value = roofCentres.value[k];
+    material.uniforms.width.value = width;
+    scene.clear();
+    scene.add(...active.filter((c) => reaches(c, roofCentres.value[k], width)).map((c) => c.mesh));
+    target.viewport.set(k * RES, 0, RES, RES);
+    target.scissor.copy(target.viewport);
+    const previous = renderer.getRenderTarget();
+    renderer.setRenderTarget(target);
+    renderer.render(scene, camera);
+    renderer.setRenderTarget(previous);
+  }
+  function draw() {
+    const cached = chunks.filter((c) => c.mesh && !active.includes(c)).sort((a, b) => b.used - a.used);
+    for (const c of cached.slice(Math.max(0, KEEP - active.length))) {
+      c.mesh.geometry.dispose();
+      c.mesh = null;
+    }
+    // one that is missing would leave a hole: the grid has them all
+    if (!active.length || active.some((c) => !c.mesh)) {
+      roofShare.value = started = 0;
+      return;
+    }
+    roofShear.value.copy(shear);
+    drawMap(0, centre);
+    drawMap(1, looked);
+    // not before: a texture that was never drawn into keeps all that reads it from being drawn
+    roofDepth.value = depthTexture;
+    roofEnds.value = target.texture;
+    if (!roofShare.value) started = performance.now();
+  }
+  renderer.domElement.addEventListener('webglcontextrestored', () => {
+    reset();
+    roofDepth.value = roofEnds.value = null;
+  });
+  return {
+    // not for one that is asked for again
+    get loading() { return started > 0 || active.some((c) => c.loading && !c.retryAt); },
+    // `view` is the camera, `from` takes the scene to LV95 from ORIGIN
+    update(view, from, towards) {
+      if (towards.z < MIN_SUN) { reset(); return; }
+      const eye = roofEye.value.setFromMatrixPosition(view.matrixWorld).applyMatrix4(from);
+      const movedSun = !sun.equals(towards);
+      // the map there is stays until the one for this sun is drawn
+      if (movedSun) {
+        sun.copy(towards);
+        shear.set(towards.x / towards.z, towards.y / towards.z);
+      }
+      // where the ground below the camera lies in the map
+      const ground = Math.min(Math.max(groundAt(eye), eye.z - CLOSE), eye.z) - PLANE;
+      at.set(eye.x - ground * shear.x, eye.y - ground * shear.y);
+      // and where what it looks at does, on that ground
+      ahead.setFromMatrixColumn(view.matrixWorld, 2).negate().transformDirection(from);
+      const far = Math.min((eye.z - PLANE - ground) / Math.max(-ahead.z, 1e-3), AHEAD / Math.max(Math.hypot(ahead.x, ahead.y), 1e-3));
+      looked.copy(at).addScaledVector(ahead, far);
+      // Travelling along the light can change altitude without moving the projection.
+      if (movedSun || performance.now() >= retryAt
+        || Math.max(Math.abs(centre.x - at.x), Math.abs(centre.y - at.y), Math.abs(altitude - eye.z)) > MAPS[0].snap) {
+        altitude = eye.z;
+        centre.copy(at).divideScalar(MAPS[0].snap).round().multiplyScalar(MAPS[0].snap);
+        select();
+      }
+      if (dirty && !active.some((c) => c.loading)) {
+        dirty = false;
+        draw();
+        invalidate?.();
+      } else if (!dirty && roofShare.value && roofCentres.value[1].distanceTo(looked) > MAPS[1].snap) drawMap(1, looked);
+      // the maps drawn may still be for the sun before
+      [at, looked].forEach((point, k) => roofViews.value[k].copy(point).addScaledVector(shear, ground).addScaledVector(roofShear.value, -ground));
+      if (started) {
+        roofShare.value = Math.min(1, (performance.now() - started) / REVEAL_MS);
+        if (roofShare.value === 1) started = 0;
+        invalidate?.();
+      }
+    },
+  };
+}
+
 // shared by every material that sunShadow changes; `sunShade` 0 (at night, or before the shadows
 // are there) skips it all
 const sunLook = {
+  // the close maps, in LV95 from ORIGIN, projected to PLANE
+  roofDepth: { value: null },
+  roofEnds: { value: null },                       // how far down a shadow reaches there, and its roof's height
+  roofCentres: { value: [new THREE.Vector2(), new THREE.Vector2()] },
+  roofShear: { value: new THREE.Vector2() },
+  roofEye: { value: new THREE.Vector3() },
+  roofViews: { value: [new THREE.Vector2(), new THREE.Vector2()] },   // the ground below the camera, and where it looks
+  roofShare: { value: 0 },
   sunCeilings: { value: NONE },                    // the tiles' ceilings, four to a layer
   sunTiles: { value: cellTexture(new Uint16Array(1), 1, 1) },   // which of them is where: from 1, 0 for none
   sunCorner: { value: new THREE.Vector2() },       // the south-west one, in tiles from ORIGIN
@@ -57,7 +244,14 @@ const sunLook = {
 const HEIGHT_GLSL = /* glsl */`
   float sunHeight(highp uint v) { return v == 0u ? -1e6 : ${f(FLOOR)} + float(v) * ${(SPAN / 65535).toExponential(8)}; }`;
 
+const texelOf = ({ width }) => width / RES;
+const weightOf = ({ width, snap, fade }) => [fade, width / 2 - snap - 1, snap].map(f).join();
 const SHADOW_GLSL = /* glsl */`
+  uniform highp sampler2DShadow roofDepth;
+  uniform sampler2D roofEnds;
+  uniform vec2 roofCentres[2], roofViews[2], roofShear;
+  uniform vec3 roofEye;
+  uniform float roofShare;
   uniform highp usampler2DArray sunCeilings;
   uniform highp usampler2D sunTiles;
   uniform mat4 sunFrom;
@@ -65,11 +259,8 @@ const SHADOW_GLSL = /* glsl */`
   uniform vec2 sunCorner, sunFall;
   uniform float sunRise, sunShade, sunSlope, sunStep;
   ${HEIGHT_GLSL}
-  // the share of the sun that reaches a point of the scene on a surface facing n
-  float sunReaching(vec3 world, vec3 nWorld) {
-    vec3 n = mat3(sunFrom) * nWorld, p = (sunFrom * vec4(world, 1.0)).xyz;
-    vec2 wide = fwidth(p.xy) / ${f(CELL)};
-    if (dot(n, sunTowards) <= 0.0) return 1.0;   // turned away, dark anyway
+  // from the grid, at a point in LV95 from ORIGIN
+  float distantSun(vec3 p, vec3 n, vec2 wide) {
     vec2 off = ${f(OUT * CELL)} * normalize(n).xy, at = (p.xy + off) / ${f(CELL)} - 0.5;
     float spread = clamp(floor(max(wide.x, wide.y)), 1.0, ${f(WIDEST)});
     vec2 tile = floor((at + (spread == 1.0 ? 0.5 : 0.0)) / ${f(SIDE)});
@@ -114,6 +305,77 @@ const SHADOW_GLSL = /* glsl */`
     vec4 d = clamp(z - c, -limit, limit);
     float gap = mix(mix(d.x, d.y, t.x), mix(d.z, d.w, t.x), t.y);
     return smoothstep(-soft, soft, gap);
+  }
+  // m to stay clear of the surface itself
+  float roofOff(float texel) { return 0.06 + 0.7 * texel; }
+  float roofRead(int map, float texel, vec2 to, float z) {
+    return textureLod(roofDepth, vec3((to / texel / ${f(RES)} + 0.5 + vec2(map, 0)) * vec2(0.5, 1.0), 1.0 - (z - ${f(FLOOR)}) / ${f(SPAN)}), 0.0);
+  }
+  // The share of a map's texels round a point that let the sun through, over an edge soft m wide. The reads follow the
+  // lit surface, or a wall or a steep roof would shade itself.
+  float roofSun(vec3 p, vec3 n, int map, float texel, float soft) {
+    vec3 receiver = p + roofOff(texel) * n;
+    vec2 xy = receiver.xy - (receiver.z - ${f(PLANE)}) * roofShear - roofCentres[map];
+    vec2 rise = -n.xy / max(dot(n, vec3(roofShear, 1.0)), 0.05);
+    float z = receiver.z + 0.04 - dot(rise, xy);
+    if (soft > 3.0 * texel) {
+      float lit = 0.0;
+      for (int k = 0; k < ${TAPS}; k++) {   // evenly over a disc
+        float angle = float(k) * 2.39996;
+        vec2 to = xy + 0.5 * soft * sqrt((float(k) + 0.5) / ${f(TAPS)}) * vec2(cos(angle), sin(angle));
+        lit += roofRead(map, texel, to, z + dot(rise, to));
+      }
+      return lit / ${f(TAPS)};
+    }
+    // Four reads make a tent three texels wide. One alone leaves the texels' steps on an edge.
+    vec2 at = xy / texel + 0.5, base = floor(at), t = at - base;
+    vec2 w0 = 3.0 - 2.0 * t, w1 = 1.0 + 2.0 * t;
+    vec2 a = (base + (2.0 - t) / w0 - 1.5) * texel, b = (base + t / w1 + 0.5) * texel;
+    vec2 c = vec2(b.x, a.y), d = vec2(a.x, b.y);
+    return (w0.x * w0.y * roofRead(map, texel, a, z + dot(rise, a)) + w1.x * w0.y * roofRead(map, texel, c, z + dot(rise, c))
+      + w0.x * w1.y * roofRead(map, texel, d, z + dot(rise, d)) + w1.x * w1.y * roofRead(map, texel, b, z + dot(rise, b))) / 16.0;
+  }
+  // how much a map counts at a place in it: it ends short of its edge, and evenly round the view
+  float roofWeight(vec2 xy, int map, float fade, float end, float snap) {
+    vec2 edge = max(abs(xy - roofViews[map]), abs(xy - roofCentres[map]) - snap);
+    return 1.0 - smoothstep(fade, end, max(edge.x, edge.y));
+  }
+  // the share of the sun that reaches a point of the scene on a surface facing n
+  float sunReaching(vec3 world, vec3 nWorld) {
+    vec3 n = normalize(mat3(sunFrom) * nWorld), p = (sunFrom * vec4(world, 1.0)).xyz;
+    vec2 wide = fwidth(p.xy) / ${f(CELL)};
+    if (dot(n, sunTowards) <= 0.0) return 1.0;   // turned away, dark anyway
+    vec2 xy = p.xy - (p.z - ${f(PLANE)}) * roofShear;
+    float weight = roofShare * (1.0 - smoothstep(130.0, ${f(CLOSE)}, distance(p, roofEye)));
+    if (weight > 0.0) weight *= roofWeight(xy, 0, ${weightOf(MAPS[0])});
+    if (weight <= 0.0) return distantSun(p, n, wide);
+    // the roofs round here towards the sun: how far down their shadow reaches, and their height
+    // Looked for as far out as the filters read, which start from a little off the surface.
+    float texel = ${f(texelOf(MAPS[0]))}, off = roofOff(texel);
+    float reach = max(${f(SOFTEST / 2)}, 1.5 * texel) + (off - roofOff(${texelOf(MAPS[1])})) * length(roofShear);
+    vec2 middle = xy + off * (n.xy - n.z * roofShear) - roofCentres[0], sum = vec2(0.0);
+    float lowest = 1e6;
+    bool ended = false;
+    for (int k = 0; k < 9; k++) {
+      vec2 to = middle + (vec2(k % 3, k / 3) - 1.0) * reach;
+      vec2 roof = ${f(FLOOR)} + ${f(SPAN)} * texelFetch(roofEnds, ivec2(to / texel + ${f(RES / 2)}), 0).rg;
+      if (roof.y < p.z - 1.0) continue;
+      ended = ended || p.z < roof.x;
+      sum += vec2(roof.y, 1.0);
+      lowest = min(lowest, roof.y);
+    }
+    float lit = 1.0;
+    // The hills throw no shadow, so a roof's ends some way below it. It may hide a lower one here: the grid has both.
+    if (ended) lit = distantSun(p, n, wide);
+    else if (sum.y == 9.0 && lowest > p.z + 2.0) lit = 0.0;   // well within a shadow
+    else if (sum.y > 0.0) {
+      float soft = min(max(sum.x / sum.y - p.z, 0.0) / sunTowards.z * ${SUN_WIDTH}, ${f(SOFTEST)});
+      float fine = roofWeight(xy, 1, ${weightOf(MAPS[1])});
+      if (fine < 1.0) lit = roofSun(p, n, 0, texel, soft);
+      if (fine > 0.0) lit = mix(lit, roofSun(p, n, 1, ${texelOf(MAPS[1])}, soft), fine);
+    }
+    if (weight >= 1.0) return lit;
+    return mix(distantSun(p, n, wide), lit, weight);
   }`;
 
 // Takes the sun from an outdoor MeshLambertMaterial where it is in the buildings' shadow; before
@@ -175,7 +437,7 @@ const sweepMaterial = () => new THREE.ShaderMaterial({
     out highp uint result;
     uniform highp usampler2D before;
     uniform vec2 area, from, to;   // the cell from ORIGIN that \`before\` starts at, the pixel's in it, and the way to the sun
-    uniform float slope, fall;            // m the sunlight falls in a step
+    uniform float slope, fall;   // the way's minor axis per major one, and m the sunlight falls in a step
     uniform int stride, count;
     uniform bool first, last;
     ${HEIGHT_GLSL}
@@ -215,6 +477,7 @@ export function createSunShadows({ url, query = '', frame, renderer, invalidate,
   screen.frustumCulled = false;
 
   let share = 0;        // how much of the shadows to show, 0 with the sun down
+  let close = null;     // the depth map
   let tiles = null;     // [{ e, n, number, box in the scene, sun: where it was when its ceilings were made }]
   let heights, cells, roofs, between, ceilings;
   // heights that failed are asked for again as setSun is called, LOAD_AGAIN_MS later at the earliest,
@@ -226,6 +489,7 @@ export function createSunShadows({ url, query = '', frame, renderer, invalidate,
     Promise.resolve(after).then(() => loadGzip(`${url}heights.bin.gz${query}`, 'high')).then((buffer) => {
       const file = readHeights(buffer), found = file.head.tiles;
       if (!found.length) return;
+      close = closeShadows(renderer, url, query, invalidate, file.head.casters);
       heights = file.heights;
       cells = new Uint16Array(AREA * AREA);
       roofs = cellTexture(cells, AREA, AREA);
@@ -292,9 +556,11 @@ export function createSunShadows({ url, query = '', frame, renderer, invalidate,
   });
   return {
     // the heights or the shadows of the view still to come
-    get loading() { return share > 0 && (waiting || making); },
+    get loading() { return share > 0 && (waiting || making || close?.loading); },
     // whether they are drawn
     get shown() { return sunLook.sunShade.value > 0; },
+    // whether those close by are drawn from the buildings themselves
+    get close() { return sunLook.roofShare.value > 0; },
     // the direction to the sun in the scene, and its altitude in degrees
     setSun(dir, deg) {
       sunNow.copy(dir).transformDirection(from);
@@ -306,8 +572,9 @@ export function createSunShadows({ url, query = '', frame, renderer, invalidate,
       else if (sunNow.dot(towards) < 0.9999995) {   // 0.06°
         towards.copy(sunNow);
         const along = Math.hypot(towards.x, towards.y);
-        sunLook.sunStep.value = towards.z / Math.max(Math.abs(towards.x), Math.abs(towards.y)) * CELL;
-        sunLook.sunSlope.value = Math.abs(towards.x) >= Math.abs(towards.y) ? towards.y / towards.x : towards.x / towards.y;
+        const [major, minor] = Math.abs(towards.x) >= Math.abs(towards.y) ? [towards.x, towards.y] : [towards.y, towards.x];
+        sunLook.sunStep.value = towards.z / Math.abs(major) * CELL;
+        sunLook.sunSlope.value = minor / major;
         sunLook.sunRise.value = towards.z / along;
         sunLook.sunFall.value.copy(towards).multiplyScalar(towards.z / along ** 2);
         making = !!tiles;
@@ -318,6 +585,7 @@ export function createSunShadows({ url, query = '', frame, renderer, invalidate,
     // before each frame, with the camera's matrices up to date
     update(camera) {
       if (!share || !tiles) return;
+      close.update(camera, from, towards);
       const old = tiles.filter((tile) => !tile.sun?.equals(towards));
       if (old.length) {
         frustum.setFromProjectionMatrix(seen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
