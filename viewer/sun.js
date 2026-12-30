@@ -258,6 +258,12 @@ export function createSunShadows({ url, query = '', frame, renderer, invalidate,
   let making = false, shownAt = 0;   // whether there are tiles still to be made, and when they were first shown
   // how close to where it is the sun was for a tile, as a cosine
   const fit = (tile) => (tile.sun ? tile.sun.dot(towards) : -1);
+  // a lost context takes the ceilings with it (three.js makes the rest again)
+  renderer.domElement.addEventListener('webglcontextrestored', () => {
+    for (const tile of tiles ?? []) tile.sun = null;
+    making = !!tiles;
+    invalidate?.();
+  });
   return {
     // the heights or the shadows of the view still to come
     get loading() { return share > 0 && (waiting || making); },
