@@ -5,7 +5,7 @@ Anyone who publishes the city or something made from it has to name these source
 
 | Data | Source | Terms |
 |---|---|---|
-| Canopies, platform roofs and other buildings the city's model lacks, the buildings outside the municipality, the Bundeshaus | swisstopo swissBUILDINGS3D 3.0 | © swisstopo, [open geodata terms](https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices) |
+| Buildings the city's model lacks, the buildings outside the municipality, the Bundeshaus | swisstopo swissBUILDINGS3D 3.0 | © swisstopo, [open geodata terms](https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices) |
 | Municipal boundary | swisstopo swissBOUNDARIES3D | © swisstopo |
 | Roof and ground colours, where the zebra crossings' stripes and the bus stops' zigzags lie, the lamps over the Wankdorfplatz | swisstopo SWISSIMAGE (WMS of geo.admin.ch) | © swisstopo |
 | Buildings, bridges and structures, shelters | City of Bern, [3D city model](https://map.bern.ch/geoportal/#/produkt/3D_Stadtmodell), layers Gebäude, Kunstbauten and Unterstände | Source: Geodaten Stadt Bern. Free use with attribution |

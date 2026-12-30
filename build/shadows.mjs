@@ -2,7 +2,7 @@
 // maps of the city: the buildings' heights, from which viewer/sun.js finds the sun's shadows. Into
 // OUT/shadows/, gzipped here, as not every host compresses what it serves.
 //
-// Only the buildings cast: no trees, bridges, shelters or ground. In the heights a building fills
+// Only the buildings and shelters cast: no trees, bridges or ground. In the heights a building fills
 // what is under its roof, so an arcade is dark to the sun. More that casts costs the viewer nothing but bytes.
 //
 //   heights.bin.gz  CSUN: {origin, cell, side, floor, span, reach, tiles}, then the roofs' heights in cells of

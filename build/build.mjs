@@ -90,8 +90,9 @@ async function build(tilesDir, out, cache, layers, helpers) {
   const twice = drawnTwice(buildings, structures);
   console.log(`drawn twice: ${twice.worse.size} buildings left out, ${twice.cut} triangles cut out of the structures`);
   // the shelters are in the buildings' format, with EGID 0, their roofs coloured as a building's
+  const shelters = files('shelters').flatMap(([path, name]) => readSquare(path, name));
   const treeObstacles = [];
-  for (const b of [...buildings.filter((b) => !twice.worse.has(b)), ...files('shelters').flatMap(([path, name]) => readSquare(path, name))]) {
+  for (const b of [...buildings.filter((b) => !twice.worse.has(b)), ...shelters]) {
     leafOf(...b.middle).buildings.push(b);
     treeObstacles.push(b);
   }
@@ -369,8 +370,8 @@ async function build(tilesDir, out, cache, layers, helpers) {
   }
   copyFileSync(join(tilesDir, 'made', 'lamps.bin'), join(out, 'lamps.bin'));
   copyFileSync(join(tilesDir, 'made', 'signals.bin'), join(out, 'signals.bin'));
-  // what the buildings keep the sun from; those a structure stands for too
-  writeShadows(out, buildings, ORIGIN);
+  // what the buildings and shelters keep the sun from; the buildings a structure stands for too
+  writeShadows(out, [...buildings, ...shelters], ORIGIN);
   // the hills and mountains on the horizon (source/mountain_relief.py), as they are
   if (existsSync(join(tilesDir, 'mountain-relief.png'))) copyFileSync(join(tilesDir, 'mountain-relief.png'), join(out, 'mountain-relief.png'));
   else console.warn(`no ${join(tilesDir, 'mountain-relief.png')}: no mountains on the horizon (source/mountain_relief.py makes it)`);
