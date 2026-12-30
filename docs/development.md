@@ -258,7 +258,8 @@ runs only when started by hand from the Actions tab.
   opentransportdata.swiss (about twice a week there is). When its server is down, the last one stays. A pull
   request keeps the last one made.
 - **The cache** isn't kept for ever: GitHub deletes what nothing used for a week, which the daily run prevents,
-  and the oldest above 10 GB. Without it, all of it is made again from the sources.
+  and those used longest ago above 10 GB. To keep room, each run on `main` deletes those that no run would restore: all but the
+  newest of each kind for `main` and each open pull request. Without the cache, all of it is made again from the sources.
 
 GitHub stops scheduled runs after 60 days without activity in the
 repository and says so by e-mail; the Actions tab turns them on again.

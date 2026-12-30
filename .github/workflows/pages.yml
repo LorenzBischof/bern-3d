@@ -272,8 +272,7 @@ jobs:
         run: nix develop .#viewer -c node -p 'require("node:path").dirname(process.execPath)' | tail -1 >> "$GITHUB_PATH"
       - if: steps.built.outputs.cache-hit != 'true'
         run: node build/build.mjs tiles public --cache-only-used --jobs=2   # 5 GB each, of 16
-      # not from pull requests: some twenty of them would push main's out of the 10 GB
-      - if: steps.built.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+      - if: steps.built.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -329,3 +328,32 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  # GitHub keeps 10 GB of caches and drops those used longest ago. A run on main makes room: of each kind only the newest of a branch or pull
+  # request is ever restored, and none of a pull request that is closed. One used in the last two hours may be another run's,
+  # and running failed jobs again takes the `made` that the run began with.
+  tidy:
+    needs: build
+    if: github.ref == 'refs/heads/main' && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Delete the caches no run will restore
+        shell: bash
+        run: |
+          open=$(gh pr list --state open --limit 1000 --json number --jq 'map("refs/pull/\(.number)/merge")')
+          gh cache list --limit 1000 --json id,key,ref,createdAt,lastAccessedAt | jq -r --argjson open "$open" '
+            group_by([.ref, (.key | split("-")[0])])[] | sort_by(.createdAt) | reverse
+            | if (.[0].ref | startswith("refs/pull/")) and (.[0].ref | IN($open[]) | not) then .[] else .[1:][]
+              | select((.lastAccessedAt | sub("\\.[0-9]+Z$"; "Z") | fromdate) < now - (if .key | startswith("made-") then 86400 else 7200 end)) end
+            | "\(.id) \(.key | tojson) \(.ref)"' |
+          while read -r id name; do
+            echo "deleting $name"
+            gh cache delete "$id" || true   # gone already
+          done
