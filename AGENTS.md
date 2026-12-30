@@ -61,7 +61,8 @@ moves.
 - When you spot something out of scope while working — extra detail in a
   datasource, a visual or performance issue, an untested improvement, or a
   feature idea — file a GitHub issue with what you saw rather than dropping it
-  (small adjacent fixes can still go in directly).
+  (small adjacent fixes can still go in directly). Label it `low priority` if you
+  judge it unimportant: hardly noticeable on the map, rare, or a loose idea.
 
 ## Working with the sources
 
