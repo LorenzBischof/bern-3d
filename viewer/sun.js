@@ -46,6 +46,8 @@ const sunLook = {
   sunCorner: { value: new THREE.Vector2() },       // the south-west one, in tiles from ORIGIN
   sunFrom: { value: new THREE.Matrix4() },         // the scene to LV95 from ORIGIN
   sunTowards: { value: new THREE.Vector3() },      // to the sun, there
+  sunStep: { value: 0 },              // m the sunlight falls in a sweep step
+  sunSlope: { value: 0 },             // minor axis per major axis, signed
   sunRise: { value: 0 },                           // m it rises in a m on the level
   sunFall: { value: new THREE.Vector2() },         // and in a m east and north
   sunShade: { value: 0 },
@@ -61,7 +63,7 @@ const SHADOW_GLSL = /* glsl */`
   uniform mat4 sunFrom;
   uniform vec3 sunTowards;
   uniform vec2 sunCorner, sunFall;
-  uniform float sunRise, sunShade;
+  uniform float sunRise, sunShade, sunSlope, sunStep;
   ${HEIGHT_GLSL}
   // the share of the sun that reaches a point of the scene on a surface facing n
   float sunReaching(vec3 world, vec3 nWorld) {
@@ -69,25 +71,49 @@ const SHADOW_GLSL = /* glsl */`
     vec2 wide = fwidth(p.xy) / ${f(CELL)};
     if (dot(n, sunTowards) <= 0.0) return 1.0;   // turned away, dark anyway
     vec2 off = ${f(OUT * CELL)} * normalize(n).xy, at = (p.xy + off) / ${f(CELL)} - 0.5;
-    vec2 tile = floor(at / ${f(SIDE)});
+    float spread = clamp(floor(max(wide.x, wide.y)), 1.0, ${f(WIDEST)});
+    vec2 tile = floor((at + (spread == 1.0 ? 0.5 : 0.0)) / ${f(SIDE)});
     ivec2 k = ivec2(tile - sunCorner);
     if (any(lessThan(k, ivec2(0))) || any(greaterThanEqual(k, textureSize(sunTiles, 0)))) return 1.0;
     int number = int(texelFetch(sunTiles, k, 0).r) - 1;
     if (number < 0) return 1.0;
-    // between the four cells round it; from so far that a pixel is several cells, four spread over the pixel
-    vec2 i = floor(at), t = at - i;
-    float spread = clamp(floor(max(wide.x, wide.y)), 1.0, ${f(WIDEST)});
-    if (spread > 1.0) t = vec2(0.5);
-    i -= tile * ${f(SIDE)};
     ivec2 corner = ivec2(number & 1, (number >> 1) & 1) * ${EDGE} + ${PAD};
-    ivec2 a = corner + ivec2(i - floor(0.5 * spread)), b = corner + ivec2(i + ceil(0.5 * spread));
     int layer = number >> 2;
+    ivec2 base = corner - ivec2(tile * ${f(SIDE)});
+    ivec2 a, b, stepAcross;
+    vec2 t;
+    if (spread == 1.0) {
+      // Interpolate along the same rays as the sweep. Each column stores a ray
+      // in the row nearest its true position. Undo that rounding before blending
+      // so a straight shadow doesn't jog sideways whenever the row changes.
+      bool east = abs(sunTowards.x) >= abs(sunTowards.y);
+      vec2 xy = east ? at : at.yx;
+      vec2 ray = vec2(xy.x, xy.y - xy.x * sunSlope);
+      t = fract(ray);
+      vec2 columns = floor(ray.x) + vec2(0, 1);
+      vec2 rows = floor(ray.y) + floor(columns * sunSlope + 0.5);
+      ivec2 left = ivec2(columns.x, rows.x), right = ivec2(columns.y, rows.y);
+      a = base + (east ? left : left.yx);
+      b = base + (east ? right : right.yx);
+      stepAcross = east ? ivec2(0, 1) : ivec2(1, 0);
+    } else {
+      // Four samples spread over a distant pixel.
+      ivec2 i = base + ivec2(floor(at));
+      a = i - int(floor(0.5 * spread));
+      b = a + ivec2(spread, 0);
+      stepAcross = ivec2(0, spread);
+    }
     // the ceilings there are higher or lower than at the wall by what the sunlight falls on the way out from it
     float z = p.z + dot(off, sunFall) + 0.25 + ${f(0.12 * CELL)} * sunRise, soft = 0.22 + ${f(0.22 * Math.sqrt(CELL))} * sunRise;
-    vec4 c = vec4(sunHeight(texelFetch(sunCeilings, ivec3(a, layer), 0).r), sunHeight(texelFetch(sunCeilings, ivec3(b.x, a.y, layer), 0).r),
-      sunHeight(texelFetch(sunCeilings, ivec3(a.x, b.y, layer), 0).r), sunHeight(texelFetch(sunCeilings, ivec3(b, layer), 0).r));
-    vec4 over = smoothstep(c - soft, c + soft, vec4(z));
-    return mix(mix(over.x, over.y, t.x), mix(over.z, over.w, t.x), t.y);
+    vec4 c = vec4(sunHeight(texelFetch(sunCeilings, ivec3(a, layer), 0).r), sunHeight(texelFetch(sunCeilings, ivec3(b, layer), 0).r),
+      sunHeight(texelFetch(sunCeilings, ivec3(a + stepAcross, layer), 0).r), sunHeight(texelFetch(sunCeilings, ivec3(b + stepAcross, layer), 0).r));
+    if (spread > 1.0) return dot(smoothstep(c - soft, c + soft, vec4(z)), vec4(0.25));
+    // Keep the slope of a roof until after interpolation. Limit the influence
+    // of a missing or much lower neighbour at the silhouette.
+    float limit = soft + sunStep;
+    vec4 d = clamp(z - c, -limit, limit);
+    float gap = mix(mix(d.x, d.y, t.x), mix(d.z, d.w, t.x), t.y);
+    return smoothstep(-soft, soft, gap);
   }`;
 
 // Takes the sun from an outdoor MeshLambertMaterial where it is in the buildings' shadow; before
@@ -143,13 +169,13 @@ export function readHeights(buffer) {
 const sweepMaterial = () => new THREE.ShaderMaterial({
   glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false,
   uniforms: { before: { value: null }, area: { value: new THREE.Vector2() }, from: { value: new THREE.Vector2() }, to: { value: new THREE.Vector2() },
-    fall: { value: 0 }, stride: { value: 1 }, count: { value: 8 }, first: { value: true }, last: { value: false } },
+    slope: sunLook.sunSlope, fall: sunLook.sunStep, stride: { value: 1 }, count: { value: 8 }, first: { value: true }, last: { value: false } },
   vertexShader: 'void main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }',
   fragmentShader: /* glsl */`
     out highp uint result;
     uniform highp usampler2D before;
     uniform vec2 area, from, to;   // the cell from ORIGIN that \`before\` starts at, the pixel's in it, and the way to the sun
-    uniform float fall;            // m the sunlight falls in a step
+    uniform float slope, fall;            // m the sunlight falls in a step
     uniform int stride, count;
     uniform bool first, last;
     ${HEIGHT_GLSL}
@@ -157,15 +183,15 @@ const sweepMaterial = () => new THREE.ShaderMaterial({
       ivec2 p = ivec2(gl_FragCoord.xy + from);
       bool east = abs(to.x) >= abs(to.y);
       vec2 way = east ? to : to.yx;
-      int turn = way.x > 0.0 ? 1 : -1, u = turn * (east ? p.x + int(area.x) : p.y + int(area.y));
-      float slope = way.y / abs(way.x), here = floor(float(u) * slope);
+      int turn = way.x > 0.0 ? 1 : -1, u = (east ? p.x + int(area.x) : p.y + int(area.y));
+      float here = floor(float(u) * slope + 0.5);
       // The highest and how far it may still fall. A shadow ends where it has fallen past its building's reach: the hills throw none, so one from a
       // house on the Gurten would lie on the valley with nothing to be seen that throws it. The reach goes with the
       // highest, so a lower house's shadow behind a hillside one's may be cut short.
       vec2 best = vec2(-1e6, 0.0);
       for (int k = 0; k < count; k++) {
         int d = k * stride;
-        ivec2 q = ivec2(turn * d, int(floor(float(u + d) * slope) - here));
+        ivec2 q = ivec2(turn * d, int(floor(float(u + turn * d) * slope + 0.5) - here));
         highp uint v = texelFetch(before, p + (east ? q : q.yx), 0).r;
         if (v == 0u) continue;
         vec2 found = first ? vec2(${f(FLOOR)} + float(v >> 4) * ${(SPAN / STEPS).toExponential(8)}, float(v & 15u) * ${f(REACH)})
@@ -228,14 +254,13 @@ export function createSunShadows({ url, query = '', frame, renderer, invalidate,
 
   // a tile's ceilings
   function sweep(tile) {
-    const u = material.uniforms, most = Math.max(Math.abs(towards.x), Math.abs(towards.y));
+    const u = material.uniforms;
     // what they are made from reaches from it towards the sun
     const west = towards.x < 0 ? FAR : 0, south = towards.y < 0 ? FAR : 0;
     u.area.value.set(tile.e * SIDE - PAD - west, tile.n * SIDE - PAD - south);
     heights(cells, AREA, AREA, u.area.value.x, u.area.value.y);
     roofs.needsUpdate = true;
     u.to.value.copy(towards);
-    u.fall.value = towards.z / most * CELL;
     const draw = (before, stride, count, into, layer) => {
       u.before.value = before;
       u.stride.value = stride;
@@ -281,6 +306,8 @@ export function createSunShadows({ url, query = '', frame, renderer, invalidate,
       else if (sunNow.dot(towards) < 0.9999995) {   // 0.06°
         towards.copy(sunNow);
         const along = Math.hypot(towards.x, towards.y);
+        sunLook.sunStep.value = towards.z / Math.max(Math.abs(towards.x), Math.abs(towards.y)) * CELL;
+        sunLook.sunSlope.value = Math.abs(towards.x) >= Math.abs(towards.y) ? towards.y / towards.x : towards.x / towards.y;
         sunLook.sunRise.value = towards.z / along;
         sunLook.sunFall.value.copy(towards).multiplyScalar(towards.z / along ** 2);
         making = !!tiles;
