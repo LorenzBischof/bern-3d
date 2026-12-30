@@ -29,8 +29,8 @@ and some:
 
 | Tool | For |
 |---|---|
-| [osmium-tool](https://osmcode.org/osmium-tool/) (`osmium`) | the scripts that read OpenStreetMap: `swissground.py`, `swisscrossings.py`, `bernmarkings.py`, `swisswater.py`, `bernsignals.py`, `streetfurniture.py`, `swissfountains.py`, `transit_network.py`, `facades.py` |
-| [GDAL](https://gdal.org/) (`gdal_translate`, `ogr2ogr`) | `swissregion.py`, `swissforest.py`, `swisstunnels.py`, `swissstairs.py`, `mountain_relief.py`, `survey.py` |
+| [osmium-tool](https://osmcode.org/osmium-tool/) (`osmium`) | the scripts that read OpenStreetMap: `swissground.py`, `swisscrossings.py`, `bernmarkings.py`, `swisswater.py`, `bernsignals.py`, `streetfurniture.py`, `swissfountains.py`, `swisssports.py`, `transit_network.py`, `facades.py` |
+| [GDAL](https://gdal.org/) (`gdal_translate`, `ogr2ogr`) | `swissregion.py`, `swissforest.py`, `swisstunnels.py`, `swissstairs.py`, `swisssports.py`, `mountain_relief.py`, `survey.py` |
 | Node.js, the npm modules and Chromium | `tree_models.mjs` |
 
 The default flake shell supplies these tools on Linux. On macOS set `CHROME` to a local browser.
@@ -46,6 +46,7 @@ nix develop -c python3 source/swissfountains.py --bfs 351
 nix develop -c python3 source/swisswater.py
 nix develop -c python3 source/swisstunnels.py
 nix develop -c python3 source/swissstairs.py
+nix develop -c python3 source/swisssports.py
 nix develop -c python3 source/swisstrees.py --bfs 351
 nix develop -c python3 source/swissforest.py --bfs 351
 nix develop -c python3 source/mountain_relief.py
@@ -136,6 +137,11 @@ nix develop -c python3 source/survey.py
 
 It downloads 780 MB (delete `~/.cache/bern-3d/downloads/mopube.gpkg.zip` first if it is there from an earlier
 time, or it is read again), cuts out the city and writes a line for each object, so that the diff shows which changed.
+
+## Sports pitches
+
+Run `swisssports.py` before the ground and the street furniture. It finds the fields whose lines, goals and nets are drawn; its
+`RULES` are the sports and the sizes their fields may have.
 
 ## Outdoor stairs
 

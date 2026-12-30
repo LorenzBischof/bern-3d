@@ -26,7 +26,8 @@ edges of the triangles too, and the street's triangles inside them are painted. 
 (tiles/sculptures, from sculptures.py) has a ground of its own, its heights win, and its feet (a
 wall's foot, a basin's) are edges, so that the ground steps there instead of the slope its 1 m cells
 make reaching out through them. What the ground is made of where OpenStreetMap says so (ground_surfaces.py) is a number
-of each triangle beside its cover, and those areas' outlines are edges as well.
+of each triangle beside its cover, and those areas' outlines are edges as well. The sports pitches' lines (pitch_markings.py) are paint too,
+on whatever cover the pitch is.
 
 A square is made again only when what it is made from has changed: the code, the pinned packages, or what inputs()
 reads near it. A digest of these is kept with it in tiles/made/index.json (`from`)."""
@@ -47,6 +48,7 @@ from street_paint import PAINTS, PAVED, read_crossings, read_markings
 from ground_streets import smooth_streets
 from ground_surfaces import MATERIALS, read_surfaces
 from ground_stairs import build_stairs_mesh, collect_stairs, read_osm_steps, read_tlm_stairs
+from pitch_markings import lines, read_fields
 from ground_tin import KERB_DOWN, Tin, areas_only
 from sculpture_file import read_ground as scanned_ground
 import osm
@@ -96,6 +98,9 @@ SOURCES = {
     'OpenStreetMap (outdoor stairs, surfaces)': {
         'url': osm.URL,
         'licence': '© OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright'},
+    'swissTLM3D, OpenStreetMap (sports fields)': {
+        'url': 'tiles/sports.json (source/swisssports.py)',
+        'licence': 'swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices; © OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright'},
     'swissTLM3D (outdoor stairs)': {
         'url': 'tiles/stairs.json (source/swissstairs.py)',
         'licence': 'swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices'},
@@ -119,10 +124,11 @@ def sheets_of(reach):
             for n in range(reach[1] // 1000, (reach[3] - 1) // 1000 + 1)]
 
 
-def inputs(square, osm_steps=(), tlm_stairs=(), surfaces=None):
+def inputs(square, osm_steps=(), tlm_stairs=(), surfaces=None, pitch_lines=()):
     """All that a square is made from but for the elevation: `survey` {layer: [(kind, rings)]}, `stripes` and `marks`
     ({paint: areas}) of the paint, the photo scans' own ground (`cells`, `feet`), the stairs near it of all
-    the `osm_steps` and `tlm_stairs`, and what of the `surfaces` ({material: area}) is near. build_square() must read
+    the `osm_steps` and `tlm_stairs`, and what of the `surfaces` ({material: area}) and
+    the `pitch_lines` (areas) is near. build_square() must read
     nothing else in the repository, as made_from() wouldn't know that it has changed."""
     e, n = square
     reach = reach_of(square)
@@ -137,6 +143,7 @@ def inputs(square, osm_steps=(), tlm_stairs=(), surfaces=None):
     return {'survey': survey, 'stripes': near(s for name in around for s in read_crossings(name)),
             'marks': {paint: near(p for m in marks for p in m[paint]) for paint in PAINTS}, 'cells': cells, 'feet': feet,
             'osm_steps': stairs(osm_steps), 'tlm_stairs': stairs(tlm_stairs),
+            'pitch_lines': near(pitch_lines),
             'surfaces': {m: near for m, area in (surfaces or {}).items() if not (near := areas_only(shapely.intersection(area, box))).is_empty}}
 
 
@@ -264,7 +271,8 @@ def build_square(square, given, items):
         covers[kind] = shapely.difference(shapely.intersection(shapely.union_all(given['marks'][paint]),
                                                                shapely.box(*reach)), covers['Fussgaengerstreifen'])
     cells, feet, surfaces = given['cells'], given['feet'], given['surfaces']
-    tin = Tin(ground, areas, box, planes, reach, outlines=[covers[k] for k in sorted(covers)] + list(surfaces.values()) + ([feet] if not feet.is_empty else []),
+    pitch_lines = shapely.union_all(given['pitch_lines'])
+    tin = Tin(ground, areas, box, planes, reach, outlines=[covers[k] for k in sorted(covers)] + [*surfaces.values(), pitch_lines] + ([feet] if not feet.is_empty else []),
               own=own_ground(cells))
     kinds_map = {k: KINDS.index(k) for k in ('Treppe', 'Stufenkante', 'Randstein')}
     replaced, stair_corners, stair_tris, stair_cover = build_stairs_mesh(stair_specs, tin, box, kinds_map, KERB_DOWN)
@@ -294,6 +302,7 @@ def build_square(square, given, items):
     for kind in ('Markierung_rot', 'Markierung_weiss', 'Markierung_blau', 'Markierung_gelb'):
         cover[paved & shapely.contains_xy(covers[kind], middles[:, 0], middles[:, 1])] = KINDS.index(kind)
     cover[street & shapely.contains_xy(covers['Fussgaengerstreifen'], middles[:, 0], middles[:, 1])] = KINDS.index('Fussgaengerstreifen')
+    cover[shapely.contains_xy(pitch_lines, middles[:, 0], middles[:, 1])] = KINDS.index('Markierung_weiss')
     cover[kerb] = KINDS.index('Randstein')
     surface = np.zeros(len(triangles), np.uint8)
     plain = ~np.isin(cover, [KINDS.index(k) for k in OWN_COLOUR])
@@ -327,11 +336,11 @@ def pack(corners, triangles, cover, surface):
                      cover[sort].astype(np.uint8).tobytes(), surface[sort].astype(np.uint8).tobytes(), b'\0' * (-2 * len(tris) % 4)])
 
 
-def write_square(square, items, osm_steps, tlm_stairs, surfaces, last):
+def write_square(square, items, osm_steps, tlm_stairs, surfaces, pitch_lines, last):
     """A square's file; its name and its entry in the index: the `last` one where nothing has changed."""
     name = '{}-{}'.format(*square)
     path = MADE / 'ground' / f'{name}.bin'
-    given = inputs(square, osm_steps, tlm_stairs, surfaces)
+    given = inputs(square, osm_steps, tlm_stairs, surfaces, pitch_lines)
     made = made_from(square, given, items)
     if last.get('from') == made and path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == last['sha256']:
         return name, last
@@ -371,12 +380,12 @@ def main():
                 old.unlink()
     osm_steps = read_osm_steps(osm.only('stairs', 'w/highway=steps'))
     tlm_stairs = read_tlm_stairs(TILES / 'stairs.json')
-    surfaces = read_surfaces(box)
+    surfaces, pitch_lines = read_surfaces(box), [lines(field) for field in read_fields()]
     last = read_index().get('ground', {}).get('squares', {})
     done = {}
     with ProcessPoolExecutor(args.jobs) as pool:
         near = lambda square: {m: shapely.make_valid(shapely.clip_by_rect(area, *reach_of(square))) for m, area in surfaces.items()}
-        pending = [pool.submit(write_square, square, items, osm_steps, tlm_stairs, near(square), last.get('{}-{}'.format(*square), {}))
+        pending = [pool.submit(write_square, square, items, osm_steps, tlm_stairs, near(square), pitch_lines, last.get('{}-{}'.format(*square), {}))
                    for square in sorted(chosen)]
         for job in as_completed(pending):
             name, entry = job.result()

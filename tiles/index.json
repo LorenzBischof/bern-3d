@@ -845,6 +845,24 @@
    "all": {"masts": 1007, "seen": 422, "arms": 62, "heads": 1511}
   }
  },
+ "sports": {
+  "sources": {
+   "swissTLM3D 2026-02, Bauten (Sportplätze)": {
+    "url": "https://www.swisstopo.admin.ch/en/landscape-model-swisstlm3d",
+    "licence": "swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices"
+   },
+   "OpenStreetMap (sports pitches)": {
+    "url": "https://download.geofabrik.de/europe/switzerland-latest.osm.pbf",
+    "licence": "© OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright"
+   }
+  },
+  "file": "sports.json",
+  "about": "the sports fields drawn: the sport, the middle in LV95 m, the direction of the long side in degrees from east to north, the length and the width in m",
+  "beside": "2598-1195 to 2601-1196",
+  "squares": {
+
+  }
+ },
  "stairs": {
   "sources": {
    "swissTLM3D 2026-02, Strassen (Treppen)": {

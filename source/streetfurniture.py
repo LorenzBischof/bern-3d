@@ -48,6 +48,8 @@ import stair_handrails
 from city_ground import ORIGIN, Ground
 from pack import pack
 import osm
+import pitch_equipment
+import pitch_markings
 import under_bridges
 from transit import Decks
 from scan import BRIDGE, STEP as SCAN_STEP, scan_ground
@@ -104,6 +106,9 @@ FILTER = ['n/highway=street_lamp', 'w/wikidata=Q1515399',
           'nw/amenity=bench,bicycle_parking', 'n/amenity=waste_basket,post_box,recycling', 'n/emergency=fire_hydrant',
           'n/leisure=picnic_table', 'w/highway=' + ','.join(sorted(ROADS | PATHS | {'pedestrian'})), *attractions.FILTER]
 SOURCES = {
+    'swissTLM3D, OpenStreetMap (where sports pitches\' goals and nets stand)': {
+        'url': 'tiles/sports.json (source/swisssports.py)',
+        'licence': 'swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices; © OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright'},
     'OpenStreetMap (street furniture)': {'url': osm.URL, 'licence': '© OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright'},
 }
 LAMP_SOURCES = {
@@ -443,6 +448,14 @@ def main():
     for kind, (e, n), parts in attractions.attractions(nodes, ways, ground, decks):
         if parts:
             sights[math.floor(e / 1000), math.floor(n / 1000)].append((kind, parts))
+    for field in pitch_markings.read_fields():
+        for at, boxes in pitch_equipment.equipment(field):
+            T = Things(ground)
+            T.middle = ground.heights(at[None])[0]
+            for box in boxes:
+                T.box(*box)
+            if all(math.isfinite(z) for surfaces, _ in T.parts for _, ring in surfaces for _, _, z in ring):
+                sights[math.floor(at[0] / 1000), math.floor(at[1] / 1000)].append((f'{field[0]} equipment', T.parts))
     for (e, n), parts in stair_handrails.handrails(nodes, ways, ground):
         sights[math.floor(e / 1000), math.floor(n / 1000)].append(('handrail', parts))
 
