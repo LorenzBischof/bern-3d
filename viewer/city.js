@@ -223,6 +223,20 @@ function leaveOut(mesh, hide) {
   mesh.geometry.setIndex(new THREE.BufferAttribute(out, 1));
 }
 
+// Frees a tile's arrays once the GPU has them, as nothing here reads them again: kept, every tile
+// drawn is in memory twice. The ground's corners stay, for casting a ray at (docs/embedding.md); a ray
+// passes the rest by. three.js can't make the buffers again after a lost context (createCity does).
+function freeOnceSent(mesh, layer) {
+  const free = function () { this.array = null; };
+  const { attributes, index } = mesh.geometry;
+  if (layer === 'ground') {
+    attributes.color.onUpload(free);
+    return;
+  }
+  mesh.raycast = () => {};
+  for (const a of [index, ...Object.values(attributes)]) (a.isInterleavedBufferAttribute ? a.data : a).onUpload(free);
+}
+
 // build.mjs gives every tile an axis-aligned box in the city grid. The standard
 // renderer tests all eight corners against each plane in both directions to
 // handle arbitrary rotations. For these boxes three.js needs only the extreme
@@ -321,13 +335,6 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   const ground = new Set();
   const tiles = new CityTiles(url);
   tiles.errorTarget = FIRST_ERROR_TARGET;
-  // On phones/tablets, bound cached off-screen tiles below the 300–400 MB default so panning doesn't exhaust memory.
-  if (typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches) {
-    tiles.lruCache.minBytesSize = 200 * 1024 * 1024;
-    tiles.lruCache.maxBytesSize = 260 * 1024 * 1024;
-    tiles.lruCache.minSize = 260;
-    tiles.lruCache.maxSize = 380;
-  }
   // the tiles' buffers are compressed (KHR_meshopt_compression) and decoded off the main thread
   MeshoptDecoder.useWorkers(2);
   tiles.manager.addHandler(/\.glb$/, new GLTFLoader(tiles.manager).setMeshoptDecoder(MeshoptDecoder));
@@ -343,7 +350,8 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   tiles.group.matrixAutoUpdate = false;
   tiles.group.matrix.copy(frame);
   let revealStart = null;
-  tiles.addEventListener('load-model', ({ scene }) => {
+  tiles.addEventListener('load-model', ({ scene, tile }) => {
+    tile.engineData.metadata = null;   // the glTF's parser, which would keep the file and its arrays
     scene.traverse((o) => {
       if (!o.isMesh) return;
       const layer = o.userData.layer ?? 'buildings';
@@ -357,6 +365,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
       if (layer === 'buildings') leaveOut(o, hide);
       else if (layer === 'water') water.add(o);
       else if (layer === 'ground') ground.add(o);
+      freeOnceSent(o, layer);
     });
     revealStart ??= performance.now();
     stale = true;
@@ -385,6 +394,12 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
     return fetchAgain(tileUrl, options, (response) => (response.ok && /\.glb(\?|$)/.test(tileUrl) ? response.arrayBuffer() : response),
       () => tiles.dispatchEvent({ type: 'load-retry', url: tileUrl }));
   };
+  // a lost context takes the tiles with it: they are loaded again, from the browser's cache
+  renderer.domElement.addEventListener('webglcontextrestored', () => {
+    for (const tile of [...tiles.lruCache.itemSet.keys()]) if (tile.engineData.scene) tiles.lruCache.remove(tile);
+    stale = true;
+    invalidate();
+  });
   const failed = retryFailedTiles(tiles, () => { stale = true; invalidate(); });
   loadSoon(tiles);
 

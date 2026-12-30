@@ -17,9 +17,9 @@ moves.
   viewer/trees.js for decoding atlases with ImageBitmapLoader, closing
   ImageBitmaps right after `renderer.initTexture()` (with a
   `webglcontextrestored` reload), orientation, premultiplication and fallback.
-  Keep tile and asset caches bounded on phones (`pointer: coarse` in
-  viewer/city.js), staying above the active view's working set so replay pans
-  don't thrash. Check transparent edges, normals and distant mip levels.
+  Free vertex arrays the same way (`freeOnceSent` in viewer/city.js). Keep the
+  tile cache well above the active view's working set (some 270 MB on a phone), or
+  every turn back loads the streets again. Check transparent edges, normals and distant mip levels.
 - Measure the added requests, bytes, calls and triangles. Run tools/startup.mjs
   cold and tools/shots.mjs --frames=90 on the same views before and after.
   Include rotation and zoom both ways while new tiles arrive. Check the slowest

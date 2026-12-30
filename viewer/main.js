@@ -155,6 +155,8 @@ function light() {
 }
 light();
 setInterval(light, 60000);
+// a lost context takes the sky's cube with it
+renderer.domElement.addEventListener('webglcontextrestored', light);
 
 const clock = () => ({ ...bern(now()), live: !hold });
 

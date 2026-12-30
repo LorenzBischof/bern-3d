@@ -114,6 +114,7 @@ extend: (shader, layer) => {
 To find your way between the city and your own objects:
 
 - `city.ground` lists the ground's meshes drawn now, to cast a ray at for the point under the pointer.
+  A ray passes the buildings and the water by: their corners are only on the GPU.
 - The city's meshes and the vehicles have `userData.outside` set to `true`, to tell them from yours.
 
 Point lights in your scene don't light the city, as nothing in it would stop their light.
