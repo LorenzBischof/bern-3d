@@ -73,9 +73,14 @@ the markings keep clear of the crossings, so those come first). What the ground 
 OpenStreetMap's `surface` tags (`ground_surfaces.py`); a material's colour is in `build/ground.mjs`, measured by
 `cover_colours.py`. `bernmarkings.py` finds the bus
 stops' zigzags at the timetable's platforms: the newest, which it downloads as `transit.py` does, or
-`--gtfs`. `bernshelters.py` leaves out the shelters that swissBUILDINGS3D
-already has, so it runs after `swissbuildings.py`. `bernstructures.py` reads the scan too, for
+`--gtfs`. `bernshelters.py` leaves out the shelters that the buildings
+already have, so it runs after `swissbuildings.py`. `bernstructures.py` reads the scan too, for
 the squares of the ground, so it runs after the ground.
+
+`swissbuildings.py` takes the buildings of the city's 3D model (`citybuildings.py`, some 750 requests and 100 MB the first time)
+and adds those of swissBUILDINGS3D that it lacks. The model's address names its
+year: for a new edition look for its layer on [the city's server](https://gisapp.bern.ch/server/rest/services/Hosted) and
+change `LAYER`. `source/roofs.txt` stays, as it goes by EGID.
 
 The tracks (`swissrails.py`) and the trains (`transit.py`) both take a train track's heights from
 `rail_heights.py`: one smooth line along each track, fitted to the ground, so that the trains stay

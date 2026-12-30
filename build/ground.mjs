@@ -12,7 +12,7 @@ import { WATER_KINDS } from './water.mjs';
 // tell (marked "by hand") or isn't in the survey.
 export const COVER = {
   '': '#63754e',   // the land round the city, without a survey: as meadows
-  Gebaeude: '#908f8a',   // under a building, seen where swissBUILDINGS3D has none: paved
+  Gebaeude: '#908f8a',   // under a building, seen where there is none in tiles/made/buildings: paved
   Strasse_Weg: '#959593', Flugplatz: '#959593', Trottoir: '#969692', Verkehrsinsel: '#999897',
   Randstein: '#aeaeaa', Treppe: '#a19f99', Stufenkante: '#74726d',   // by hand: kerbs and steps a little lighter, edges darker
   Fussgaengerstreifen: '#e8c23a',   // by hand: the photo's paint (#cdc999, the median of its lit pixels) reads as white
