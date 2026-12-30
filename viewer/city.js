@@ -139,7 +139,8 @@ export function outdoors(shader) {
   curveProjection(shader);
 }
 
-function outdoorsLit(shader, farOnly = false) {
+// Lit by the street lamps too, at night.
+export function outdoorsLit(shader, farOnly = false) {
   outdoors(shader);
   streetLight(shader, farOnly);
 }
