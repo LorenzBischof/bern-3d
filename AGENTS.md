@@ -68,6 +68,9 @@ moves.
 - Count how often a problem occurs in the whole city before writing the rule for
   it, and what the rule changes afterwards. Look at a random sample and at the
   largest changes, not only at the place where you noticed it.
+- When a problem is reported at one spot, check the fix there, and find the same problem
+  across the city. In the pull request, show a few of those places picked at random, not
+  the reported view, unless it is the only one.
 - Use each source for what it is good at. A map or register says that something is
   there and of what kind, an aerial photo or the laser scan where exactly. Where
   neither shows it, use the usual size and say in a comment that it is a guess,
