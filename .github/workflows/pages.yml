@@ -84,7 +84,8 @@ jobs:
         with:
           path: ~/.cache/bern-3d/downloads/swisssurface3d*.npy
           key: scan-${{ hashFiles('source/scan.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: scan-${{ hashFiles('source/scan.py') }}
+          # with the dash: a cache named exactly like a restore key wins over newer ones that only start with it
+          restore-keys: scan-${{ hashFiles('source/scan.py') }}-
       # What else was downloaded, some 1.2 GB, so that the sources are asked for each file once. A `remake` is for
       # what they have now, and starts without. Not the scans themselves, which are dropped as soon as they are read.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
