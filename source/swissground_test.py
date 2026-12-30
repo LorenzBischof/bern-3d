@@ -22,7 +22,7 @@ def stair(e, n):
 
 
 class MadeFrom(unittest.TestCase):
-    def digest(self, survey=(), stripes=(), scan='scan', items=ITEMS, osm_steps=(), tlm_stairs=()):
+    def digest(self, survey=(), stripes=(), scan='scan', items=ITEMS, osm_steps=(), tlm_stairs=(), surfaces=None):
         """Of SQUARE, with the survey's objects (layer, kind, corner) and the crossings' stripes (corners)."""
         def objects(box, layer):
             for of, kind, (e, n) in survey:
@@ -34,7 +34,7 @@ class MadeFrom(unittest.TestCase):
               mock.patch.object(swissground, 'read_markings', lambda name: {p: [] for p in swissground.PAINTS}),
               mock.patch.object(swissground, 'scanned_ground', lambda reach: (np.zeros((0, 3)), shapely.Polygon())),
               mock.patch.object(swissground, 'scan_item', lambda sheet: (scan, ''))):
-            return swissground.made_from(SQUARE, swissground.inputs(SQUARE, osm_steps, tlm_stairs), items)
+            return swissground.made_from(SQUARE, swissground.inputs(SQUARE, osm_steps, tlm_stairs, surfaces), items)
 
     def test_what_is_near_counts(self):
         for name, change in {'land cover': {'survey': [('LCSF', 'Trottoir', (2600500, 1200500))]},
@@ -46,6 +46,7 @@ class MadeFrom(unittest.TestCase):
                              "OpenStreetMap's stairs": {'osm_steps': [stair(2600500, 1200500)]},
                              "swissTLM3D's stairs": {'tlm_stairs': [stair(2600500, 1200500)]},
                              'a stair of the next square, near': {'osm_steps': [stair(2601020, 1200500)]},
+                             'a surface': {'surfaces': {3: shapely.box(2600500, 1200500, 2600505, 1200505)}},
                              'a newer scan': {'scan': 'newer'},
                              'newer heights beside it': {'items': ITEMS | {'2601-1200': ('newer', '')}}}.items():
             with self.subTest(name):
@@ -57,6 +58,7 @@ class MadeFrom(unittest.TestCase):
                              'a crossing of the next square, far': {'stripes': [(2601500, 1200500)]},
                              'stairs of the next square, far': {'osm_steps': [stair(2601500, 1200500)],
                                                                 'tlm_stairs': [stair(2601500, 1200500)]},
+                             'a surface of the next square, far': {'surfaces': {3: shapely.box(2601500, 1200500, 2601505, 1200505)}},
                              'heights elsewhere': {'items': ITEMS | {'2602-1200': ('newer', '')}}}.items():
             with self.subTest(name):
                 self.assertEqual(self.digest(**change), self.digest())

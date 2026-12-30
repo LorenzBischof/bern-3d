@@ -16,7 +16,7 @@ class Ground:
         for f in sorted(folder.glob('*.bin')):
             e, n = map(int, f.stem.split('-'))
             data = f.read_bytes()
-            assert data[:4] == b'CGND' and struct.unpack_from('<I', data, 4)[0] == 1, f
+            assert data[:4] == b'CGND' and struct.unpack_from('<I', data, 4)[0] == 2, f
             nc, nt = struct.unpack_from('<II', data, 8)
             corners = np.frombuffer(data, '<i4', nc * 3, 16).reshape(-1, 3) / 1000.0
             tris = np.frombuffer(data, '<u4', nt * 3, 16 + nc * 12).reshape(-1, 3)

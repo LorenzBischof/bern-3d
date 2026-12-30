@@ -362,7 +362,7 @@ function cutGround(m, ground, grounds) {
   let cut = 0;
   const far = Math.max(reach, front) + hw + 2, lo = [m.e - far, m.n - far], hi = [m.e + far, m.n + far];
   for (const g of grounds) {
-    const { raw, tris, cover, e0, n0, underDeck } = g;
+    const { raw, tris, cover, surface, e0, n0, underDeck } = g;
     if (e0 > hi[0] || e0 + 1000 < lo[0] || n0 > hi[1] || n0 + 1000 < lo[1]) continue;
     const corner = (c) => { const e = e0 + raw[3 * c] / 1000, n = n0 + raw[3 * c + 1] / 1000; return { e, n, h: raw[3 * c + 2] / 1000, ...local(e, n) }; };
     const touched = new Set();
@@ -376,7 +376,7 @@ function cutGround(m, ground, grounds) {
       if (inside.length && sides.every((f) => f(middle(inside)) > 1e-6)) touched.add(t);
     }
     if (!touched.size) continue;
-    const position = Array.from(raw), keep = [], newCover = [], newDeck = [];
+    const position = Array.from(raw), keep = [], from = [];   // the triangles, and which of `tris` each is a part of
     const ids = new Map();
     const key = (x, y, z) => `${x},${y},${z}`;
     // the touched triangles' corners where they stay as they are, so that their neighbours share them
@@ -391,8 +391,7 @@ function cutGround(m, ground, grounds) {
     for (let t = 0; t < tris.length / 3; t++) {
       if (!touched.has(t)) {
         keep.push(tris[3 * t], tris[3 * t + 1], tris[3 * t + 2]);
-        newCover.push(cover[t]);
-        newDeck.push(underDeck?.[t] ?? 0);
+        from.push(t);
         continue;
       }
       const poly = [0, 1, 2].map((k) => corner(tris[3 * t + k]));
@@ -420,16 +419,16 @@ function cutGround(m, ground, grounds) {
         for (let i = 1; i + 1 < v.length; i++) {
           if (v[0] === v[i] || v[i] === v[i + 1] || v[0] === v[i + 1]) continue;
           keep.push(v[0], v[i], v[i + 1]);
-          newCover.push(cover[t]);
-          newDeck.push(underDeck?.[t] ?? 0);
+          from.push(t);
         }
       }
       cut++;
     }
     g.raw = Int32Array.from(position);
     g.tris = Uint32Array.from(keep);
-    g.cover = Uint8Array.from(newCover);
-    if (underDeck) g.underDeck = Uint8Array.from(newDeck);
+    g.cover = Uint8Array.from(from, (t) => cover[t]);
+    g.surface = surface && Uint8Array.from(from, (t) => surface[t]);
+    if (underDeck) g.underDeck = Uint8Array.from(from, (t) => underDeck[t]);
   }
   return { reach, cut };
 }

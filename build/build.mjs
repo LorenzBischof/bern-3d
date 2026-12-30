@@ -175,7 +175,7 @@ async function build(tilesDir, out, cache, layers) {
     + `${windowed.doors} doors moved to their back walls, ${windowed.arcades} walls with arches drawn on them`);
   // the ground kept under the tracks' beds
   console.log(`rails: ${bedsOverGround(grounds, rails)} ground corners lowered under the tracks' beds`);
-  for (const g of grounds) finishGround(g, index.ground.kinds, painted(g).crossings);
+  for (const g of grounds) finishGround(g, index.ground.kinds, painted(g).crossings, index.ground.materials);
   const paint = index.ground.kinds.indexOf(PAINTED);
   const inRhythm = grounds.reduce((s, g) => s + g.crossing.reduce((a, x) => a + x, 0), 0);
   const left = grounds.reduce((s, g) => s + g.cover.reduce((a, c, t) => a + (c === paint && !g.crossing[t] ? 1 : 0), 0), 0);
@@ -254,7 +254,7 @@ async function build(tilesDir, out, cache, layers) {
     const key = size <= COARSEST
       ? ['city', size, i, j, buildings.map(digestOf), parts(ground), parts(water), pieces.map(digestOf), sculptures.map((sc) => digestOf(sc.file))]
       : size === PREVIEW || size === OVERVIEW
-        ? ['preview', size, i, j, buildings.map(digestOf), parts(water), pieces.map(digestOf), landKey, index.ground.kinds, coverKey(size, i, j)]
+        ? ['preview', size, i, j, buildings.map(digestOf), parts(water), pieces.map(digestOf), landKey, index.ground.kinds, index.ground.materials, coverKey(size, i, j)]
         : ['stand-in', size, i, j, landKey];
     const content = cache.tile(key, out, () => {
       const meshes = [];
@@ -273,7 +273,7 @@ async function build(tilesDir, out, cache, layers) {
         const err = size === OVERVIEW ? OVERVIEW_ERROR : PREVIEW_ERROR;
         // the water's own surface, as the finer squares draw it
         const wet = [...water].map(([g, list]) => waterParts(g, list, err).surface);
-        const preview = previewPart(region, cover, index.ground.kinds, GRID[0] - ORIGIN[0] + i * size, GRID[1] - ORIGIN[1] + j * size, size, (e, n) => !inCity(e, n), wet);
+        const preview = previewPart(region, cover, index.ground, GRID[0] - ORIGIN[0] + i * size, GRID[1] - ORIGIN[1] + j * size, size, (e, n) => !inCity(e, n), wet);
         if (preview) {
           meshes.push({ name: 'land', ...preview.part, extras: { layer: 'ground' } });
           box = partBox(preview.part);
