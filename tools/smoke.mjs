@@ -130,7 +130,8 @@ await send('Page.navigate', { url: 'about:blank' });
 await send('Page.navigate', { url: `${url}#time=23:00&weather=none` });
 check('the street lamps are lit at night', await until('window.bern3d?.city.lamps.lit'));
 // a link with every option, as the button copies it (`hold=`)
-const view = 'cam=1700.00,110.00,600.00,1370.00,-20.00,330.00';
+// and from high up, where no building is drawn into the close shadow maps
+const view = 'cam=1700.00,900.00,600.00,1370.00,-20.00,330.00';
 const rest = 'date=2026-12-25&time=12:00:00&hold=&weather=none&transit=off';
 await send('Page.navigate', { url: 'about:blank' });
 await send('Page.navigate', { url: `${url}#${view}&${rest}` });
@@ -141,8 +142,21 @@ const before = await page('bern3d.renderer.info.render.frame');
 await drawAgain();
 check('the buildings throw shadows in the sun', shadows && await until(`bern3d.renderer.info.render.frame > ${before}`));
 check('without the vehicles', await page('bern3d.transit === null'));
+// a texture that isn't there or doesn't fit its shader leaves things out with nothing but this
+const drawn = `new Promise((done) => {
+  const gl = bern3d.renderer.getContext();
+  while (gl.getError());
+  bern3d.invalidate();
+  requestAnimationFrame(() => requestAnimationFrame(() => done(gl.getError())));
+})`;
+check('all is drawn from high up', await page(drawn) === 0);
 const again = await copyLink();
 check('and is copied as it was', again === `${url}#${view}&${rest}`, again);
+await holdDraws();
+await page('(bern3d.camera.position.y = 110, bern3d.controls.update(), bern3d.invalidate())');
+const near = await until('bern3d.city.sunShadows.close');
+await drawAgain();
+check('and from close by, with the close shadows', near && await page(drawn) === 0);
 check('no errors', errors.length === 0, [...new Set(errors)].join('\n     ').slice(0, 2000));
 
 console.log(failed ? `${failed} failed` : 'all ok');

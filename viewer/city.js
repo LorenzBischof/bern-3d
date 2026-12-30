@@ -23,7 +23,7 @@ import { createLamps, streetLight } from './lamps.js';
 import { createSignals } from './signals.js';
 import { createParkDoors } from './park-doors.js';
 import { bern } from './clock.js';
-import { createSunShadows, sunShadow } from './sun.js';
+import { CLOSE, createSunShadows, sunShadow, withCloseShadows } from './sun.js';
 import { drawWindows } from './windows.js';
 
 // The scene's origin unless `frame` says otherwise: the Swiss grid's own (LV95 2 600 000 /
@@ -324,8 +324,11 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   signals.loaded.catch((e) => console.warn(`no signals: ${e.message}`));
   // the buildings' shadows by day (sun.js)
   const sunShadows = createSunShadows({ url: new URL('shadows/', base).href, query: VERSION || base.search, frame, renderer,
-    invalidate, after: firstTiles });
+    invalidate, after: firstTiles, compile: compileClose });
   const materials = { buildings: buildingsMaterial(reveal, extend), ground: groundMaterial(reveal, extend), water: water.material };
+  // the materials for what is close to the camera, by those for the rest, and back
+  const closeOf = new Map([materials.buildings, materials.ground, ...rails.lit].map((m) => [m, withCloseShadows(m)]));
+  const farOf = new Map([...closeOf].map(([far, close]) => [close, far]));
   const parkDoors = createParkDoors({ frame, material: materials.buildings });
   parkDoors.setTime(bern(new Date()));
   // a sculpture's texture comes with its tile, and its material goes with it
@@ -411,7 +414,8 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   // the tileset or tiles for the view as it is still to load or dissolve in (loadProgress is 1
   // before the tileset itself has come)
   const tilesLoading = () => !tiles.root || tiles.loadProgress < 1 || (revealStart !== null && reveal.value < 1);
-  let extrasIn = false, sharpened = false, sharpQueued = false, sharpDone = false;
+  let extrasIn = false, sharpened = false, sharpQueued = false, sharpDone = false, sharpEnough = false;
+  sharpView.then(() => { sharpEnough = true; invalidate(); });
   Promise.allSettled([trees.loaded, rails.loaded, lamps.loaded, signals.loaded]).then(() => { extrasIn = true; invalidate(); });
   const seen = new THREE.Matrix4(), seenProjection = new THREE.Matrix4(), size = new THREE.Vector2(), seenSize = new THREE.Vector2();
   const viewChanged = () => {
@@ -430,12 +434,59 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
     .setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(9), 3))
     .setAttribute('color', new THREE.Uint8BufferAttribute(new Uint8Array(12), 4, true));
   const warmBuildings = warmGeometry.clone().deleteAttribute('normal');
+  const warmPlain = new THREE.BufferGeometry().setAttribute('position', warmGeometry.attributes.position);   // the rails'
   const warmMap = Object.assign(new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1), { colorSpace: THREE.SRGBColorSpace, needsUpdate: true });
   const warmTextured = warmGeometry.clone().setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(6), 2));
   const warmSculpture = textured(warmMap);
   const warm = [...Object.entries(materials), ['sculptures', warmSculpture]].map(([layer, m]) =>
     Object.assign(new THREE.Mesh(layer === 'buildings' ? warmBuildings : layer === 'sculptures' ? warmTextured : warmGeometry, m), { visible: false }));
   tiles.group.add(...warm);
+  // Compiles the close ones alongside, for the target the caller draws the city into, which only a draw shows. It resolves
+  // once they can be drawn with; until then all is drawn with the others.
+  async function compileClose() {
+    const probe = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([], 3)), materials.ground);
+    probe.frustumCulled = false;
+    const [scene, target] = await new Promise((seen) => {
+      probe.onBeforeRender = (r, drawn) => seen([drawn, r.getRenderTarget()]);
+      tiles.group.add(probe);
+      invalidate();
+    });
+    probe.removeFromParent();
+    const meshes = [...closeOf.values()].map((m) => new THREE.Mesh(m.vertexColors ? (m.flatShading ? warmBuildings : warmGeometry) : warmPlain, m));
+    // one at a time, as the page may wait for each for a moment
+    for (const mesh of meshes) {
+      const before = renderer.getRenderTarget();
+      renderer.setRenderTarget(target);
+      const done = renderer.compileAsync(mesh, camera, scene);
+      renderer.setRenderTarget(before);
+      await done;
+      await new Promise((next) => setTimeout(next, 100));
+    }
+  }
+  // What is within CLOSE of the camera takes its close material while there are such shadows, or its other one again: at that
+  // distance both look the same. Returns whether anything is close, or soon will be.
+  const eye = new THREE.Vector3(), railBox = new THREE.Box3();
+  function chooseMaterials() {
+    const shown = sunShadows.close;
+    let near = false;
+    const choose = (mesh, distance) => {
+      if (distance < CLOSE + 64) near = true;
+      const close = shown && distance < CLOSE;
+      const other = (close ? closeOf : farOf).get(mesh.material);
+      if (other) mesh.material = other;
+    };
+    for (const { engineData: { scene }, traversal } of tiles.visibleTiles) {
+      for (const o of scene?.children ?? []) if (o.isMesh) choose(o, traversal.distanceFromCamera);
+    }
+    if (near) {
+      eye.setFromMatrixPosition(camera.matrixWorld);
+      for (const o of rails.group.children) {
+        const box = o.geometry.boundingBox;
+        if (box) choose(o, railBox.copy(box).applyMatrix4(o.matrixWorld).distanceToPoint(eye));
+      }
+    }
+    return near;
+  }
   // Compile the textured sculpture shader on the first frame and keep its material alive so
   // panning into the old town never stalls on gl.linkProgram (even after tile eviction).
   const retireSculpture = warmMaterials(tiles.group, [warmSculpture]);
@@ -479,7 +530,8 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
       const lightingUp = lamps.update(camera, height);
       signals.update(camera, height);
       parkDoors.update(camera);
-      sunShadows.update(camera);
+      // not while the view comes in: its first squares are so large that the camera is in them
+      sunShadows.update(camera, chooseMaterials() && sharpEnough, !this.loading);
       const extrasRevealing = trees.update(camera) || lightingUp;
       if (revealStart === null || reveal.value >= 1) return extrasRevealing;
       reveal.value = Math.min(1, (performance.now() - revealStart) / REVEAL_MS);

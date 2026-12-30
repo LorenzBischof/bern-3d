@@ -683,6 +683,8 @@ export function createRails({ url, frame, query = '', shade, extend, invalidate,
   return {
     group,
     loaded,
+    // the materials of what lies on the ground
+    lit: [materials.bed, materials.rail, materials.street],
     // before each frame, with the camera's matrices up to date
     update(camera, height) {
       retire();

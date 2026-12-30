@@ -1,16 +1,21 @@
 // What the buildings keep the sun from, worked out ahead for the viewer, which draws no shadow
-// maps of the city: the buildings' heights, from which viewer/sun.js finds the sun's shadows. Into
-// OUT/shadows/, gzipped here, as not every host compresses what it serves.
+// maps of the city every frame: the buildings' heights, from which viewer/sun.js finds the sun's shadows,
+// and their shells, for those close to the camera. Into OUT/shadows/, gzipped here, as not every host compresses what it serves.
 //
 // Only the buildings and shelters cast: no trees, bridges or ground. In the heights a building fills
 // what is under its roof, so an arcade is dark to the sun. More that casts costs the viewer nothing but bytes.
 //
-//   heights.bin.gz  CSUN: {origin, cell, side, floor, span, reach, tiles}, then the roofs' heights in cells of
+//   heights.bin.gz  CSUN: {origin, cell, side, floor, span, reach, tiles, casters}, then the roofs' heights in cells of
 //                   `cell` m, for each of `tiles` ([east, north] in tiles from `origin`, of `side` cells a side)
 //                   its rows from the south, in 16-bit numbers: how many runs of cells with a roof, and
 //                   for each run its first cell from the west, its length and its heights. A height's upper 12
 //                   bits are over `floor` to `floor + span` m above the sea, the lower 4 how far
 //                   below it its shadow reaches, in steps of `reach` m; never 0. The tiles are those a shadow may lie in.
+//   E-N.bin.gz      the shells of the buildings that start in a tile, one of `casters`: {e, n, min, max, foot, pieces},
+//                   with its bounds in m from `origin` and the middle height of the buildings' feet. In `pieces`
+//                   of at most PIECE triangles, for the viewer to hand to the GPU one a frame: [indices, corners] of each. First
+//                   the indices of all, three a triangle, from 0 in each piece, then the corners, in 16-bit numbers of 2 cm: east and north
+//                   from the tile's middle, the height over PLANE, and the height down to which its building's shadow reaches.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -21,6 +26,8 @@ const STEPS = 4095, REACH = 8;   // the heights' steps (0.11 m), and m a step of
 const SLOPE = 16;   // m the ground may fall below a building's foot for its shadow to still lie on it
 const SQUARE = 1000;             // m, the squares of cells of 1 m that the roofs are first drawn in
 const CELL = 2, SIDE = 250;      // m, and cells a side of a tile
+const PLANE = 540;               // m above the sea, amid the buildings
+const PIECE = 4096;              // triangles
 const LONG = 1 / Math.tan(2.5 * Math.PI / 180);   // m a shadow is long for a m of height, in the lowest sun with all of the shadows (viewer/sun.js)
 
 // `buildings` as build.mjs has them (x east, y up, z south, from `origin`).
@@ -50,7 +57,8 @@ export function writeShadows(out, buildings, origin) {
       }
     }
   }
-  const data = gzipSync(Buffer.concat([writeHead('CSUN', 1, { origin, cell: CELL, side: SIDE, floor: FLOOR, span: SPAN, reach: REACH, tiles }),
+  const casters = writeCasters(dir, buildings);
+  const data = gzipSync(Buffer.concat([writeHead('CSUN', 1, { origin, cell: CELL, side: SIDE, floor: FLOOR, span: SPAN, reach: REACH, tiles, casters }),
     Buffer.from(Uint16Array.from(numbers).buffer)]), { level: 9 });
   writeFileSync(join(dir, 'heights.bin.gz'), data);
   console.log(`${'sun shadows'.padStart(30)}: the roofs in ${roofs.size} of ${tiles.length} tiles, ${(data.length / 2 ** 20).toFixed(1)} MB`);
@@ -106,4 +114,44 @@ function roofHeights(buildings) {
     }
   }
   return found;
+}
+
+// Each building whole in the tile of its first corner, also what of it lies in the next.
+function writeCasters(dir, buildings) {
+  const groups = new Map(), size = SIDE * CELL;
+  for (const { position, index } of buildings) {
+    if (!index.length) continue;
+    const e = Math.floor(position[0] / size), n = Math.floor(-position[2] / size), key = `${e},${n}`;
+    if (!groups.has(key)) groups.set(key, { e, n, corners: [], faces: [], pieces: [], feet: [],
+      min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] });
+    const group = groups.get(key), ids = new Map();   // the corners in the piece
+    let foot = Infinity;
+    for (const v of index) foot = Math.min(foot, position[v * 3 + 1]);
+    group.feet.push(foot);
+    index.forEach((v, i) => {
+      if (i % 3 === 0 && (!group.pieces.length || group.pieces.at(-1)[0] === 3 * PIECE)) {
+        group.pieces.push([0, 0]);
+        ids.clear();
+      }
+      const piece = group.pieces.at(-1), at = [position[v * 3], -position[v * 3 + 2], position[v * 3 + 1]];
+      const corner = [at[0] - (e + 0.5) * size, at[1] - (n + 0.5) * size, at[2] - PLANE, foot - SLOPE - PLANE].map((m) => Math.round(m * 50));
+      const id = corner.join();
+      if (!ids.has(id)) {
+        if (corner.some((c) => !(Math.abs(c) <= 32767))) throw new Error(`shadows: a building reaches too far from its tile ${key}`);
+        ids.set(id, piece[1]++);
+        group.corners.push(...corner);
+        at.forEach((m, k) => {
+          group.min[k] = Math.min(group.min[k], Math.floor(m));
+          group.max[k] = Math.max(group.max[k], Math.ceil(m));
+        });
+      }
+      group.faces.push(ids.get(id));
+      piece[0]++;
+    });
+  }
+  return [...groups.values()].map(({ e, n, corners, faces, pieces, feet, min, max }) => {
+    writeFileSync(join(dir, `${e}-${n}.bin.gz`), gzipSync(Buffer.concat([Buffer.from(Uint16Array.from(faces).buffer),
+      Buffer.from(Int16Array.from(corners).buffer)]), { level: 9 }));
+    return { e, n, min, max, foot: Math.round(feet.sort((a, b) => a - b)[feet.length >> 1]), pieces };
+  });
 }
