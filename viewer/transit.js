@@ -22,6 +22,8 @@ const COARSE = 0.3;          // px a metre is large, from which down a vehicle i
 const STEP = 0.5;            // px a vehicle or its doors move before a new picture: less can't be seen, so far off
                              // half the frames do, and close by it is still every one
 const LAMPS = 4;             // px a metre is large, from which blinkers and brake lights call for one
+// While the camera is moving, advance transit simulation at this cadence so panning/zooming stays smooth on phones.
+const MOVE_STEP_S = 0.12;
 const MAX_INSTANCES = 3000;
 // of the models, and their triangles' corners, which tools/vehicles.test.mjs counts: with one that doesn't fit there are no vehicles at all
 export const MAX_VERTICES = 240000, MAX_INDICES = 700000;
@@ -467,14 +469,39 @@ export function createTransit({ url, city, camera, extend }) {
   };
 
   // active trips at the current timestamp (reused slots, no per-frame allocation); each vehicle's
-  // bodies are placed into the batch only once it enters the frustum, then toggled by visibility
+  // bodies are placed into the batch only once it enters the frustum, then toggled by visibility.
+  // Trip membership (start/end/takeover) is cached per second so sub-second frames skip the full day scan.
   const active = [];
   let activeCount = 0;
-  const collectDay = (onDay, s) => {
-    const { list, next, previous } = tripsOn(onDay), end = firstFrom(list, s + 1), trips = data.trips;
+  let memberDay = -1, memberSec = -1;
+  const memberTrips = [], memberOffsets = [];
+  const collectMembers = (onDay, s, offset) => {
+    const { list, next, previous } = tripsOn(onDay), end = firstFrom(list, s + 2), trips = data.trips;
     for (let k = firstFrom(list, s - maxDuration); k < end; k++) {
       const i = list[k];
       if (tripEnd[i] <= s) continue;
+      if (next.has(i) && s >= takeover(i, next.get(i))) continue;
+      if (previous.has(i) && s + 1 < takeover(previous.get(i), i)) continue;
+      memberTrips.push(i);
+      memberOffsets.push(offset);
+    }
+  };
+  const collectAt = (day, prevDay, sec) => {
+    const secInt = Math.floor(sec);
+    if (day !== memberDay || secInt !== memberSec) {
+      memberDay = day;
+      memberSec = secInt;
+      memberTrips.length = 0;
+      memberOffsets.length = 0;
+      collectMembers(day, secInt, 0);
+      if (secInt + 86400 <= maxTripEnd) collectMembers(prevDay, secInt + 86400, 86400);
+    }
+    const trips = data.trips;
+    const dayMeta = tripsOn(day), prevMeta = secInt + 86400 <= maxTripEnd ? tripsOn(prevDay) : null;
+    for (let m = 0; m < memberTrips.length; m++) {
+      const i = memberTrips[m], off = memberOffsets[m], s = sec + off;
+      if (trips[4 * i + 2] >= s + 1 || tripEnd[i] <= s) continue;
+      const { next, previous } = off ? prevMeta : dayMeta;
       if (next.has(i) && s >= takeover(i, next.get(i))) continue;
       if (previous.has(i) && s < takeover(previous.get(i), i)) continue;
       const p = trips[4 * i], v = types[trips[4 * i + 3]], { path, hops } = patternOf(i);
@@ -764,7 +791,11 @@ export function createTransit({ url, city, camera, extend }) {
         const a = projScreen.elements, b = lastProjScreen.elements;
         for (let k = 0; k < 16; k++) if (a[k] !== b[k]) { viewChanged = true; break; }
       }
-      const timeChanged = cachedDay !== lastDay || clock.seconds !== lastSeconds;
+      const rawTimeChanged = cachedDay !== lastDay || clock.seconds !== lastSeconds;
+      // While the camera is moving in live mode, skip sub-MOVE_STEP_S simulation ticks so pan/rotate/zoom
+      // keeps the whole frame smooth without re-placing vehicles or re-uploading textures every 16 ms.
+      const timeChanged = rawTimeChanged && (!clock.live || !viewChanged || Number.isNaN(lastSeconds)
+        || cachedDay !== lastDay || Math.abs(clock.seconds - lastSeconds) >= MOVE_STEP_S);
       if (!timeChanged && !viewChanged && !lightsDirty) return clock.live && shown > 0 && !height;
       if (viewChanged) {
         lastScale = scale;
@@ -782,8 +813,7 @@ export function createTransit({ url, city, camera, extend }) {
         for (let g = 0; g < free.length; g++) free[g].length = 0;
         activeCount = 0;
         // trips of the day running now, and of the day before running past midnight
-        collectDay(cachedDay, clock.seconds);
-        if (clock.seconds + 86400 <= maxTripEnd) collectDay(cachedPrevDay, clock.seconds + 86400);
+        collectAt(cachedDay, cachedPrevDay, clock.seconds);
       }
       let inView = 0, visChanged = false, steaming = null;
       const cx = camLocal.x, cy = camLocal.y, cz = camLocal.z, beamPad = night.value > 0 ? 1 : 0;
@@ -820,7 +850,7 @@ export function createTransit({ url, city, camera, extend }) {
       steam.update(steaming && steamOf(steaming), camLocal);
       mesh.visible = inView > 0;
       shown = inView;
-      const moved = clock.live && (height ? looksOther(scale, inView) : inView > 0);
+      const moved = clock.live && (timeChanged ? (height ? looksOther(scale, inView) : inView > 0) : inView > 0);
       if (visChanged || lightsDirty || (timeChanged && (!clock.live || !height || moved))) rebuildHeadlights();
       return moved;
     },

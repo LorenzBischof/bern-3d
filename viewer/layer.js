@@ -9,6 +9,7 @@ export function warmMaterials(group, materials, { instanced = false } = {}) {
   geometry.setAttribute('position', new THREE.Float32BufferAttribute([], 3));
   if (materials.some((m) => !m.flatShading)) geometry.setAttribute('normal', new THREE.Float32BufferAttribute([], 3));
   if (materials.some((m) => m.vertexColors)) geometry.setAttribute('color', new THREE.Uint8BufferAttribute([], 4, true));
+  if (materials.some((m) => m.map)) geometry.setAttribute('uv', new THREE.Float32BufferAttribute([], 2));
   const meshes = materials.map((material) => {
     const mesh = instanced ? new THREE.InstancedMesh(geometry, material, 1) : new THREE.Mesh(geometry, material);
     mesh.frustumCulled = false;

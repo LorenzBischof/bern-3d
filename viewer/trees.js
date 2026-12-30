@@ -46,9 +46,9 @@ export function thinning(far) {
 }
 const THIN_WIDEST = Math.sqrt(thinning(THIN_FOR).grow);
 // tree heights over which an impostor goes over from three blended views, with the depth of each leaf, to one view
-// at one depth (from some 14 px of the page to 10): bit by bit, so that nothing jumps where a square turns to that alone
-// A tree counts as at most SINGLE_TALL m: else one tall tree keeps the whole square at three.
-const SINGLE_FROM = 80, SINGLE_TO = 120, SINGLE_TALL = 25;
+// at one depth (so far squares skip per-pixel gl_FragDepth and get hardware Early-Z): bit by bit, so that nothing jumps
+// where a square turns to that alone. A tree counts as at most SINGLE_TALL m: else one tall tree keeps the whole square at three.
+const SINGLE_FROM = 45, SINGLE_TO = 70, SINGLE_TALL = 20;
 const FRONT = 0.5;         // that depth: crown radii in front of the crown's middle, about where its leaves are seen
 const STAGE_WAIT_FIRST = 20000;   // ms a stage waits for its first file
 const STAGE_WAIT = 5000;   // ms after that for its others; those later still show as they come
@@ -75,9 +75,9 @@ const INSTANCE = /* glsl */`
   attribute vec3 treeFoot;
   vec3 treeTurn(vec3 p) { float c = cos(treeSize.z), s = sin(treeSize.z); return vec3(c * p.x + s * p.z, p.y, -s * p.x + c * p.z); }`;
 
-function common(shader, { reveal, thin, extend, shade }, instance) {
+function common(shader, { reveal, thin, extend, shade }, instance, farOnly = false) {
   Object.assign(shader.uniforms, { treeReveal: reveal, treeThin: thin });
-  shade(shader);
+  shade(shader, farOnly);
   shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>
     ${instance}`);
   shader.fragmentShader = shader.fragmentShader.replace('#include <common>', `#include <common>
@@ -148,7 +148,7 @@ function impostorMaterial({ centre, radius, halfExt = [1, 1], shade = 1 }, atlas
       attribute vec4 treePacked;
       #define treeSize (treePacked.xyz * vec3(${(65535 / PACKED).toFixed(5)}, ${(65535 / PACKED).toFixed(5)}, ${(2 * Math.PI).toFixed(6)}))
       #define treeRank treePacked.w
-      ${INSTANCE}`);
+      ${INSTANCE}`, far);
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
         attribute float treeFar;
@@ -411,12 +411,13 @@ async function loadModels(url) {
   return head;
 }
 
-// how many of the sorted `rank` are below `none`
-function ranksBelow(rank, none) {
-  let lo = 0, hi = rank.length;
+// how many of the sorted packed trees have rank below `none` (rank is stored at packed[4 * j + 3] in 0..65535)
+function ranksBelow(packed, n, none) {
+  const limit = none * 65535;
+  let lo = 0, hi = n;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    if (rank[mid] < none) lo = mid + 1; else hi = mid;
+    if (packed[4 * mid + 3] < limit) lo = mid + 1; else hi = mid;
   }
   return lo;
 }
@@ -573,7 +574,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     for (let i = 0; i < u.chunkOf.length; i++) chunkOf[first + i] = chunks.length + u.chunkOf[i];
     grids.push({ ...u.grid, nearby: new Uint8Array(u.grid.w * u.grid.h) });
     for (const c of u.chunks) {
-      const k = c.kind, m = c.rank.length;
+      const k = c.kind, m = c.packed.length / 4;
       const box = new THREE.Box3(new THREE.Vector3(...c.min), new THREE.Vector3(...c.max));
       const g = new THREE.InstancedBufferGeometry();
       g.index = quad.index;
@@ -592,7 +593,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       mesh.visible = stage.start !== null;   // else once its stage shows
       group.add(mesh);
       stage.meshes.push(mesh);
-      chunks.push({ mesh, far, materials: materials[k], alone: SINGLE_TO * Math.min(c.tallest, SINGLE_TALL), rank: c.rank, n: m, sphere: g.boundingSphere, box, stage, first: m, last: -1 });
+      chunks.push({ mesh, far, materials: materials[k], alone: SINGLE_TO * Math.min(c.tallest, SINGLE_TALL), packed: c.packed, n: m, sphere: g.boundingSphere, box, stage, first: m, last: -1 });
     }
     stale = true;   // how many of each to draw
     invalidate?.();
@@ -638,20 +639,34 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     stale = true;
   }
 
+  const closeBitmap = (tex) => {
+    if (tex?.image && typeof tex.image.close === 'function') {
+      tex.image.close();
+      tex.image = null;
+    }
+  };
+  let savedKinds = null, savedAtlases = null;
   const ATLASES = [['colour', { multiplied: true, bitmap: true, anisotropy: 4 }], ['normal', { bitmap: true }], ['depth', { grey: true, bitmap: true }]];
-  // the full pictures in place of the small ones, and the 3D models
-  async function sharpen(kinds, atlases) {
-    const named = async (names, kind, file) => Object.fromEntries(await Promise.all([...new Set(names)].map(async (name) => [name, await picture(file(name), kind)])));
-    const impostors = kinds.map(async (kind, k) => {
+  // Reload full impostor atlases into GPU textures (also called on WebGL context restore since ImageBitmaps are closed after upload).
+  function loadImpostors(kinds, atlases) {
+    return kinds.map(async (kind, k) => {
       const full = await Promise.all(ATLASES.map(([what, type]) => picture(`impostor-${kind.name}-${what}.webp`, type)));
       if (full.includes(null)) return;
       await uploaded(full);
       for (const [name, { value }] of Object.entries(atlasOf(full, 0))) {
+        closeBitmap(atlases[k][name].value);
         atlases[k][name].value.dispose?.();   // treeFinest is a number
         atlases[k][name].value = value;
       }
       invalidate?.();
     });
+  }
+  // the full pictures in place of the small ones, and the 3D models
+  async function sharpen(kinds, atlases) {
+    savedKinds = kinds;
+    savedAtlases = atlases;
+    const named = async (names, kind, file) => Object.fromEntries(await Promise.all([...new Set(names)].map(async (name) => [name, await picture(file(name), kind)])));
+    const impostors = loadImpostors(kinds, atlases);
     const [barks, leaves] = await Promise.all([
       named(kinds.map((kind) => kind.bark), { srgb: true, anisotropy: 4 }, (name) => `bark-${name}.jpg`),
       named(kinds.map((kind) => kind.leaves), { multiplied: true, anisotropy: 4 }, (name) => `leaves-${name}.webp`),
@@ -671,6 +686,9 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     await uploaded([...Object.values(barks), ...Object.values(leaves)]);
     addModels(kinds, kindBarks, leaves);
   }
+  renderer?.domElement?.addEventListener?.('webglcontextrestored', () => {
+    if (savedKinds && savedAtlases) Promise.all(loadImpostors(savedKinds, savedAtlases)).catch(() => {});
+  });
 
   async function load(unpacking) {
     const fetchFile = ({ file }, priority) => loadBinary(new URL(file, url).href + query, priority);
@@ -702,7 +720,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     impostorOf = new Uint32Array(count);
     levelOf = new Uint8Array(count).fill(1);
     fromOf = new Float32Array(count);
-    sinceOf = new Float64Array(count).fill(-Infinity);
+    sinceOf = new Float32Array(count).fill(-Infinity);
     insideOf = new Uint8Array(count);
     markOf = new Uint32Array(count);
     const forUnpacking = kinds.map((k) => ({ centre: k.impostor.centre, radius: k.impostor.radius, halfExt: k.impostor.halfExt,
@@ -815,7 +833,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
         // bands, as three.js changes materials more often the more orders there are
         chunk.mesh.renderOrder = 0.1 * (1 + Math.min(Math.floor(d / 1500), 7));
         chunk.mesh.geometry.index = isFar ? flatIndex : quad.index;
-        const count = none >= 1 ? chunk.n : ranksBelow(chunk.rank, none);
+        const count = none >= 1 ? chunk.n : ranksBelow(chunk.packed, chunk.n, none);
         chunk.mesh.geometry.instanceCount = count;
         if (chunk.stage.start !== null) chunk.mesh.visible = count > 0;
       }
@@ -979,6 +997,8 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       const upload = uploads.shift();
       if (upload) {
         renderer.initTexture(upload.texture);
+        // Free the decoded ImageBitmap CPU/backing buffer (~150 MB across the 18 impostor atlases) once on GPU.
+        closeBitmap(upload.texture);
         upload.done();
       }
       if (stages[0].start === null) return false;

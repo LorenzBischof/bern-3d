@@ -79,11 +79,43 @@ const lampLook = {
   lampPixels: { value: 1000 },
 };
 
-const LIGHT_GLSL = /* glsl */`
-  uniform sampler2D lampGrid, lampIndex, lampData, lampFar;
+const FAR_LIGHT_GLSL = /* glsl */`
+  uniform sampler2D lampFar;
   uniform mat4 lampFrom;
   uniform vec3 lampBounds, lampColour;
-  uniform float lampStrength, lampPixels;
+  uniform float lampStrength;
+  // height-aware cell approximation for distant pixels and far tree impostors
+  float lampFarLight(vec2 gridPos, vec2 invSize, vec3 p, vec3 n, float facing, float wallFactor) {
+    vec4 farVal = texture(lampFar, gridPos * invSize);
+    if (farVal.r <= 0.0 && farVal.g <= 0.0) return 0.0;
+    float headZ = farVal.b + ${f(FAR_Z_BASE)}, pole = max(farVal.a, 1.0), footZ = headZ - pole;
+    float belowFade = 1.0 - smoothstep(${f(BELOW)}, ${f(2 * BELOW)}, footZ - p.z);
+    if (belowFade <= 0.0) return 0.0;
+    float heightFade = 1.0 - smoothstep(footZ + pole * 0.15, footZ + pole * 0.65, p.z);
+    float sideScale = mix(0.25, 1.0, smoothstep(0.2, 0.7, max(n.z, 0.0)));
+    float direct = farVal.r * belowFade * heightFade * sideScale * wallFactor;
+    float up = max(p.z - footZ, 0.0);
+    float bounce = farVal.g * belowFade * (pole * pole) / (pole * pole + up * up) * ${f(BOUNCE / 2)} * facing;
+    return direct + bounce;
+  }`;
+
+const LIGHT_FAR_ONLY_GLSL = /* glsl */`
+  ${FAR_LIGHT_GLSL}
+  vec3 streetLampIrradiance(vec3 world, vec3 nWorld) {
+    vec3 p = (lampFrom * vec4(world, 1.0)).xyz;
+    vec2 gridPos = (p.xy - lampBounds.xy) * lampBounds.z;
+    ivec2 size = textureSize(lampFar, 0);
+    if (any(lessThan(gridPos, vec2(0.0))) || any(greaterThanEqual(gridPos, vec2(size)))) return vec3(0.0);
+    vec3 n = normalize(mat3(lampFrom) * nWorld);
+    float facing = max(0.0, 1.0 - n.z - 0.25 * max(n.z, 0.0));
+    float wallFactor = ${f(WALL)} + ${f(1 - WALL)} * max(n.z, 0.0);
+    return lampColour * lampStrength * lampFarLight(gridPos, 1.0 / vec2(size), p, n, facing, wallFactor);
+  }`;
+
+const LIGHT_GLSL = /* glsl */`
+  ${FAR_LIGHT_GLSL}
+  uniform sampler2D lampGrid, lampIndex, lampData;
+  uniform float lampPixels;
   // fade in [0, 1] at rotated street coordinates at; direct light is fade², bounce is fade
   float lampFade(vec2 at, bool everywhere) {
     vec2 end = at / (everywhere ? vec2(${f(ROUND)}) : vec2(${f(LONG)}, ${f(WIDE)}));
@@ -126,20 +158,6 @@ const LIGHT_GLSL = /* glsl */`
         bounce += share * f2 * h2 / (h2 + up * up);
       }
     }
-  }
-  // height-aware cell approximation for distant pixels where a cell is only a few pixels wide
-  float lampFarLight(vec2 gridPos, vec2 invSize, vec3 p, vec3 n, float facing, float wallFactor) {
-    vec4 farVal = texture(lampFar, gridPos * invSize);
-    if (farVal.r <= 0.0 && farVal.g <= 0.0) return 0.0;
-    float headZ = farVal.b + ${f(FAR_Z_BASE)}, pole = max(farVal.a, 1.0), footZ = headZ - pole;
-    float belowFade = 1.0 - smoothstep(${f(BELOW)}, ${f(2 * BELOW)}, footZ - p.z);
-    if (belowFade <= 0.0) return 0.0;
-    float heightFade = 1.0 - smoothstep(footZ + pole * 0.15, footZ + pole * 0.65, p.z);
-    float sideScale = mix(0.25, 1.0, smoothstep(0.2, 0.7, max(n.z, 0.0)));
-    float direct = farVal.r * belowFade * heightFade * sideScale * wallFactor;
-    float up = max(p.z - footZ, 0.0);
-    float bounce = farVal.g * belowFade * (pole * pole) / (pole * pole + up * up) * ${f(BOUNCE / 2)} * facing;
-    return direct + bounce;
   }
   // irradiance at p (in the scene), on a surface facing n
   vec3 streetLampIrradiance(vec3 world, vec3 nWorld) {
@@ -185,10 +203,11 @@ const LIGHT_GLSL = /* glsl */`
 
 // Adds the lamps' light to an outdoor MeshLambertMaterial whose fragment shader has its point in
 // the scene as vCityWorld (city.js); after outdoorAmbient, so that the sun's share doesn't dim it.
-export function streetLight(shader) {
+// `farOnly` uses only the O(1) height-aware lampFar lookup (for distant tree impostors).
+export function streetLight(shader, farOnly = false) {
   Object.assign(shader.uniforms, lampLook);
   shader.fragmentShader = shader.fragmentShader
-    .replace('#include <common>', `#include <common>\n${LIGHT_GLSL}`)
+    .replace('#include <common>', `#include <common>\n${farOnly ? LIGHT_FAR_ONLY_GLSL : LIGHT_GLSL}`)
     .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
       if (lampStrength > 0.0)
         reflectedLight.directDiffuse += streetLampIrradiance(vCityWorld, cityN) * diffuseColor.rgb;`);

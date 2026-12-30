@@ -9,7 +9,7 @@
 // north, height above the sea, z up) to it. `extend(shader, layer)`, if given, changes the
 // materials' shaders further (haze, rain, headlights); the ground's fragment shader has its point in
 // the scene as `vCityWorld`, before the earth's curve.
-import { DITHER } from './layer.js';
+import { DITHER, warmMaterials } from './layer.js';
 import { retryFailedTiles } from './retry.js';
 import { fetchAgain } from './fetch.js';
 import * as THREE from 'three';
@@ -65,8 +65,6 @@ class SoonQueues extends Map {
 const DOWNLOADS = 6;
 function loadSoon(tiles) {
   tiles.parseQueue._schedulingCallback = tiles.processNodeQueue._schedulingCallback = soon;
-  // Match MeshoptDecoder.useWorkers(2) so GLB parses don't burst 5 tiles onto one panning frame.
-  tiles.parseQueue.maxJobs = 2;
   // a queue of the city's own, as its order isn't for another tiles renderer in the scene
   const { priorityCallback, constructor: DownloadQueue } = tiles.downloadQueue, queue = new DownloadQueue();
   queue.originQueues = new SoonQueues();
@@ -141,9 +139,9 @@ export function outdoors(shader) {
   curveProjection(shader);
 }
 
-function outdoorsLit(shader) {
+function outdoorsLit(shader, farOnly = false) {
   outdoors(shader);
-  streetLight(shader);
+  streetLight(shader, farOnly);
 }
 
 // Lit by the sun and the sky alone, as the buildings.
@@ -320,6 +318,13 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   const ground = new Set();
   const tiles = new CityTiles(url);
   tiles.errorTarget = FIRST_ERROR_TARGET;
+  // On phones/tablets, bound cached off-screen tiles below the 300–400 MB default so panning doesn't exhaust memory.
+  if (typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches) {
+    tiles.lruCache.minBytesSize = 200 * 1024 * 1024;
+    tiles.lruCache.maxBytesSize = 260 * 1024 * 1024;
+    tiles.lruCache.minSize = 260;
+    tiles.lruCache.maxSize = 380;
+  }
   // the tiles' buffers are compressed (KHR_meshopt_compression) and decoded off the main thread
   MeshoptDecoder.useWorkers(2);
   tiles.manager.addHandler(/\.glb$/, new GLTFLoader(tiles.manager).setMeshoptDecoder(MeshoptDecoder));
@@ -408,9 +413,13 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   const warmBuildings = warmGeometry.clone().deleteAttribute('normal');
   const warmMap = Object.assign(new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1), { colorSpace: THREE.SRGBColorSpace, needsUpdate: true });
   const warmTextured = warmGeometry.clone().setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(6), 2));
-  const warm = [...Object.entries(materials), ['sculptures', textured(warmMap)]].map(([layer, m]) =>
+  const warmSculpture = textured(warmMap);
+  const warm = [...Object.entries(materials), ['sculptures', warmSculpture]].map(([layer, m]) =>
     Object.assign(new THREE.Mesh(layer === 'buildings' ? warmBuildings : layer === 'sculptures' ? warmTextured : warmGeometry, m), { visible: false }));
   tiles.group.add(...warm);
+  // Compile the textured sculpture shader on the first frame and keep its material alive so
+  // panning into the old town never stalls on gl.linkProgram (even after tile eviction).
+  const retireSculpture = warmMaterials(tiles.group, [warmSculpture]);
   // the trees are placed in the scene, worked out in double precision (trees.js), not in the
   // tiles' frame, which this holder takes off again
   const treesHolder = new THREE.Group();
@@ -425,6 +434,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
     // Before a frame is drawn, with the camera's matrices up to date: which squares to draw and
     // load. True while the first tiles dissolve in, so that the frames keep coming.
     update() {
+      retireSculpture();
       if (viewChanged() || stale) {
         stale = false;
         tiles.setResolutionFromRenderer(camera, renderer);
@@ -434,6 +444,8 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
       if (!sharpened && !tilesLoading() && (tiles.visibleTiles.size || !failed.pending)) {
         sharpened = true;
         viewIn();
+        // Keep initial preview parsing fast, then match MeshoptDecoder's 2 workers so panning doesn't burst 5 GLBs onto one frame.
+        tiles.parseQueue.maxJobs = 2;
         tiles.errorTarget = ERROR_TARGET;
         stale = true;
         invalidate();
