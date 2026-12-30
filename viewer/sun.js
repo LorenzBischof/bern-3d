@@ -11,7 +11,7 @@
 // The grid is in tiles of 500 m, those a shadow may lie in. When the sun has moved, the tiles in view are made again, a
 // few a frame, the others once they come into view or the sun is far from where it was for them. The way to the sun is a line of cells, one step along the axis
 // it is closer to and by the same rounding everywhere, so that the highest of 256 steps takes three passes (8, 8
-// and 4 of them), and a shadow goes on straight from tile to tile. Only the buildings throw shadows, each solid up to
+// and 4 of them), and a shadow goes on straight from tile to tile. Only the buildings and shelters throw shadows, each solid up to
 // its roof.
 import * as THREE from 'three';
 import { jsonHeader, loadGzip } from './layer.js';

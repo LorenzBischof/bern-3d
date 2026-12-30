@@ -3,8 +3,7 @@
 // of a structure: a canopy as a slab without its supports, rooms in a bridge's abutment as boxes, a
 // bridge's end with the houses on it. A building is drawn twice when at least SHARE of the points
 // on its triangles, some STEP apart, have a point of a structure's within NEAR: the two sources'
-// surfaces lie up to some 0.6 m apart where they draw the same thing (as the shelters,
-// source/bernshelters.py), while a building beside, under or on a bridge has up to a quarter of its
+// surfaces lie up to some 0.6 m apart where they draw the same thing, while a building beside, under or on a bridge has up to a quarter of its
 // points so near, not most. Which source has it in more detail differs from one to the next (the
 // city's canopy has its supports, swissBUILDINGS3D's houses their roofs), so the one with more
 // triangles there is kept: the building, or the structure's triangles on it (those with their
