@@ -73,20 +73,22 @@ for (const what of ['trees', 'rails', 'lamps', 'signals']) {
     new Promise((done) => setTimeout(done, ${TIMEOUT}, 'still loading'))])`).catch((e) => e.message);
   check(`the ${what} load`, !problem, problem);
 }
-// In software rendering, waiting for the 24 full tree textures and fine tiles to finish without
-// skipping main-scene rasterization takes minutes; hold main-camera draws only for this wait.
-if (!gpu) await page(`(() => {
+// In software, drawing the scene while the last tiles, the 24 full tree textures or the sun's shadows are made takes
+// minutes: the main camera's draws are held for these waits alone.
+const holdDraws = () => gpu || page(`(() => {
   const { renderer, camera } = bern3d;
   bern3d._smokeRender = renderer.render;
   renderer.render = function (scene, seen) { if (seen !== camera) bern3d._smokeRender.call(this, scene, seen); };
 })()`);
-check('the loading message is hidden once the view has loaded', await until(
-  `${state}.loaded && ${state}.vehicles && document.getElementById('status').hidden`));
-if (!gpu) await page(`(() => {
-  bern3d.renderer.render = bern3d._smokeRender;
+const drawAgain = () => page(`(() => {
+  if (bern3d._smokeRender) bern3d.renderer.render = bern3d._smokeRender;
   delete bern3d._smokeRender;
   bern3d.invalidate();
 })()`);
+await holdDraws();
+check('the loading message is hidden once the view has loaded', await until(
+  `${state}.loaded && ${state}.vehicles && document.getElementById('status').hidden`));
+await drawAgain();
 check('only area builds show the preview notice', await page(
   `!document.getElementById('preview').hidden === !!bern3d.city.tiles.root.extras?.area`));
 check('but no shadows in the rain', await page('!bern3d.city.sunShadows.shown'));
@@ -133,7 +135,11 @@ const rest = 'date=2026-12-25&time=12:00:00&hold=&weather=none&transit=off';
 await send('Page.navigate', { url: 'about:blank' });
 await send('Page.navigate', { url: `${url}#${view}&${rest}` });
 check('a link opens its view', await until(`${state}.preview`) && `cam=${await camera()}` === view, await stats());
-check('the buildings throw shadows in the sun', await until('bern3d.city.sunShadows.shown'));
+await holdDraws();
+const shadows = await until('bern3d.city.sunShadows.shown');
+const before = await page('bern3d.renderer.info.render.frame');
+await drawAgain();
+check('the buildings throw shadows in the sun', shadows && await until(`bern3d.renderer.info.render.frame > ${before}`));
 check('without the vehicles', await page('bern3d.transit === null'));
 const again = await copyLink();
 check('and is copied as it was', again === `${url}#${view}&${rest}`, again);

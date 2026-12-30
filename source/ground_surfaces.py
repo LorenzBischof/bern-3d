@@ -23,6 +23,7 @@ import numpy as np
 import shapely
 
 import osm
+from cores import side_by_side
 from survey import objects
 from swissdata import to_lv95
 
@@ -241,12 +242,8 @@ class Lines:
         order = sorted(wanted, key=lambda k: (RANK[kind(self.lines[k][0])], -self.lines[k][1].length, self.lines[k][0]['@id']))
         found = {ground: [] for ground in self.areas}
         for ground, strips in found.items():
-            for k in order:
-                if not self.counts(k, ground):
-                    continue
-                strip = self.strip(k, ground)
-                if not strip.is_empty:
-                    strips.append((k, strip))
+            of = [k for k in order if self.counts(k, ground)]
+            strips += [(k, strip) for k, strip in zip(of, side_by_side(lambda i: self.strip(of[i], ground), len(of))) if not strip.is_empty]
         return found
 
 

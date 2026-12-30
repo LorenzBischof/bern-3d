@@ -13,7 +13,7 @@ LAYERS = {
     'other': (('other.py',), (), (), ('other.bin',)),
     'facades': (('facades.py',), (), (), ('facades',)),
 }
-CODE = {'low.py': 'import shared\n', 'high.py': 'print(1)\n', 'other.py': 'print(2)\n', 'facades.py': 'print(3)\n',
+CODE = {'low.py': 'import shared\nprint(shared.SIZE)\n', 'high.py': 'print(1)\n', 'other.py': 'print(2)\n', 'facades.py': 'print(3)\n',
         'shared.py': 'SIZE = 1\n'}
 
 

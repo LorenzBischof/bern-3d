@@ -64,9 +64,9 @@ node_modules/.bin/esbuild viewer/main.js --bundle --format=esm --outfile=public/
 ```
 
 The build keeps the tiles it makes in `~/.cache/bern-3d/tiles` (`BERN3D_TILE_CACHE`, up to some
-2.5 GB) and takes a tile from there when neither what is in its square nor `build/` has changed
+2.5 GB) and takes a tile from there when neither what is in its square nor the code that makes its content has changed
 (`build/reuse.mjs`): after a change to a few squares it makes only their tiles, while a change to
-`build/` makes them all again. The tiles in the output are hard links to the cache's, so don't edit
+`build/content.mjs` or a module it imports makes them all again. `--jobs=2` makes them in two processes, of 5 GB each. The tiles in the output are hard links to the cache's, so don't edit
 them in place. `--no-cache` builds without it; `--cache-only-used` (CI's) leaves only this
 build's tiles in it.
 
@@ -237,10 +237,14 @@ builds and checks it ("Checks", above) and publishes it on GitHub Pages. Any sta
 result is the folder `public/`.
 
 The buildings, ground, bridges, rails, street furniture, lamps, traffic signals, doors and the timetable (`tiles/made/`) are kept in GitHub's cache between
-runs. `source/make.py` compares what each is made from (its script, pinned Python packages, files and layers it reads) with what it was
+runs. `source/make.py` compares what each is made from (the functions and constants its script uses, `source/digests.py`; pinned Python packages, files and layers it reads,
+of the ground only the shape) with what it was
 made from last, and makes only what differs: nothing for a change to the viewer, some minutes for the buildings. Of the ground it makes only the
-squares whose own data has changed (`source/swissground.py`), and all of them when its code has, some 45 minutes. A pull
-request makes its own too, and `main` makes them once more after the merge.
+squares whose own data has changed (`source/swissground.py`), and all of them when the code that makes one has. Most of the work on a square is its
+triangulation, which is kept apart (`source/ground_cache.py`) and taken again unless its outlines or heights, or the code that triangulates,
+have changed. So a change to the ground's colours or stairs doesn't triangulate, and a run that was stopped is gone on with. Four
+jobs make a quarter of the squares each, and the one that makes the other layers takes them from the cache. A pull
+request makes its own too, and `main` makes them once more after the merge, as GitHub gives it none of the pull request's caches.
 
 They all have to be there first. `main`'s first run makes them with an empty cache, some two hours with 19 GB of downloads;
 until it is done, pull requests stop at once and say so, and can then be run again. In a fork the workflow
@@ -254,7 +258,8 @@ runs only when started by hand from the Actions tab.
   opentransportdata.swiss (about twice a week there is). When its server is down, the last one stays. A pull
   request keeps the last one made.
 - **The cache** isn't kept for ever: GitHub deletes what nothing used for a week, which the daily run prevents,
-  and the oldest above 10 GB. Without it, all of it is made again from the sources.
+  and those used longest ago above 10 GB. To keep room, each run on `main` deletes those that no run would restore: all but the
+  newest of each kind for `main` and each open pull request. Without the cache, all of it is made again from the sources.
 
 GitHub stops scheduled runs after 60 days without activity in the
 repository and says so by e-mail; the Actions tab turns them on again.

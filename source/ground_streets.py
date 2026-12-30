@@ -13,8 +13,6 @@ street's edge.) Points that stand off the first plane by more than OUTLIER
 within the reach (a ramp, a wall: the points left stand off it by more than SPREAD), or where the
 plane would move a height by more than MOST, there is no plane and the data's height is kept: the
 smoothing takes out noise, not real steps. Everything else keeps the data's heights too."""
-import math
-
 import numpy as np
 import shapely
 
@@ -26,6 +24,7 @@ OUTLIER = 0.15   # m off the first plane
 MIN_SAMPLES = 8
 SPREAD = 0.05    # m, weighted root mean square of the second fit's residuals
 MOST = 0.3       # m
+BATCH = 512      # points fitted at once: more don't fit the processor's cache
 
 
 def mask(grid, polygons):
@@ -41,43 +40,56 @@ class Planes:
 
     def __init__(self, grid, polygons):
         self.grid, self.mask = grid, mask(grid, polygons)
-        self.z = np.array(grid.z, float).reshape(grid.h, grid.w)
+        self.z = np.array(grid.z, float)
+        self.street = self.mask.ravel() & ~np.isnan(self.z)   # the cells a plane is fitted to
 
-    def at(self, e, n):
-        """The plane's height at (e, n) in m, or None where there is none."""
+    def at(self, points):
+        """The planes' heights at points (n x 2, LV95) in m, NaN where there is none."""
+        heights = np.full(len(points), np.nan)
+        for k in range(0, len(points), BATCH):
+            heights[k:k + BATCH] = self.fit(points[k:k + BATCH])
+        return heights
+
+    def fit(self, points):
         g, reach = self.grid, int(RADIUS / self.grid.step)
-        ci, cj = round((e - g.e0) / g.step), round((n - g.n0) / g.step)
-        i0, i1 = max(ci - reach, 0), min(ci + reach + 1, g.w)
-        j0, j1 = max(cj - reach, 0), min(cj + reach + 1, g.h)
-        if i0 >= i1 or j0 >= j1:
-            return None
-        jj, ii = np.nonzero(self.mask[j0:j1, i0:i1])
-        dx = g.e0 + (ii + i0) * g.step - e
-        dy = g.n0 + (jj + j0) * g.step - n
-        z = self.z[jj + j0, ii + i0]
+        # the cells round a point, row by row, without the corners that no point in the middle one reaches
+        down, right = np.mgrid[-reach:reach + 1, -reach:reach + 1]
+        near = np.hypot(down, right) * g.step <= RADIUS + g.step
+        middle = np.rint((points - (g.e0, g.n0)) / g.step).astype(int)
+        ii, jj = middle[:, :1] + right[near], middle[:, 1:] + down[near]
+        inside = (ii >= 0) & (ii < g.w) & (jj >= 0) & (jj < g.h)
+        cell = jj * g.w + ii
+        inside[inside] = self.street[cell[inside]]
+        # the samples, those of a point side by side: `of` is their point
+        of, _ = np.nonzero(inside)
+        ii, jj, z = ii[inside], jj[inside], self.z[cell[inside]]
+        dx, dy = g.e0 + ii * g.step - points[of, 0], g.n0 + jj * g.step - points[of, 1]
         d2 = dx * dx + dy * dy
-        keep = (d2 <= RADIUS * RADIUS) & ~np.isnan(z)
-        dx, dy, z, w = dx[keep], dy[keep], z[keep], np.exp(-d2[keep] / (2 * SIGMA * SIGMA))
-        z0, d0 = z, d2[keep]
-        for first in (True, False):
-            if len(z) < MIN_SAMPLES:
-                return None
-            a = np.stack([np.ones_like(dx), dx, dy], 1)
-            m = a.T @ (a * w[:, None])
-            if abs(np.linalg.det(m)) < 1e-9:   # all in a line: no plane
-                return None
-            coef = np.linalg.solve(m, a.T @ (w * z))
-            residual = z - a @ coef
-            if first:
-                ok = np.abs(residual) <= OUTLIER
-                dx, dy, z, w = dx[ok], dy[ok], z[ok], w[ok]
-        spread = math.sqrt((w * residual * residual).sum() / w.sum())
+        keep = d2 <= RADIUS * RADIUS
+        of, dx, dy, z, d2 = of[keep], dx[keep], dy[keep], z[keep], d2[keep]
+        w = np.exp(-d2 / (2 * SIGMA * SIGMA))
         # the street's own nearest height in the data: at a street's edge, the terrain between its
         # points already takes in the sidewalk or the garden next to it
-        here = z0[np.argmin(d0)]
-        if spread > SPREAD or abs(coef[0] - here) > MOST:
-            return None
-        return float(coef[0])
+        order = np.lexsort((d2, of))   # stable: the first of those as near
+        some, first = np.unique(of[order], return_index=True)
+        here = np.full(len(points), np.nan)
+        here[some] = z[order[first]]
+        planes = np.ones(len(points), bool)
+        total = lambda v: np.bincount(of, v, len(points))
+        for last in (False, True):
+            planes &= np.bincount(of, minlength=len(points)) >= MIN_SAMPLES
+            wx, wy = w * dx, w * dy
+            s, sx, sy, sxx, sxy, syy = (total(v) for v in (w, wx, wy, wx * dx, wx * dy, wy * dy))
+            m = np.stack([s, sx, sy, sx, sxx, sxy, sy, sxy, syy], 1).reshape(-1, 3, 3)
+            planes &= np.abs(np.linalg.det(m)) >= 1e-9   # all in a line: no plane
+            m[~planes] = np.eye(3)
+            coef = np.linalg.solve(m, np.stack([total(w * z), total(wx * z), total(wy * z)], 1)[:, :, None])[:, :, 0]
+            residual = z - (coef[of, 0] + coef[of, 1] * dx + coef[of, 2] * dy)
+            if not last:
+                ok = np.abs(residual) <= OUTLIER
+                of, dx, dy, z, w = of[ok], dx[ok], dy[ok], z[ok], w[ok]
+        spread = np.sqrt(total(w * residual * residual) / np.where(planes, s, 1))
+        return np.where(planes & (spread <= SPREAD) & (np.abs(coef[:, 0] - here) <= MOST), coef[:, 0], np.nan)
 
 
 def smooth_streets(grid, streets):
@@ -85,12 +97,8 @@ def smooth_streets(grid, streets):
     LV95). Returns the streets' Planes (from the heights before), how many heights changed and how many
     were kept as the data has them."""
     street = Planes(grid, streets)
-    changed = kept = 0
-    for j, i in zip(*np.nonzero(street.mask)):
-        v = street.at(grid.e0 + i * grid.step, grid.n0 + j * grid.step)
-        if v is None:
-            kept += 1
-            continue
-        grid.z[j * grid.w + i] = v
-        changed += 1
-    return street, changed, kept
+    j, i = np.nonzero(street.mask)
+    heights = street.at(np.column_stack((grid.e0 + i * grid.step, grid.n0 + j * grid.step)))
+    smooth = ~np.isnan(heights)
+    np.asarray(grid.z)[(j * grid.w + i)[smooth]] = heights[smooth]
+    return street, int(smooth.sum()), int((~smooth).sum())
