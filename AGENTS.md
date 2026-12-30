@@ -107,9 +107,9 @@ moves.
   viewer/trees.js). Writing `gl_FragDepth` disables hardware Early-Z/Hi-Z on
   the GPU, which multiplies fragment cost on overdrawn layers.
 - Keep camera motion smooth ahead of live simulation: while the camera moves,
-  throttle or defer non-camera work (`MOVE_STEP_S` in viewer/transit.js,
-  post-preview `parseQueue.maxJobs` in viewer/city.js) rather than dropping or
-  stalling frames.
+  defer non-camera work only when frames are actually under load (`DEFER_STEP_S`
+  in viewer/transit.js, post-preview `parseQueue.maxJobs` in viewer/city.js) so
+  vehicles stay smooth on normal pans and yield only if the screen would stutter.
 - For anything on rails or roads, take pictures along the whole route from
   just above it, and measure what reaches into the vehicles' space. A few chosen
   views miss most faults.

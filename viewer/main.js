@@ -41,7 +41,7 @@ const now = () => new Date((hold ? opened : Date.now()) + shift);
 // ms between two frames at least on a phone or tablet, which with a screen of 120 Hz would draw twice as
 // many as at 60 and be hot, and slower, within minutes (90 Hz stays)
 const SHORTEST = matchMedia('(pointer: coarse)').matches ? 10 : 0;
-let dirty = false, pending = false, lastFrame = -Infinity, tick;
+let dirty = false, pending = false, lastFrame = -Infinity, lastDrawMs = 0, tick;
 function requestFrame() {
   if (!pending && !document.hidden) {
     pending = true;
@@ -227,12 +227,18 @@ function draw(time) {
     requestFrame();
     return;
   }
+  const frameStart = performance.now();
+  const frameGap = time - lastFrame;
   lastFrame = time;
   controls.update();
   camera.updateMatrixWorld();
   const revealing = city.update();
   clearNear();
-  const at = clock(), moving = transit?.update(at, renderer.domElement.height);
+  // Defer transit simulation ticks only when the camera is moving and frames are actually slipping
+  // past a 60 Hz budget, so buses and trams glide smoothly during normal panning/orbiting.
+  const spent = performance.now() - frameStart;
+  const deferTransit = dirty && (spent > 12 || lastDrawMs > 18 || (frameGap > 42 && frameGap < 250));
+  const at = clock(), moving = transit?.update(at, renderer.domElement.height, deferTransit);
   const signalSwitched = city.signals.setTime(at.seconds), doorSwitched = city.parkDoors.setTime(at), switched = signalSwitched || doorSwitched;
   // while only the rain and the vehicles move, the last picture again with them over it
   const over = !(dirty || revealing || city.waterMoving || pick.pending) && still?.ready && transit.apart;
@@ -256,7 +262,10 @@ function draw(time) {
     // a build of a few squares (docs/local-preview.md)
     document.getElementById('preview').hidden = !city.tiles.root.extras?.area;
   }
-  if (!(changed || moving || switched || raining)) return;
+  if (!(changed || moving || switched || raining)) {
+    lastDrawMs = 0;
+    return;
+  }
   dirty = false;
   if (changed) {
     // Only precipitation and picking sample the resolved depth. Keep MSAA for colour.
@@ -272,4 +281,5 @@ function draw(time) {
   output.render(renderer, null, picture);
   if (bare) still.over();
   if (raining) rain.draw(renderer, camera, performance.now(), controls.target);
+  lastDrawMs = performance.now() - frameStart;
 }

@@ -46,11 +46,15 @@ export function thinning(far) {
   return { full, none, grow: 1 / (full + ((none - full) ** 2 - beyond ** 2) / (2 * (none - full))) };
 }
 const THIN_WIDEST = Math.sqrt(thinning(THIN_FOR).grow);
-// tree heights over which an impostor goes over from three blended views, with the depth of each leaf, to one view
-// at one depth (so far squares skip per-pixel gl_FragDepth and get hardware Early-Z): bit by bit, so that nothing jumps
-// where a square turns to that alone. A tree counts as at most SINGLE_TALL m: else one tall tree keeps the whole square at three.
-const SINGLE_FROM = 45, SINGLE_TO = 70, SINGLE_TALL = 20;
+// tree heights over which an impostor goes over from per-leaf gl_FragDepth (4-tri tent) to flat
+// quad at FRONT depth (hardware Early-Z), then from three blended views to one view: bit by bit,
+// so that nothing jumps at either boundary. A tree counts as at most SINGLE_TALL m: else one tall
+// tree keeps the whole chunk on the heavier path.
+const DEPTH_FROM = 10, DEPTH_TO = 16;
+const SINGLE_FROM = 22, SINGLE_TO = 34, SINGLE_TALL = 20;
 const FRONT = 0.5;         // that depth: crown radii in front of the crown's middle, about where its leaves are seen
+const SUB_SIZE = 500;      // m, spatial sub-chunks for close 2 km files (culling, Early-Z order & tight near tier)
+const SUB_CACHE = 8;       // max split 2 km files kept in GPU memory (bounded LRU)
 const STAGE_WAIT_FIRST = 20000;   // ms a stage waits for its first file
 const STAGE_WAIT = 5000;   // ms after that for its others; those later still show as they come
 const FIRST_REACH = 2500;  // m from the camera to a file's trees, for them to be among the first
@@ -131,15 +135,16 @@ function modelMaterial(params, leaves, context) {
 // out a little dark, which the kind's shade (tree_models.mjs) makes up for where the 3D model hands
 // over.
 //
-// `far` is the same for a square whose trees are all beyond SINGLE_TO: only the one view, projected along d, and the
-// depth (FRONT) set for the corners. Writing a depth for each pixel keeps the GPU from leaving out what is hidden
-// before it is shaded.
+// `mode` is 'near' (4-tri tent, 3-frame blend + per-leaf gl_FragDepth), 'mid' (2-tri flat quad at
+// FRONT depth with hardware Early-Z, 3-frame blend fading to 1), or 'far' (2-tri flat quad at FRONT
+// depth, 1 view, lean farOnly lighting, no treeFar).
 //
 // `impostors` are the kinds' own measures (models.bin). `atlas` holds the uniforms of the pictures: treeColour, treeNormals
 // and treeDepth, a layer a kind, and treeFinest, the mip level of the full pictures that they begin at (above 0 for the small ones).
-function impostorMaterial(impostors, atlas, context, far = false) {
+function impostorMaterial(impostors, atlas, context, mode = 'near') {
+  const isNear = mode === 'near', isFar = mode === 'far';
   const material = new THREE.MeshLambertMaterial({ alphaTest: 0.5 });
-  material.customProgramCacheKey = () => `tree-impostor${far ? '-far' : ''}`;
+  material.customProgramCacheKey = () => (isNear ? 'tree-impostor' : `tree-impostor-${mode}`);
   const LAST = FRAMES - 1;
   const each = (value) => ({ value: impostors.map(value) });
   material.onBeforeCompile = (shader) => {
@@ -152,26 +157,27 @@ function impostorMaterial(impostors, atlas, context, far = false) {
       attribute vec4 treePacked;
       #define treeSize (treePacked.xyz * vec3(${(65535 / PACKED).toFixed(5)}, ${(65535 / PACKED).toFixed(5)}, ${(2 * Math.PI).toFixed(6)}))
       #define treeRank treePacked.w
-      ${INSTANCE}`, far);
+      ${INSTANCE}`, !isNear);
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
-        attribute float treeFar, treeKind;
+        attribute float ${isFar ? 'treeKind' : 'treeFar, treeKind'};
         uniform float treeThin;        // m from where they are thinned out
         uniform vec3 treeCentres[${KINDS}];
         uniform float treeRadii[${KINDS}], treeShades[${KINDS}];
         uniform vec2 treeHalfExts[${KINDS}];
         flat varying vec2 vTreeKind;   // the pictures' layer and the shade
         flat varying vec4 vTreeF2T;    // frame 2 (far: the only one) (xy) and treeTurn cos/sin (zw)
-${far ? `
+${isFar ? `
         varying vec2 vTreeUv;` : `
         flat varying vec4 vTreeF01;    // frame 0 (xy) and frame 1 (zw) indices
         flat varying vec4 vTreeWF;     // barycentric weights (xyz) and treeFar (w)
-        varying vec4 vTreeP0;          // frame 0: baseUv (xy) and parallax step (zw)
+        varying ${isNear ? 'vec4' : 'vec2'} vTreeP0;          // frame 0: baseUv (xy)${isNear ? ' and parallax step (zw)' : ''}
         varying vec2 vTreeFlat;        // the place on the quad, in views, for the mip level: the same whichever view is read
+        varying ${isNear ? 'vec4' : 'vec2'} vTreeP1;          // frame 1: baseUv (xy)${isNear ? ' and parallax step (zw)' : ''}
+        varying ${isNear ? 'vec4' : 'vec2'} vTreeP2;          // frame 2: baseUv (xy)${isNear ? ' and parallax step (zw)' : ''}`}
+${isNear ? `
         varying float vTreeQd;         // the quad's own depth along d, in crown radii
-        flat varying vec4 vTreeZ;      // the projection's z terms, the crown radius along d in metres and how far it is one view
-        varying vec4 vTreeP1;          // frame 1: baseUv (xy) and parallax step (zw)
-        varying vec4 vTreeP2;          // frame 2: baseUv (xy) and parallax step (zw)`}
+        flat varying vec4 vTreeZ;      // the projection's z terms, the crown radius along d in metres and depthBlend` : ''}
         const float LAST = ${LAST.toFixed(1)};
         vec3 treeFrameDir(vec2 f) {
           vec2 uv = f / LAST * 2.0 - 1.0;
@@ -206,9 +212,9 @@ ${far ? `
         float widen = sqrt(grow * clamp((none - treeRank) / band, 0.0, 1.0));
         vec3 scale = treeSize.xyx * vec3(widen, min(widen, 1.0), widen);
         vec3 centre = treeFoot + treeTurn(treeCentre * scale), transformed = centre;
-        ${far ? 'float treeDeep = 0.0;   // the crown radius along d, in m' : ''}
+        ${isNear ? '' : 'float treeDeep = 0.0;   // the crown radius along d, in m'}
         // where the 3D model stands in full, or the tree is thinned out, the quad stays folded away
-        if (treeFar < 1.0 && widen > 0.0) {
+        if (${isFar ? 'widen > 0.0' : 'treeFar < 1.0 && widen > 0.0'}) {
         float co = cos(treeSize.z), si = sin(treeSize.z);
         vec3 c = cameraPosition - centre;
         // camera vector in unscaled, unrotated model space
@@ -246,12 +252,15 @@ ${far ? `
         }
         // far off, the view with the most weight takes over
         vec2 most = w.y >= w.x && w.y >= w.z ? f1 : w.z >= w.x && w.z >= w.y ? f2 : f0;
-${far ? '' : `
-        float single = smoothstep(${SINGLE_FROM.toFixed(1)}, ${SINGLE_TO.toFixed(1)}, baseDist / min(treeSize.y, ${SINGLE_TALL.toFixed(1)}));
+${isFar ? '' : `
+        float distH = baseDist / min(treeSize.y, ${SINGLE_TALL.toFixed(1)});
+        float single = smoothstep(${SINGLE_FROM.toFixed(1)}, ${SINGLE_TO.toFixed(1)}, distH);
         w = mix(w, most == f1 ? vec3(0.0, 1.0, 0.0) : most == f2 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0), single);
         if (single >= 1.0) { f0 = most; w = vec3(1.0, 0.0, 0.0); }`}
-        vTreeF2T = vec4(${far ? 'most' : 'f2'}, co, si);
-${far ? '' : `
+${isNear ? `
+        float depthBlend = smoothstep(${DEPTH_FROM.toFixed(1)}, ${DEPTH_TO.toFixed(1)}, distH);` : ''}
+        vTreeF2T = vec4(${isFar ? 'most' : 'f2'}, co, si);
+${isFar ? '' : `
         vTreeF01 = vec4(f0, f1);
         vTreeWF = vec4(w, treeFar);`}
         // billboard plane perpendicular to d; tight cylindrical half-extents cut empty-sky
@@ -260,46 +269,53 @@ ${far ? '' : `
         vec3 up = cross(d, right);
         float halfW = treeHalfExt.x;
         float halfH = min(1.0, treeHalfExt.x * d.y + treeHalfExt.y * sqrt(max(0.0, 1.0 - d.y * d.y)));
-        // Convex 4-triangle tent: centre vertex sits forward toward the camera (+0.65*min(halfW, halfH)
-        // along d); each pixel's depth then comes from the leaf it shows (gl_FragDepth below)
-        vec3 q = right * (position.x * halfW) + up * (position.y * halfH) + d * (position.z * min(halfW, halfH) * 0.65);
-${far ? `
+        // Near: convex 4-triangle tent flattening smoothly to a flat quad by DEPTH_TO
+        vec3 q = right * (position.x * halfW) + up * (position.y * halfH)${isNear ? ' + d * (position.z * min(halfW, halfH) * 0.65 * (1.0 - depthBlend))' : ''};
+${isFar ? `
         // so far off, every corner is seen along d
-        vTreeUv = treeFrameProj(most, q, d).xy;` : `
+        vTreeUv = treeFrameProj(most, q, d).xy;` : isNear ? `
         // perspective view ray at this quad corner (falls back smoothly to d at infinity)
         vec3 vRay = normalize(d * max(camDist, 2.0 * treeRadius) - q * treeRadius);
         vTreeP0 = treeFrameProj(f0, q, vRay);
         vTreeP1 = w.y > 0.0 ? treeFrameProj(f1, q, vRay) : vec4(0.0);
         vTreeP2 = w.z > 0.0 ? treeFrameProj(f2, q, vRay) : vec4(0.0);
-        vTreeP0.zw *= 1.0 - single; vTreeP1.zw *= 1.0 - single; vTreeP2.zw *= 1.0 - single;`}
+        float parFade = (1.0 - depthBlend) * (1.0 - single);
+        vTreeP0.zw *= parFade; vTreeP1.zw *= parFade; vTreeP2.zw *= parFade;` : `
+        // mid-range: perspective base UVs for 3-frame blending, parallax already faded out by DEPTH_TO
+        vec3 vRay = normalize(d * max(camDist, 2.0 * treeRadius) - q * treeRadius);
+        vTreeP0 = treeFrameProj(f0, q, vRay).xy;
+        vTreeP1 = w.y > 0.0 ? treeFrameProj(f1, q, vRay).xy : vec2(0.0);
+        vTreeP2 = w.z > 0.0 ? treeFrameProj(f2, q, vRay).xy : vec2(0.0);`}
         vec3 local = treeCentre + q * treeRadius;
         transformed = treeFoot + treeTurn(local * scale);
-${far ? '' : `
-        vTreeFlat = position.xy * vec2(halfW, halfH) * 0.5;
+${isFar ? '' : `
+        vTreeFlat = position.xy * vec2(halfW, halfH) * 0.5;`}
+${isNear ? `
         vTreeQd = dot(q, d);
-        vTreeZ = vec4(projectionMatrix[2][2], projectionMatrix[3][2], treeRadius * length(d * scale), single);`}
-${far ? 'treeDeep = treeRadius * length(d * scale);' : ''}
+        vTreeZ = vec4(projectionMatrix[2][2], projectionMatrix[3][2], treeRadius * length(d * scale), depthBlend);` : `
+        treeDeep = treeRadius * length(d * scale);`}
         }`);
-    if (far) shader.vertexShader = shader.vertexShader.replace('#include <logdepthbuf_vertex>', `
+    if (!isNear) shader.vertexShader = shader.vertexShader.replace('#include <logdepthbuf_vertex>', `
         // the quad where it is, but at the depth of the crown's front, clear of the slope or wall behind
         float treeZ = min(mvPosition.z + ${FRONT.toFixed(2)} * treeDeep, -1.0);
         gl_Position.z = max((projectionMatrix[2][2] * treeZ + projectionMatrix[3][2]) / -treeZ, -1.0) * gl_Position.w;
         #include <logdepthbuf_vertex>`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
-        uniform sampler2DArray treeColour, treeNormals, treeDepth;
+        uniform sampler2DArray treeColour, treeNormals${isNear ? ', treeDepth' : ''};
         uniform float treeFinest;
         flat varying vec2 vTreeKind;
         flat varying vec4 vTreeF2T;
-${far ? 'varying vec2 vTreeUv;' : `
+${isFar ? 'varying vec2 vTreeUv;' : `
         flat varying vec4 vTreeF01;
         flat varying vec4 vTreeWF;
-        varying vec4 vTreeP0;
+        varying ${isNear ? 'vec4' : 'vec2'} vTreeP0;
         varying vec2 vTreeFlat;
+        varying ${isNear ? 'vec4' : 'vec2'} vTreeP1;
+        varying ${isNear ? 'vec4' : 'vec2'} vTreeP2;`}
+${isNear ? `
         varying float vTreeQd;
-        flat varying vec4 vTreeZ;
-        varying vec4 vTreeP1;
-        varying vec4 vTreeP2;`}
+        flat varying vec4 vTreeZ;` : ''}
         const float FRAMES = ${FRAMES.toFixed(1)};
         const float INV_FRAMES = ${(1 / FRAMES).toFixed(7)};
         const float INV_FRAME = ${(1 / FRAME).toFixed(7)};
@@ -316,15 +332,15 @@ ${far ? 'varying vec2 vTreeUv;' : `
           return textureLod(treeNormals, treeAtlasPad(frame, q, pad), lod - treeFinest).rgb * 2.0 - 1.0;
         }`)
       .replace('void main() {', `void main() {
-${far ? 'if (treeReveal < 1.0 && cityDither() >= treeReveal) discard;' : `
+${isFar ? 'if (treeReveal < 1.0 && cityDither() >= treeReveal) discard;' : `
         if (treeReveal < 1.0 || vTreeWF.w > 0.0) {
           float cut = cityDither();
           if (cut >= treeReveal || cut < vTreeWF.w) discard;
         }`}
-        vec2 frame0 = ${far ? 'vTreeF2T.xy' : 'vTreeF01.xy'}, uv0 = ${far ? 'vTreeUv' : 'vTreeP0.xy'};
+        vec2 frame0 = ${isFar ? 'vTreeF2T.xy' : 'vTreeF01.xy'}, uv0 = ${isFar ? 'vTreeUv' : 'vTreeP0.xy'};
         // Smooth LOD from un-displaced UV (eliminates parallax derivative blur) and cap at mip 4
         // (1440 / 16 = 90 = 9 x 10 px/tile, exact integer tile boundaries, zero cross-tile bleed).
-        vec2 texel0 = ${far ? 'uv0' : 'vTreeFlat'} * ${FRAME.toFixed(1)};
+        vec2 texel0 = ${isFar ? 'uv0' : 'vTreeFlat'} * ${FRAME.toFixed(1)};
         vec2 ddx0 = dFdx(texel0), ddy0 = dFdy(texel0);
         float rawLod = 0.5 * log2(max(max(dot(ddx0, ddx0), dot(ddy0, ddy0)), 1e-4));
         float mipLod = clamp(rawLod - 0.5, treeFinest, 4.0);
@@ -333,8 +349,8 @@ ${far ? 'if (treeReveal < 1.0 && cityDither() >= treeReveal) discard;' : `
         vec4 treeAlbedo;
         float treeAlpha;
         vec3 treeNormal;
-${far ? '' : 'float leafD;'}
-        ${far ? '' : 'if (vTreeZ.w >= 1.0) '}{
+${isNear ? 'float leafD;' : ''}
+        ${isFar ? '' : 'if (vTreeWF.y + vTreeWF.z <= 0.0) '}{
           // Distant 1-frame fast path: colour first so empty pixels discard in 1 texture fetch
           treeAlbedo = treeSampleColour(frame0, uv0, mipLod, pad);
           treeAlpha = treeAlbedo.a * mipGain;
@@ -342,44 +358,46 @@ ${far ? '' : 'float leafD;'}
           float nLod = min(mipLod, 3.0);
           float padN = 0.5 * exp2(ceil(nLod)) * INV_FRAME;
           treeNormal = treeSampleNormal(frame0, uv0, nLod, padN);
-          ${far ? '' : `leafD = ${FRONT.toFixed(2)};`}
-        }${far ? '' : ` else {
-          // Mid-range 3-frame barycentric blend with 1-tap depth parallax: each view's depth moves
-          // the point its colour is read at (its normal, read there too, streaked close up)
+          ${isNear ? `leafD = ${FRONT.toFixed(2)};` : ''}
+        }${isFar ? '' : ` else {
+          // 3-frame barycentric blend (with 1-tap depth parallax in near only); normals fetched only after alpha discard
           float nLod = min(mipLod, 3.0);
           float padN = 0.5 * exp2(ceil(nLod)) * INV_FRAME;
-          float d0 = textureLod(treeDepth, treeAtlasPad(vTreeF01.xy, vTreeP0.xy, padN), nLod - treeFinest).r;
+          ${isNear ? `float d0 = textureLod(treeDepth, treeAtlasPad(vTreeF01.xy, vTreeP0.xy, padN), nLod - treeFinest).r;
           vec2 q0 = vTreeP0.xy + (d0 * 2.0 - 1.0) * vTreeP0.zw;
-          vec4 c0 = treeSampleColour(vTreeF01.xy, q0, mipLod, pad);
-          float w0 = vTreeWF.x;
+          vec4 c0 = treeSampleColour(vTreeF01.xy, q0, mipLod, pad);` : `vec4 c0 = treeSampleColour(vTreeF01.xy, vTreeP0.xy, mipLod, pad);`}
+          float w0 = vTreeWF.x, a0 = w0 * c0.a;
           treeAlbedo = w0 * c0;
-          leafD = w0 * c0.a * (d0 * 2.0 - 1.0);
-          treeNormal = (w0 * c0.a) * treeSampleNormal(vTreeF01.xy, vTreeP0.xy, nLod, padN);
+          ${isNear ? 'leafD = a0 * (d0 * 2.0 - 1.0);' : ''}
+          float a1 = 0.0, a2 = 0.0;
           if (vTreeWF.y > 0.0) {
-            float d1 = textureLod(treeDepth, treeAtlasPad(vTreeF01.zw, vTreeP1.xy, padN), nLod - treeFinest).r;
+            ${isNear ? `float d1 = textureLod(treeDepth, treeAtlasPad(vTreeF01.zw, vTreeP1.xy, padN), nLod - treeFinest).r;
             vec2 q1 = vTreeP1.xy + (d1 * 2.0 - 1.0) * vTreeP1.zw;
-            vec4 c1 = treeSampleColour(vTreeF01.zw, q1, mipLod, pad);
+            vec4 c1 = treeSampleColour(vTreeF01.zw, q1, mipLod, pad);` : `vec4 c1 = treeSampleColour(vTreeF01.zw, vTreeP1.xy, mipLod, pad);`}
+            a1 = vTreeWF.y * c1.a;
             treeAlbedo += vTreeWF.y * c1;
-            leafD += vTreeWF.y * c1.a * (d1 * 2.0 - 1.0);
-            treeNormal += (vTreeWF.y * c1.a) * treeSampleNormal(vTreeF01.zw, vTreeP1.xy, nLod, padN);
+            ${isNear ? 'leafD += a1 * (d1 * 2.0 - 1.0);' : ''}
           }
           if (vTreeWF.z > 0.0) {
-            float d2 = textureLod(treeDepth, treeAtlasPad(vTreeF2T.xy, vTreeP2.xy, padN), nLod - treeFinest).r;
+            ${isNear ? `float d2 = textureLod(treeDepth, treeAtlasPad(vTreeF2T.xy, vTreeP2.xy, padN), nLod - treeFinest).r;
             vec2 q2 = vTreeP2.xy + (d2 * 2.0 - 1.0) * vTreeP2.zw;
-            vec4 c2 = treeSampleColour(vTreeF2T.xy, q2, mipLod, pad);
+            vec4 c2 = treeSampleColour(vTreeF2T.xy, q2, mipLod, pad);` : `vec4 c2 = treeSampleColour(vTreeF2T.xy, vTreeP2.xy, mipLod, pad);`}
+            a2 = vTreeWF.z * c2.a;
             treeAlbedo += vTreeWF.z * c2;
-            leafD += vTreeWF.z * c2.a * (d2 * 2.0 - 1.0);
-            treeNormal += (vTreeWF.z * c2.a) * treeSampleNormal(vTreeF2T.xy, vTreeP2.xy, nLod, padN);
+            ${isNear ? 'leafD += a2 * (d2 * 2.0 - 1.0);' : ''}
           }
-          treeNormal /= max(treeAlbedo.a, 1e-4);
-          leafD = mix(leafD / max(treeAlbedo.a, 1e-4), ${FRONT.toFixed(2)}, vTreeZ.w);
           treeAlpha = treeAlbedo.a * mipGain;
           if (treeAlpha < 0.5) discard;
-        }
+          treeNormal = a0 > 0.0 ? a0 * treeSampleNormal(vTreeF01.xy, vTreeP0.xy, nLod, padN) : vec3(0.0);
+          if (a1 > 0.0) treeNormal += a1 * treeSampleNormal(vTreeF01.zw, vTreeP1.xy, nLod, padN);
+          if (a2 > 0.0) treeNormal += a2 * treeSampleNormal(vTreeF2T.xy, vTreeP2.xy, nLod, padN);
+          treeNormal /= max(treeAlbedo.a, 1e-4);
+          ${isNear ? `leafD = mix(leafD / max(treeAlbedo.a, 1e-4), ${FRONT.toFixed(2)}, vTreeZ.w);` : ''}
+        }`}${isNear ? `
         // the leaf's own depth instead of the quad's, so crossing crowns meet leaf by leaf
         float zQuad = -vTreeZ.y / (vTreeZ.x + gl_FragCoord.z * 2.0 - 1.0);
         float zLeaf = zQuad + (leafD - vTreeQd) * vTreeZ.z;
-        gl_FragDepth = 0.5 * (vTreeZ.x * zLeaf + vTreeZ.y) / -zLeaf + 0.5;`}`)
+        gl_FragDepth = 0.5 * (vTreeZ.x * zLeaf + vTreeZ.y) / -zLeaf + 0.5;` : ''}`)
       .replace('#include <map_fragment>', `diffuseColor *= vec4(treeColourOf(treeAlbedo) * vTreeKind.y, treeAlpha);`)
       .replace('#include <normal_fragment_begin>', `
         float faceDirection = 1.0;
@@ -486,7 +504,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
   group.name = 'trees';
   group.matrixAutoUpdate = false;
   // the first trees and the rest dissolve in when they are in, each with its own `reveal`
-  const stages = [0, 1].map(() => ({ reveal: { value: 0 }, start: null, meshes: [] }));
+  const stages = [0, 1].map(() => ({ reveal: { value: 0 }, start: null }));
   // Full pictures to give to the GPU, one a frame, as all at once would hold one up, and what to do once
   // they are on it. The 3D models come after the last of them; if their leaves are missing for good, never.
   // A missing bark is drawn in a plain colour; without all the full impostors, the small ones stay.
@@ -586,31 +604,162 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
   const retire = warmMaterials(group, [
     modelMaterial({ map: blank }, false, context(stages[0])),
     modelMaterial({ map: blank, alphaTest: 0.5, side: THREE.DoubleSide }, true, context(stages[0])),
-    impostorMaterial(plain, atlas, context(stages[0])),
-    impostorMaterial(plain, atlas, context(stages[0]), true),
+    impostorMaterial(plain, atlas, context(stages[0]), 'near'),
+    impostorMaterial(plain, atlas, context(stages[0]), 'mid'),
+    impostorMaterial(plain, atlas, context(stages[0]), 'far'),
   ]);
 
   // per kind, the meshes of bark and leaves that share their trees, and their triangle count
   const buckets = [];
   let triangles, foot, size, worldCentre, boundRadius, outerRadius, crownBaseY, kindOf;
-  // each tree's level (0 = 3D model, 1 = impostor), fade state, inside-camera flag, and its impostors' chunk
-  let levelOf, fromOf, sinceOf, insideOf, chunkOf, markOf, markGen = 0;
+  // each tree's level (0 = 3D model, 1 = impostor), fade state, inside-camera flag, chunk and sub-chunk
+  let levelOf, fromOf, sinceOf, insideOf, chunkOf, subOf, subIdxOf, markOf, markGen = 0;
   // the files' grids of the trees near the camera (trees-unpack.js)
   const grids = [];
-  // the impostors by file: mesh, treeFar attribute, tree count, bounding sphere
+  // the impostors by 2 km file: merged far mesh + lazy 500 m spatial sub-chunks when close
   const chunks = [];
-  const dirtyChunks = [];
+  const splitChunks = [];
+  const dirtySubs = [];
+  let splitTick = 0;
 
-  // the impostors: one 4-triangle convex tent for every tree (centre pushed forward toward the
+  // the impostors: one 4-triangle convex tent for close trees (centre pushed forward toward the
   // camera; the depth of each pixel is the leaf's, so crossing crowns meet leaf by leaf),
-  // a frustum-culled mesh per file, sorted by rank; normalized Uint8 treeFar
+  // and a 2-triangle flat quad for mid/far trees (hardware Early-Z enabled)
   const quad = new THREE.BufferGeometry()
     .setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0, 0, 0, 1], 3))
     .setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1], 3))
     .setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1, 0.5, 0.5], 2))
     .setIndex([0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4]);
-  // the far material sets its own depth, so it needs no tent
+  // mid and far materials set their depth in the vertex shader, so they need no tent
   const flatIndex = new THREE.Uint16BufferAttribute([0, 1, 2, 0, 2, 3], 1);
+
+  // Split a close 2 km file into 500 m spatial sub-chunks (grouped by species within each sub-chunk
+  // for GPU texture-array L1 coherence) so frustum culling, front-to-back Early-Z order and the
+  // heavy gl_FragDepth 'near' tier apply only to the trees actually near the camera.
+  // When `maxSubs` is finite (pre-splitting ahead of arrival), build at most that many sub-chunks
+  // per frame so crossing into a dense forest never causes a single-frame JS spike on phones.
+  function stepSplit(chunk, maxSubs = Infinity) {
+    chunk.usedAt = ++splitTick;
+    if (chunk.subs) return true;
+    let work = chunk.splitting;
+    if (!work) {
+      const { start, n, box } = chunk;
+      const x0 = box.min.x, z0 = box.min.z;
+      const sw = Math.max(1, Math.floor((box.max.x - x0) / SUB_SIZE) + 1);
+      const sh = Math.max(1, Math.floor((box.max.z - z0) / SUB_SIZE) + 1);
+      const cells = sw * sh;
+      const cellCounts = new Uint32Array(cells);
+      const kindCounts = new Uint32Array(cells * KINDS);
+      const cellOf = new Uint16Array(n);
+      for (let j = 0; j < n; j++) {
+        const i = start + j;
+        const cx = Math.min(sw - 1, Math.max(0, Math.floor((foot[3 * i] - x0) / SUB_SIZE)));
+        const cz = Math.min(sh - 1, Math.max(0, Math.floor((foot[3 * i + 2] - z0) / SUB_SIZE)));
+        const c = cz * sw + cx;
+        cellOf[j] = c;
+        cellCounts[c]++;
+        kindCounts[c * KINDS + kindOf[i]]++;
+      }
+      const cellToSub = new Int16Array(cells).fill(-1);
+      const subStarts = [], subCounts = [], kindOffsets = [];
+      let total = 0;
+      for (let c = 0; c < cells; c++) {
+        const m = cellCounts[c];
+        if (!m) continue;
+        cellToSub[c] = subCounts.length;
+        subStarts.push(total);
+        subCounts.push(m);
+        const off = new Uint32Array(KINDS);
+        for (let k = 1; k < KINDS; k++) off[k] = off[k - 1] + kindCounts[c * KINDS + k - 1];
+        kindOffsets.push(off);
+        total += m;
+      }
+      // Group tree indices by (sub-chunk, kind) once so each sub-chunk can be built independently
+      const grouped = new Uint32Array(n);
+      for (let j = 0; j < n; j++) {
+        const sIdx = cellToSub[cellOf[j]], k = kindOf[start + j];
+        const dst = kindOffsets[sIdx][k]++;
+        grouped[subStarts[sIdx] + dst] = j;
+      }
+      work = chunk.splitting = { grouped, subStarts, subCounts, built: [], next: 0 };
+      if (maxSubs < Infinity) return false;   // bucket pass alone counts as this frame's slice
+    }
+    const { start, packed, materials } = chunk;
+    const { grouped, subStarts, subCounts, built } = work;
+    const endSub = Math.min(subCounts.length, work.next + maxSubs);
+    for (let sIdx = work.next; sIdx < endSub; sIdx++) {
+      const m = subCounts[sIdx], base = subStarts[sIdx];
+      const sFoot = new Float32Array(3 * m), sPacked = new Uint16Array(4 * m), sKind = new Uint8Array(m);
+      let maxHeight = 0, minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      for (let dst = 0; dst < m; dst++) {
+        const j = grouped[base + dst], i = start + j;
+        subOf[i] = sIdx;
+        subIdxOf[i] = dst;
+        const fx = foot[3 * i], fy = foot[3 * i + 1], fz = foot[3 * i + 2], h = size[3 * i + 1];
+        sFoot[3 * dst] = fx; sFoot[3 * dst + 1] = fy; sFoot[3 * dst + 2] = fz;
+        sPacked[4 * dst] = packed[4 * j]; sPacked[4 * dst + 1] = packed[4 * j + 1];
+        sPacked[4 * dst + 2] = packed[4 * j + 2]; sPacked[4 * dst + 3] = packed[4 * j + 3];
+        sKind[dst] = kindOf[i];
+        if (h > maxHeight) maxHeight = h;
+        const reach = Math.max(h, outerRadius[i] * THIN_WIDEST);
+        if (fx - reach < minX) minX = fx - reach;
+        if (fy < minY) minY = fy;
+        if (fz - reach < minZ) minZ = fz - reach;
+        if (fx + reach > maxX) maxX = fx + reach;
+        if (fy + h > maxY) maxY = fy + h;
+        if (fz + reach > maxZ) maxZ = fz + reach;
+      }
+      const sbox = new THREE.Box3(new THREE.Vector3(minX, minY, minZ), new THREE.Vector3(maxX, maxY, maxZ));
+      const g = new THREE.InstancedBufferGeometry();
+      g.index = flatIndex;
+      for (const name of ['position', 'normal', 'uv']) g.setAttribute(name, quad.attributes[name]);
+      g.setAttribute('treeFoot', new THREE.InstancedBufferAttribute(sFoot, 3));
+      g.setAttribute('treePacked', new THREE.InstancedBufferAttribute(sPacked, 4, true));
+      g.setAttribute('treeKind', new THREE.InstancedBufferAttribute(sKind, 1));
+      const far = new THREE.InstancedBufferAttribute(new Uint8Array(m), 1, true).setUsage(THREE.DynamicDrawUsage);
+      g.setAttribute('treeFar', far);
+      g.instanceCount = m;
+      g.boundingSphere = sbox.getBoundingSphere(new THREE.Sphere());
+      g.boundingBox = sbox;
+      const mesh = new THREE.Mesh(g, materials[1]);
+      mesh.name = 'trees: far';
+      mesh.userData.outside = true;
+      mesh.raycast = () => {};
+      mesh.visible = false;
+      group.add(mesh);
+      built.push({ mesh, far, box: sbox, n: m, maxHeight, depthAlone: DEPTH_TO * Math.min(maxHeight, SINGLE_TALL), first: m, last: -1 });
+    }
+    work.next = endSub;
+    if (work.next < subCounts.length) return false;
+    chunk.subs = built;
+    chunk.splitting = null;
+    splitChunks.push(chunk);
+    return true;
+  }
+
+  function evictSplits() {
+    while (splitChunks.length > SUB_CACHE) {
+      let best = -1, oldest = Infinity;
+      for (let i = 0; i < splitChunks.length; i++) {
+        const c = splitChunks[i];
+        if (!c.split && c.usedAt < oldest) { oldest = c.usedAt; best = i; }
+      }
+      if (best < 0) break;
+      const old = splitChunks.splice(best, 1)[0];
+      for (const sub of old.subs) {
+        const g = sub.mesh.geometry;
+        sub.mesh.removeFromParent();
+        // Detach shared quad/flat attributes before dispose() so three.js only frees this sub-chunk's own GPU buffers
+        g.index = null;
+        for (const name of ['position', 'normal', 'uv']) g.deleteAttribute(name);
+        g.dispose();
+        sub.first = sub.n;
+        sub.last = -1;
+      }
+      subOf.fill(-1, old.start, old.start + old.n);
+      old.subs = null;
+    }
+  }
 
   // a file's trees as trees-unpack.js gives them, the first of them the city's `first`th
   function add(u, first, materials, stage) {
@@ -618,33 +767,29 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     boundRadius.set(u.boundRadius, first); outerRadius.set(u.outerRadius, first); crownBaseY.set(u.crownBaseY, first);
     kindOf.set(u.kindOf, first);
     chunkOf.fill(chunks.length, first, first + u.kindOf.length);
-    grids.push({ ...u.grid, nearby: new Uint8Array(u.grid.w * u.grid.h) });
     const m = u.kindOf.length, box = new THREE.Box3(new THREE.Vector3(...u.box.min), new THREE.Vector3(...u.box.max));
+    grids.push({ ...u.grid, box });
     const g = new THREE.InstancedBufferGeometry();
-    g.index = quad.index;
+    g.index = flatIndex;
     for (const name of ['position', 'normal', 'uv']) g.setAttribute(name, quad.attributes[name]);
     g.setAttribute('treeFoot', new THREE.InstancedBufferAttribute(u.foot, 3));
     g.setAttribute('treePacked', new THREE.InstancedBufferAttribute(u.packed, 4, true));
     g.setAttribute('treeKind', new THREE.InstancedBufferAttribute(u.kindOf, 1));
-    const far = new THREE.InstancedBufferAttribute(new Uint8Array(m), 1, true).setUsage(THREE.DynamicDrawUsage);
-    g.setAttribute('treeFar', far);
     g.instanceCount = m;
     g.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
     g.boundingBox = box;
-    const mesh = new THREE.Mesh(g, materials[0]);
+    const mesh = new THREE.Mesh(g, materials[2]);
     mesh.name = 'trees: far';
     mesh.userData.outside = true;
     mesh.raycast = () => {};
     mesh.visible = stage.start !== null;   // else once its stage shows
     group.add(mesh);
-    stage.meshes.push(mesh);
-    chunks.push({ mesh, far, materials, alone: SINGLE_TO * Math.min(u.grid.maxHeight, SINGLE_TALL), bandEnd: u.bandEnd, start: first, n: m, sphere: g.boundingSphere, box, stage, first: m, last: -1 });
+    chunks.push({ mesh, packed: u.packed, materials, maxHeight: u.grid.maxHeight, bandEnd: u.bandEnd, start: first, n: m, sphere: g.boundingSphere, box, stage, subs: null, splitting: null, split: false, usedAt: 0 });
     stale = true;
     invalidate?.();
   }
   function show(stage) {
     stage.start = performance.now();
-    for (const mesh of stage.meshes) mesh.visible = true;
     stale = true;
     invalidate?.();
   }
@@ -748,6 +893,8 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     [boundRadius, outerRadius, crownBaseY] = [0, 1, 2].map(() => new Float32Array(count));
     kindOf = new Uint8Array(count);
     chunkOf = new Uint16Array(count);
+    subOf = new Int8Array(count).fill(-1);
+    subIdxOf = new Uint16Array(count);
     levelOf = new Uint8Array(count).fill(1);
     fromOf = new Float32Array(count);
     sinceOf = new Float32Array(count).fill(-Infinity);
@@ -762,8 +909,8 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     const { unpack } = await unpacking;
     // Shows a stage once its files are in, or after a while without some of them. Gives a promise of them all.
     const loadStage = async (stage, some) => {
-      // for each stage a near and a far material, with the pictures shared
-      const materials = [false, true].map((far) => impostorMaterial(kinds.map((kind) => kind.impostor), atlas, context(stage), far));
+      // for each stage a near, mid and far material, with the pictures shared
+      const materials = ['near', 'mid', 'far'].map((mode) => impostorMaterial(kinds.map((kind) => kind.impostor), atlas, context(stage), mode));
       const loads = some.map(async (file) => {
         const { squares, first, count } = file, buffer = await (file.buffer ?? fetchFile(file, 'low'));
         add(await unpack({ buffer, squares, count, first, frame: [...frame.elements], cell: CELL, thinWidest: THIN_WIDEST, packed: PACKED, kinds: forUnpacking, bands: RANK_BANDS }),
@@ -791,9 +938,9 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
   });
 
   let stale = true, snap = true, fading = false, active = [], nearBuf = [], closestTreeDist = 0;
-  const eye = new THREE.Vector3(), lastEye = new THREE.Vector3(Infinity, Infinity, Infinity);
+  const eye = new THREE.Vector3(), lastEye = new THREE.Vector3(Infinity, Infinity, Infinity), lastInsideEye = new THREE.Vector3(Infinity, Infinity, Infinity);
   const frustum = new THREE.Frustum(), projection = new THREE.Matrix4(), seen = new THREE.Matrix4(), sphere = new THREE.Sphere(), pt = new THREE.Vector3();
-  const candidates = [], trisAt = new Float64Array(BINS);
+  const candidates = [], trisAt = new Float64Array(BINS), orderedGrids = [];
 
   // fade in [0, 1] of tree i at `now` (0 = impostor, 1 = 3D model)
   function fadeOf(i, now) {
@@ -802,32 +949,45 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     return fromOf[i] + (target - fromOf[i]) * t;
   }
 
-  // Track the span of changed fade bytes in each impostor chunk.
+  // Track the span of changed fade bytes in each close 500 m sub-chunk.
   function setFar(i, y) {
-    const chunk = chunks[chunkOf[i]], j = i - chunk.start;
-    const bytes = chunk.far.array, value = Math.round(y * 255);
+    const sIdx = subOf[i];
+    if (sIdx < 0) return;
+    const subs = chunks[chunkOf[i]].subs;
+    if (!subs) return;
+    const sub = subs[sIdx], j = subIdxOf[i];
+    const bytes = sub.far.array, value = Math.round(y * 255);
     if (bytes[j] === value) return;
     bytes[j] = value;
-    if (chunk.last < 0) dirtyChunks.push(chunk);
-    if (j < chunk.first) chunk.first = j;
-    if (j > chunk.last) chunk.last = j;
+    if (sub.last < 0) dirtySubs.push(sub);
+    if (j < sub.first) sub.first = j;
+    if (j > sub.last) sub.last = j;
   }
 
   function queueFadeUploads() {
-    for (const chunk of dirtyChunks) {
-      const { far } = chunk;
-      // Culled chunks may still have a pending upload from an earlier frame.
+    for (const sub of dirtySubs) {
+      if (sub.last < 0) continue;
+      const { far } = sub;
+      // Culled sub-chunks may still have a pending upload from an earlier frame.
       for (const { start, count } of far.updateRanges) {
-        chunk.first = Math.min(chunk.first, start);
-        chunk.last = Math.max(chunk.last, start + count - 1);
+        sub.first = Math.min(sub.first, start);
+        sub.last = Math.max(sub.last, start + count - 1);
       }
       far.clearUpdateRanges();
-      far.addUpdateRange(chunk.first, chunk.last - chunk.first + 1);
+      far.addUpdateRange(sub.first, sub.last - sub.first + 1);
       far.needsUpdate = true;
-      chunk.first = chunk.n;
-      chunk.last = -1;
+      sub.first = sub.n;
+      sub.last = -1;
     }
-    dirtyChunks.length = 0;
+    dirtySubs.length = 0;
+  }
+
+  function isInsideTree(i, ex, ey, ez) {
+    const fx = foot[3 * i], fy = foot[3 * i + 1], fz = foot[3 * i + 2], h = size[3 * i + 1];
+    const hdx = fx - ex, hdz = fz - ez, hd2 = hdx * hdx + hdz * hdz;
+    const cBase = crownBaseY[i] - 0.6;
+    return (ey >= cBase && ey <= fy + h + 0.8 && hd2 < (outerRadius[i] + 0.8) ** 2)
+      || (ey >= fy - 0.5 && ey < cBase && hd2 < 1.0);
   }
 
   // The levels of the trees near the camera when the view has changed, and the models of those in
@@ -842,73 +1002,157 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     const moved = stale || !projection.equals(seen);
     if (!moved && !fading) return false;
     eye.setFromMatrixPosition(camera.matrixWorld);
-    // Keep 20 cm precision right next to crowns (insideOf), but relax proportionally at altitude
-    // so panning over the city doesn't rescan thousands of trees on every frame.
-    const moveStep = closestTreeDist < 25 ? 0.2 : Math.min(Math.max(closestTreeDist * 0.02, 1.5), 25);
-    const posMoved = stale || eye.distanceToSquared(lastEye) > moveStep * moveStep;
+    // Keep 20 cm precision for camera-inside-crown on active nearby trees, while relaxing the
+    // full LOD grid scan step so panning over dense forests doesn't rescan every frame.
+    const lodStep = modelReach === 0 && closestTreeDist < 25 ? 0.2 : Math.min(Math.max(closestTreeDist * 0.06, 3), 25);
+    const posMoved = stale || eye.distanceToSquared(lastEye) > lodStep * lodStep;
+    const insideMoved = !posMoved && closestTreeDist < 30 && eye.distanceToSquared(lastInsideEye) > 0.04;
     stale = false;
     seen.copy(projection);
     frustum.setFromProjectionMatrix(projection);
     const now = performance.now();
+    if (insideMoved) {
+      lastInsideEye.copy(eye);
+      const ex = eye.x, ey = eye.y, ez = eye.z;
+      for (let a = 0; a < active.length; a++) {
+        const i = active[a];
+        const dx = worldCentre[3 * i] - ex, dy = worldCentre[3 * i + 1] - ey, dz = worldCentre[3 * i + 2] - ez;
+        insideOf[i] = dx * dx + dy * dy + dz * dz < 2500 && isInsideTree(i, ex, ey, ez) ? 1 : 0;
+      }
+    }
     if (posMoved) {
       lastEye.copy(eye);
-      // far squares draw only the trees their thinning keeps, using exact AABB distance
-      let minChunkD = Infinity;
+      lastInsideEye.copy(eye);
+      const farDist = modelReach, farHyst = farDist * (1 + HYSTERESIS);
+      // Close 2 km files split into 500 m sub-chunks (for frustum culling, front-to-back Early-Z
+      // order and keeping gl_FragDepth 'near' tight); distant files stay 1 merged 'far' draw.
+      let minChunkD = Infinity, preSplit = false;
       for (let c = 0; c < chunks.length; c++) {
         const chunk = chunks[c];
         const d = Math.max(chunk.box.distanceToPoint(eye), 1);
         if (d < minChunkD) minChunkD = d;
-        const { none } = thinning(d / from);
-        const isFar = d > chunk.alone;
-        chunk.mesh.material = chunk.materials[isFar ? 1 : 0];
-        // after the ground and buildings, and the nearer first, so that what they hide isn't shaded; in
-        // bands, as three.js changes materials more often the more orders there are
-        chunk.mesh.renderOrder = 0.1 * (1 + Math.min(Math.floor(d / 1500), 7));
-        chunk.mesh.geometry.index = isFar ? flatIndex : quad.index;
-        const count = none >= 1 ? chunk.n : chunk.bandEnd[Math.min(RANK_BANDS - 1, Math.floor(Math.sqrt(none) * RANK_BANDS))];
-        chunk.mesh.geometry.instanceCount = count;
-        if (chunk.stage.start !== null) chunk.mesh.visible = count > 0;
+        const splitDist = Math.max(SINGLE_TO * Math.min(chunk.maxHeight, SINGLE_TALL), farHyst * chunk.maxHeight);
+        const shown = chunk.stage.start !== null;
+        if (d <= splitDist) {
+          stepSplit(chunk);
+          chunk.split = true;
+          chunk.mesh.visible = false;
+          for (let s = 0; s < chunk.subs.length; s++) {
+            const sub = chunk.subs[s];
+            const sd = Math.max(sub.box.distanceToPoint(eye), 1);
+            const singleAlone = Math.max(SINGLE_TO * Math.min(sub.maxHeight, SINGLE_TALL), farHyst * sub.maxHeight);
+            const mode = sd <= sub.depthAlone ? 0 : sd <= singleAlone ? 1 : 2;
+            sub.mesh.material = chunk.materials[mode];
+            sub.mesh.geometry.index = mode === 0 ? quad.index : flatIndex;
+            // Front-to-back in 200 m bands after ground/buildings/3D models so Early-Z culls occluded canopy
+            sub.mesh.renderOrder = 0.1 + 0.01 * Math.min(Math.floor(sd / 200), 20);
+            sub.mesh.visible = shown;
+          }
+        } else {
+          if (chunk.split) {
+            chunk.split = false;
+            for (const sub of chunk.subs) sub.mesh.visible = false;
+          }
+          if (!preSplit && !chunk.subs && (chunk.splitting || d <= splitDist + 650)) {
+            stepSplit(chunk, 3);
+            preSplit = true;
+          }
+          const { none } = thinning(d / from);
+          chunk.mesh.renderOrder = 0.4 + 0.05 * Math.min(Math.floor(d / 1500), 7);
+          const count = none >= 1 ? chunk.n : chunk.bandEnd[Math.min(RANK_BANDS - 1, Math.floor(Math.sqrt(none) * RANK_BANDS))];
+          chunk.mesh.geometry.instanceCount = count;
+          if (shown) chunk.mesh.visible = count > 0;
+        }
       }
+      evictSplits();
       nearBuf.length = 0;
       markGen++;
-      const farDist = modelReach, farHyst = farDist * (1 + HYSTERESIS);
       candidates.length = 0;
       trisAt.fill(0);
       const step = farHyst / BINS;
-      const invStep = 1 / step;
+      const invStep = step > 0 ? 1 / step : 0;
       const ex = eye.x, ey = eye.y, ez = eye.z;
       let minTreeD2 = Infinity;
-      for (const grid of buckets.length ? grids : []) {
-        const reach = farHyst * grid.maxHeight, [x0, z0] = grid.min;
-        if (ey - grid.maxTopY > reach) continue;
-        const c0 = Math.max(0, Math.floor((ex - reach - x0) / CELL)), c1 = Math.min(grid.w - 1, Math.floor((ex + reach - x0) / CELL));
-        const r0 = Math.max(0, Math.floor((ez - reach - z0) / CELL)), r1 = Math.min(grid.h - 1, Math.floor((ez + reach - z0) / CELL));
-        for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
-          const cell = r * grid.w + c;
+      let capBin = BINS, capQ = farHyst;
+      const tightenCap = () => {
+        let s = 0, b = 0;
+        for (; b < capBin && (s += trisAt[b]) <= BUDGET; b++);
+        if (b < capBin) {
+          capBin = b;
+          capQ = Math.min(farHyst, Math.max(b * step * (1 + HYSTERESIS), step));
+        }
+      };
+      // Visit reachable grids nearest-first in expanding Chebyshev rings so dense forests saturate
+      // BUDGET immediately and prune outer rings (exact same far0, 10-15x fewer trees scanned).
+      orderedGrids.length = 0;
+      if (buckets.length) {
+        for (let g = 0; g < grids.length; g++) {
+          const grid = grids[g];
+          const maxReach = Math.max(farHyst * grid.maxHeight, 50);
+          const gd = grid.box.distanceToPoint(eye);
+          if (gd <= maxReach) orderedGrids.push({ grid, gd });
+        }
+        orderedGrids.sort((a, b) => a.gd - b.gd);
+      }
+      for (let og = 0; og < orderedGrids.length; og++) {
+        const { grid, gd } = orderedGrids[og];
+        const maxReach = Math.max(capQ * grid.maxHeight, 50);
+        if (gd > maxReach || ey - grid.maxTopY > maxReach) continue;
+        const [x0, z0] = grid.min, w = grid.w, hGrid = grid.h;
+        const cc = Math.max(0, Math.min(w - 1, Math.floor((ex - x0) / CELL)));
+        const cr = Math.max(0, Math.min(hGrid - 1, Math.floor((ez - z0) / CELL)));
+        const maxRing = Math.max(cc, w - 1 - cc, cr, hGrid - 1 - cr);
+        const visitCell = (c, r) => {
+          const cell = r * w + c;
           const start = grid.start[cell], end = grid.start[cell + 1];
-          if (start === end) continue;
-          // Reject a whole cell only if even its tallest tree is out of reach.
-          // Revisit previous candidates until the last model has faded out.
-          if (!grid.nearby[cell]) {
-            const a = 3 * grid.ids[start];
-            const dx = worldCentre[a] - ex, dy = worldCentre[a + 1] - ey, dz = worldCentre[a + 2] - ez;
-            const limit = grid.radius[cell] + farHyst * grid.tallest[cell];
-            if (dx * dx + dy * dy + dz * dz > limit * limit) continue;
-          }
-          const before = candidates.length;
+          if (start === end) return;
+          const cellReach = Math.max(capQ * grid.tallest[cell], 50);
+          const cxMin = x0 + c * CELL, czMin = z0 + r * CELL;
+          const cdx = ex < cxMin ? cxMin - ex : ex > cxMin + CELL ? ex - (cxMin + CELL) : 0;
+          const cdz = ez < czMin ? czMin - ez : ez > czMin + CELL ? ez - (czMin + CELL) : 0;
+          const cdy = ey > grid.maxTopY ? ey - grid.maxTopY : 0;
+          const cellMinD2 = cdx * cdx + cdy * cdy + cdz * cdz;
+          if (cellMinD2 > cellReach * cellReach) return;
+          const a = 3 * grid.ids[start];
+          const adx = worldCentre[a] - ex, ady = worldCentre[a + 1] - ey, adz = worldCentre[a + 2] - ez;
+          const limit = grid.radius[cell] + cellReach;
+          if (adx * adx + ady * ady + adz * adz > limit * limit) return;
+          // Trees inside each cell are sorted by height descending: stop as soon as no shorter tree can reach.
+          const cellMinD = cellMinD2 > 2500 ? Math.max(Math.sqrt(cellMinD2) - 4, 0) : 0;
+          const minH = cellMinD > 0 && capQ > 0 ? cellMinD / capQ : 0;
           for (let s = start; s < end; s++) {
             const i = grid.ids[s], h = size[3 * i + 1];
+            if (h < minH) break;
             const dx = worldCentre[3 * i] - ex, dy = worldCentre[3 * i + 1] - ey, dz = worldCentre[3 * i + 2] - ez;
             const d2 = dx * dx + dy * dy + dz * dz;
             if (d2 < minTreeD2) minTreeD2 = d2;
-            const maxD = farHyst * h;
-            if (d2 >= maxD * maxD && levelOf[i] === 1 && sinceOf[i] <= now - FADE_MS && !insideOf[i]) continue;
+            const maxD = capQ * h;
+            if (d2 >= maxD * maxD && d2 >= 2500) continue;
             const q = Math.sqrt(d2) / h;
-            const bin = Math.min(BINS - 1, Math.floor(q * invStep));
-            trisAt[bin] += triangles[kindOf[i]];
+            if (q < farHyst) {
+              const bin = Math.min(BINS - 1, Math.floor(q * invStep));
+              trisAt[bin] += triangles[kindOf[i]];
+            }
             candidates.push(i, q);
           }
-          grid.nearby[cell] = candidates.length !== before;
+        };
+        for (let ring = 0; ring <= maxRing; ring++) {
+          if (ring > 1) {
+            const ringReach = Math.max(capQ * grid.maxHeight, 50);
+            if ((ring - 1) * CELL > ringReach) break;
+          }
+          if (ring === 0) {
+            visitCell(cc, cr);
+          } else {
+            const c0 = Math.max(0, cc - ring), c1 = Math.min(w - 1, cc + ring);
+            const r0 = Math.max(0, cr - ring), r1 = Math.min(hGrid - 1, cr + ring);
+            if (cr - ring >= 0) for (let c = c0; c <= c1; c++) visitCell(c, cr - ring);
+            if (cr + ring < hGrid) for (let c = c0; c <= c1; c++) visitCell(c, cr + ring);
+            const rStart = Math.max(0, cr - ring + 1), rEnd = Math.min(hGrid - 1, cr + ring - 1);
+            if (cc - ring >= 0) for (let r = rStart; r <= rEnd; r++) visitCell(cc - ring, r);
+            if (cc + ring < w) for (let r = rStart; r <= rEnd; r++) visitCell(cc + ring, r);
+          }
+          tightenCap();
         }
       }
       let sum = 0, b = 0;
@@ -917,11 +1161,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       const far0Hyst = far0 * (1 + HYSTERESIS);
       for (let c = 0; c < candidates.length; c += 2) {
         const i = candidates[c], q = candidates[c + 1], level = levelOf[i];
-        const fx = foot[3 * i], fy = foot[3 * i + 1], fz = foot[3 * i + 2], h = size[3 * i + 1];
-        const hdx = fx - ex, hdz = fz - ez, hd2 = hdx * hdx + hdz * hdz;
-        const cBase = crownBaseY[i] - 0.6;
-        const inside = (ey >= cBase && ey <= fy + h + 0.8 && hd2 < (outerRadius[i] + 0.8) ** 2)
-          || (ey >= fy - 0.5 && ey < cBase && hd2 < 1.0);
+        const inside = q < 3 && isInsideTree(i, ex, ey, ez);
         insideOf[i] = inside ? 1 : 0;
         const want = q < (level === 0 ? far0Hyst : far0) ? 0 : 1;
         if (want !== level) {
@@ -934,14 +1174,31 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
           markOf[i] = markGen;
         }
       }
-      // what is no longer near is an impostor
+      // Previously active trees outside the pruned scan: fade out if within farHyst (dense budget
+      // pullback), or snap off immediately if beyond farHyst (e.g. camera jump/teleport).
       for (let a = 0; a < active.length; a++) {
         const i = active[a];
-        if (markOf[i] !== markGen) {
+        if (markOf[i] === markGen) continue;
+        insideOf[i] = 0;
+        const dx = worldCentre[3 * i] - ex, dy = worldCentre[3 * i + 1] - ey, dz = worldCentre[3 * i + 2] - ez;
+        const maxD = farHyst * size[3 * i + 1];
+        if (snap || dx * dx + dy * dy + dz * dz >= maxD * maxD) {
           levelOf[i] = 1;
           sinceOf[i] = -Infinity;
           fromOf[i] = 0;
-          insideOf[i] = 0;
+          setFar(i, 0);
+          continue;
+        }
+        if (levelOf[i] === 0) {
+          fromOf[i] = fadeOf(i, now);
+          levelOf[i] = 1;
+          sinceOf[i] = now;
+        }
+        if (sinceOf[i] > now - FADE_MS) {
+          nearBuf.push(i);
+        } else {
+          sinceOf[i] = -Infinity;
+          fromOf[i] = 0;
           setFar(i, 0);
         }
       }

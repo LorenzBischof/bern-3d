@@ -22,8 +22,9 @@ const COARSE = 0.3;          // px a metre is large, from which down a vehicle i
 const STEP = 0.5;            // px a vehicle or its doors move before a new picture: less can't be seen, so far off
                              // half the frames do, and close by it is still every one
 const LAMPS = 4;             // px a metre is large, from which blinkers and brake lights call for one
-// While the camera is moving, advance transit simulation at this cadence so panning/zooming stays smooth on phones.
-const MOVE_STEP_S = 0.2;
+// Under frame pressure while the camera moves, defer transit simulation ticks up to this interval
+// so camera motion stays smooth; during normal frames vehicles advance every frame.
+const DEFER_STEP_S = 0.1;
 const MAX_INSTANCES = 3000;
 // of the models, and their triangles' corners, which tools/vehicles.test.mjs counts: with one that doesn't fit there are no vehicles at all
 export const MAX_VERTICES = 240000, MAX_INDICES = 700000;
@@ -838,7 +839,7 @@ export function createTransit({ url, city, camera, extend }) {
       return out;
     },
     loaded: loading,
-    update(clock, height) {
+    update(clock, height, defer = false) {
       if (!ready) return false;
       if (group.matrixWorldNeedsUpdate) {
         group.updateMatrixWorld();
@@ -859,10 +860,10 @@ export function createTransit({ url, city, camera, extend }) {
         for (let k = 0; k < 16; k++) if (a[k] !== b[k]) { viewChanged = true; break; }
       }
       const rawTimeChanged = cachedDay !== lastDay || clock.seconds !== lastSeconds;
-      // While the camera is moving in live mode, skip sub-MOVE_STEP_S simulation ticks so pan/rotate/zoom
-      // keeps the whole frame smooth without re-placing vehicles or re-uploading textures every 16 ms.
-      const timeChanged = rawTimeChanged && (!clock.live || !viewChanged || Number.isNaN(lastSeconds)
-        || cachedDay !== lastDay || Math.abs(clock.seconds - lastSeconds) >= MOVE_STEP_S);
+      // Advance transit every frame by default so buses/trams stay smooth while panning or zoomed in;
+      // only defer sub-DEFER_STEP_S ticks when the caller reports frame pressure during camera motion.
+      const timeChanged = rawTimeChanged && (!defer || !clock.live || !viewChanged || Number.isNaN(lastSeconds)
+        || cachedDay !== lastDay || Math.abs(clock.seconds - lastSeconds) >= DEFER_STEP_S);
       if (!timeChanged && !viewChanged && !lightsDirty) return clock.live && shown > 0 && !height;
       if (viewChanged) {
         lastScale = scale;
@@ -892,12 +893,14 @@ export function createTransit({ url, city, camera, extend }) {
           if (!a.placed) { placeEntry(a, wantCoarse); visChanged = true; }
           else if (a.coarse !== wantCoarse) { release(a); placeEntry(a, wantCoarse); visChanged = true; }
           else {
+            let reentered = false;
             if (!a.visible) {
               for (let j = 0; j < a.count; j++) mesh.setVisibleAt(a.ids[j], true);
               a.visible = true;
               visChanged = true;
+              reentered = true;
             }
-            if (timeChanged) {
+            if (timeChanged || reentered) {
               const px = scale / Math.max(dist, 1);
               if (Math.abs(a.front - a.placedFront) * px >= 0.25) { updateEntryInPlace(a); visChanged = true; }
               else if (!a.coarse || v.runLights) { if (updateStateOnly(a)) visChanged = true; }

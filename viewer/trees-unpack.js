@@ -85,16 +85,26 @@ export function unpack({ buffer, squares, count, first, frame: e, kinds, cell, t
   const filled = start.slice(0, -1), ids = new Uint32Array(count);
   for (let idx = 0; idx < count; idx++) ids[filled[cellOf(idx)]++] = idx;
 
+  // Sort each cell's trees by height descending so fill() can break early once capQ * h < cellMinDist.
   // A sphere enclosing the crown centres in each cell, and its tallest tree.
   // Use the first centre as the anchor so no second pass is needed for the radius.
   const radius = new Float64Array(gridW * gridH), tallest = new Float32Array(gridW * gridH);
   for (let c = 0; c < tallest.length; c++) {
-    const a = 3 * ids[start[c]];
-    for (let j = start[c]; j < start[c + 1]; j++) {
+    const s0 = start[c], s1 = start[c + 1];
+    if (s0 === s1) continue;
+    // Insertion sort is fast for small cells (~10-80 trees) and allocates nothing.
+    for (let j = s0 + 1; j < s1; j++) {
+      const id = ids[j], hj = size[3 * id + 1];
+      let k = j - 1;
+      while (k >= s0 && size[3 * ids[k] + 1] < hj) { ids[k + 1] = ids[k]; k--; }
+      ids[k + 1] = id;
+    }
+    tallest[c] = size[3 * ids[s0] + 1];
+    const a = 3 * ids[s0];
+    for (let j = s0 + 1; j < s1; j++) {
       const b = 3 * ids[j];
       const dx = worldCentre[b] - worldCentre[a], dy = worldCentre[b + 1] - worldCentre[a + 1], dz = worldCentre[b + 2] - worldCentre[a + 2];
       radius[c] = Math.max(radius[c], dx * dx + dy * dy + dz * dz);
-      tallest[c] = Math.max(tallest[c], size[b + 1]);
     }
     radius[c] = Math.sqrt(radius[c]);
   }
