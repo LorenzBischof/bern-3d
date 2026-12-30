@@ -10,7 +10,7 @@
 // colours and what a drawing doesn't show are from photos, not measured.
 import * as THREE from 'three';
 import { AMBER, BELLOWS, DARK, FOLD, FRAME, GLASS, HEAD, INSIDE, LEAF, LED_WHITE, PART, POLE, SIGN_ASPECT, SLIDE, TAIL,
-  bar, box, clip, display, finish, loft, lookup, merged, moving, rect, round, trim, tube } from './solids.js';
+  bar, box, clip, colorBytes, display, finishBytes, loft, lookup, merged, moving, rect, round, trim, tube } from './solids.js';
 
 const UNDER = '#232527';       // what is under a floor
 const LIT = [0, 0, 1], LAMP = [0, 1, 0], PLAIN = [0, 0, 0];
@@ -315,23 +315,39 @@ export const RAIL_MODELS = {
 
 // One car's flat faces, collected; `out` is the side a face looks to, and `soft`, if given, says which way the skin does at a point, for its shading
 function sheets() {
-  const pos = [], col = [], lit = [], part = [], normals = [], colours = new Map();
-  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  const pos = [], col = [], lit = [], part = [], normals = [];
   return {
     face(points, colour, out, light = PLAIN, does = 0, soft = null) {
-      if (!colours.has(colour)) colours.set(colour, new THREE.Color(colour));
-      const k = colours.get(colour), d = [does].flat(), turned = new Map(points.map((p) => [p, soft ? soft(p) : PLAIN]));
-      for (let i = 1; i + 1 < points.length; i++) {
-        let [p, q, r] = [points[0], points[i], points[i + 1]];
-        a.set(...p); b.set(...q).sub(a); c.set(...r).sub(a); b.cross(c);
-        if (b.lengthSq() < 1e-12) continue;
-        if (b.x * out[0] + b.y * out[1] + b.z * out[2] < 0) [q, r] = [r, q];
-        pos.push(...p, ...q, ...r);
-        normals.push(...turned.get(p), ...turned.get(q), ...turned.get(r));
-        for (let n = 0; n < 3; n++) { col.push(k.r, k.g, k.b); lit.push(...light); part.push(d[0], d[1] ?? 0, d[2] ?? 0); }
+      const len = points.length;
+      if (len < 3) return;
+      const rgb = colorBytes(colour);
+      const r0 = rgb[0], g0 = rgb[1], b0 = rgb[2];
+      const l0 = Math.round(light[0] * 255), l1 = Math.round(light[1] * 255), l2 = Math.round(light[2] * 255);
+      const d0 = Array.isArray(does) ? does[0] : does;
+      const d1 = Array.isArray(does) ? Math.round((does[1] ?? 0) * 255) : 0;
+      const d2 = Array.isArray(does) ? Math.round((does[2] ?? 0) * 255) : 0;
+      const ox = out[0], oy = out[1], oz = out[2];
+      const p0 = points[0], ax = p0[0], ay = p0[1], az = p0[2];
+      const t0 = soft ? soft(p0) : PLAIN;
+      const n0x = Math.round(127 * t0[0]), n0y = Math.round(127 * t0[1]), n0z = Math.round(127 * t0[2]);
+      let prev = points[1], prevN = soft ? soft(prev) : PLAIN;
+      for (let i = 1; i + 1 < len; i++) {
+        let q = prev, r = points[i + 1], tq = prevN, tr = soft ? soft(r) : PLAIN;
+        prev = r; prevN = tr;
+        const bx = q[0] - ax, by = q[1] - ay, bz = q[2] - az;
+        const cx = r[0] - ax, cy = r[1] - ay, cz = r[2] - az;
+        const nx = by * cz - bz * cy, ny = bz * cx - bx * cz, nz = bx * cy - by * cx;
+        if (nx * nx + ny * ny + nz * nz < 1e-12) continue;
+        if (nx * ox + ny * oy + nz * oz < 0) { const tp = q; q = r; r = tp; const tn = tq; tq = tr; tr = tn; }
+        pos.push(ax, ay, az, q[0], q[1], q[2], r[0], r[1], r[2]);
+        normals.push(n0x, n0y, n0z, Math.round(127 * tq[0]), Math.round(127 * tq[1]), Math.round(127 * tq[2]),
+          Math.round(127 * tr[0]), Math.round(127 * tr[1]), Math.round(127 * tr[2]));
+        col.push(r0, g0, b0, r0, g0, b0, r0, g0, b0);
+        lit.push(l0, l1, l2, l0, l1, l2, l0, l1, l2);
+        part.push(d0, d1, d2, d0, d1, d2, d0, d1, d2);
       }
     },
-    done: () => { const g = finish(pos, col, lit, part), { soft } = g.attributes; normals.forEach((x, i) => { soft.array[i] = Math.round(127 * x); }); return g; },
+    done: () => finishBytes(pos, col, lit, part, normals),
   };
 }
 const sorted = (list) => [...new Set(list.map(mm))].sort((p, q) => p - q);

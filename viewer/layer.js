@@ -9,6 +9,7 @@ export function warmMaterials(group, materials, { instanced = false } = {}) {
   geometry.setAttribute('position', new THREE.Float32BufferAttribute([], 3));
   if (materials.some((m) => !m.flatShading)) geometry.setAttribute('normal', new THREE.Float32BufferAttribute([], 3));
   if (materials.some((m) => m.vertexColors)) geometry.setAttribute('color', new THREE.Uint8BufferAttribute([], 4, true));
+  if (materials.some((m) => m.map)) geometry.setAttribute('uv', new THREE.Float32BufferAttribute([], 2));
   const meshes = materials.map((material) => {
     const mesh = instanced ? new THREE.InstancedMesh(geometry, material, 1) : new THREE.Mesh(geometry, material);
     mesh.frustumCulled = false;
@@ -32,6 +33,11 @@ export function warmMaterials(group, materials, { instanced = false } = {}) {
 // from afar goes by this, where it is too small to see, so that zooming never shows a change: something `size` m large
 // is a pixel at size * pixelsPerMetre() m.
 export const pixelsPerMetre = (camera, height) => camera.projectionMatrix.elements[5] * height / 2;
+
+// Distance (m) at which an object of cross-section `width` and span `length` (m) covers 1 px² of screen
+// area: sqrt(width * length) * pixels. Keeps compact objects at size * pixels while preventing slender
+// poles, masts and arms from staying drawn kilometres past where their thickness is sub-pixel.
+export const cullDistance = (pixels, width, length = width) => Math.sqrt(width * length) * pixels;
 
 // A noise from 0 to 1 in each pixel (Jimenez's interleaved gradient noise): what dissolves is left out
 // where it is above the share that shows.

@@ -65,9 +65,10 @@ const SHADOW_GLSL = /* glsl */`
   ${HEIGHT_GLSL}
   // the share of the sun that reaches a point of the scene on a surface facing n
   float sunReaching(vec3 world, vec3 nWorld) {
-    vec3 n = normalize(mat3(sunFrom) * nWorld), p = (sunFrom * vec4(world, 1.0)).xyz;
-    vec2 off = ${f(OUT * CELL)} * n.xy, at = (p.xy + off) / ${f(CELL)} - 0.5, wide = fwidth(p.xy) / ${f(CELL)};
+    vec3 n = mat3(sunFrom) * nWorld, p = (sunFrom * vec4(world, 1.0)).xyz;
+    vec2 wide = fwidth(p.xy) / ${f(CELL)};
     if (dot(n, sunTowards) <= 0.0) return 1.0;   // turned away, dark anyway
+    vec2 off = ${f(OUT * CELL)} * normalize(n).xy, at = (p.xy + off) / ${f(CELL)} - 0.5;
     vec2 tile = floor(at / ${f(SIDE)});
     ivec2 k = ivec2(tile - sunCorner);
     if (any(lessThan(k, ivec2(0))) || any(greaterThanEqual(k, textureSize(sunTiles, 0)))) return 1.0;
@@ -97,7 +98,7 @@ export function sunShadow(shader) {
     .replace('#include <common>', `#include <common>\n${SHADOW_GLSL}`)
     .replace('#include <lights_fragment_end>', `
       if (sunShade > 0.0)
-        reflectedLight.directDiffuse *= mix(1.0, sunReaching(vCityWorld, (vec4(geometryNormal, 0.0) * viewMatrix).xyz), sunShade);
+        reflectedLight.directDiffuse *= mix(1.0, sunReaching(vCityWorld, cityN), sunShade);
       #include <lights_fragment_end>`);
 }
 

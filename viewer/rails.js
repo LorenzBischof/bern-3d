@@ -10,11 +10,11 @@
 //   their share of the colour instead of flickering stripes. Where two beds overlap (a switch), the
 //   main line's is drawn over the siding's: each line is moved a little towards the camera by its
 //   rank (`railBias`), which changes nothing on the screen but the depth.
-// - the rails are their profile, widened to at least RAIL_PX pixels across and faded into the
-//   ballast's colour by the square root of their real share of that width, as the thin lines of the
+// - the rails are their profile, widened to at least RAIL_PX pixels across and blended over
+//   what lies below by the square root of their real share of that width, as the thin lines of the
 //   street are (Persson's "phone-wire AA"): narrower than a pixel they would break into dashes.
 //   Where their height is less than a pixel they are only their top and two slopes
-//   down to the foot, which look the same. They are left out where they have a tenth of their colour left (farOf).
+//   down to the foot, which look the same. Farther off they fade to their real share and are left out (FAINT).
 // - a street rail is a flat strip blended over whatever lies there (asphalt, paint, grass), its head, groove, lip and
 //   joints averaged over each pixel in the shader. The ground under it is drawn simplified, by up to a pixel, and would
 //   cover it here and there, more so from afar: so it is tested against the ground as if it lay LIFT m or LIFT_PX
@@ -54,8 +54,16 @@ const RAIL_PX = 1.2;
 const NEAR = 60, FADE = 0.25;  // m within which the sleepers are boxes; the share of it they dissolve over
 const MOVE = 6;               // m the camera moves before the boxes are placed again
 const MAX_SLEEPERS = 12000;
-const CHUNK = 1000;           // m, the squares the beds and rails are drawn by (culled by the camera)
-const farOf = (width) => 100 * width / RAIL_PX;   // m a pixel is large from which rails are left out: widened a hundredfold
+const CHUNK = 2000;           // m, the squares the beds and rails are drawn by (culled by the camera)
+// Rails thinner than a pixel are drawn stronger than their real share, or they would be lost at once. From FAINT[0] times
+// widened that is taken back, until at FAINT[1] times (a pixel is 2 m) they have their real share, 3%, and can be left out.
+// In aerial photos, too, only the beds show from there.
+const FAINT = [4, 35];
+const RAIL_GAIN = /* glsl */`
+  float railGain(float widened) {
+    return mix(sqrt(widened), 1.0, smoothstep(${Math.log2(FAINT[0]).toFixed(3)}, ${Math.log2(FAINT[1]).toFixed(3)}, log2(widened)));
+  }`;
+const farOf = (width) => FAINT[1] * width / RAIL_PX;   // m a pixel is large from which rails are left out
 const BED_FAR = 2500;         // m beyond which track beds drop out (ground COVER.Bahn matches TRACK_AREA)
 const STREET = 2;             // the rank of a track in the street (source/swissrails.py)
 // a park's small railway, a funicular's track on ballast with steel sleepers, and one on a steel frame, whose
@@ -294,26 +302,47 @@ function build(list, gauges) {
     // One strip along the run for each profile vertex.
     for (const partRun of railParts(run, lay)) addRail(lay, park, frame, partRun);
   }
-  tops.index = tops.index.concat(grooves);
   const [sides, top, slopes] = faces.map((f) => f.index);
-  rail.index = [sides, top, slopes].flat();
-  const geometry = (attrs, sizes) => {
-    if (!attrs.index.length) return null;
+  const geometry = (attrs, sizes, indexParts) => {
+    const total = indexParts.reduce((s, p) => s + p.length, 0);
+    if (!total) return null;
     const g = new THREE.BufferGeometry();
+    let posArr;
     for (const [name, size] of sizes) {
-      const Attribute = name === 'steel' ? THREE.Uint8BufferAttribute : THREE.Float32BufferAttribute;
-      g.setAttribute(name, new Attribute(attrs[name], size));
+      const Arr = name === 'steel' ? Uint8Array : Float32Array;
+      const arr = new Arr(attrs[name]);
+      if (name === 'position') posArr = arr;
+      g.setAttribute(name, new THREE.BufferAttribute(arr, size));
     }
-    g.setIndex(attrs.position.length / 3 > 65535 ? new THREE.Uint32BufferAttribute(attrs.index, 1) : new THREE.Uint16BufferAttribute(attrs.index, 1));
-    g.computeBoundingSphere();
+    const IndexArr = posArr.length / 3 > 65535 ? Uint32Array : Uint16Array;
+    const idx = new IndexArr(total);
+    let at = 0;
+    for (const partIdx of indexParts) { idx.set(partIdx, at); at += partIdx.length; }
+    g.setIndex(new THREE.BufferAttribute(idx, 1));
+    // exact same bounding sphere as BufferGeometry.computeBoundingSphere without per-vertex Vector3 calls
+    let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (let i = 0; i < posArr.length; i += 3) {
+      const x = posArr[i], y = posArr[i + 1], z = posArr[i + 2];
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+    }
+    const cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5, cz = (minZ + maxZ) * 0.5;
+    let r2 = 0;
+    for (let i = 0; i < posArr.length; i += 3) {
+      const dx = posArr[i] - cx, dy = posArr[i + 1] - cy, dz = posArr[i + 2] - cz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > r2) r2 = d2;
+    }
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(cx, cy, cz), Math.sqrt(r2));
     return g;
   };
   return {
-    bed: geometry(bed, [['position', 3], ['track', 2], ['line', 2]]),
-    rail: geometry(rail, [['position', 3], ['widen', 3], ['steel', 1]]),
+    bed: geometry(bed, [['position', 3], ['track', 2], ['line', 2]], [bed.index]),
+    rail: geometry(rail, [['position', 3], ['widen', 3], ['steel', 1]], [sides, top, slopes]),
     near: [0, sides.length + top.length],
     far: [sides.length, top.length + slopes.length],
-    street: geometry(tops, [['position', 3], ['widen', 2], ['across', 2]]),
+    street: geometry(tops, [['position', 3], ['widen', 2], ['across', 2]], [tops.index, grooves]),
   };
 }
 
@@ -388,30 +417,32 @@ function bedMaterial(stones, context) {
 function railMaterial(context, viewport) {
   const m = material('rails-rail', context, (shader) => {
     Object.assign(shader.uniforms, { railSteel: { value: new THREE.Color(STEEL) }, railRustColour: { value: new THREE.Color(RUST) },
-      railBallast: { value: new THREE.Color(TRACK_AREA) }, railViewport: viewport });
+      railViewport: viewport });
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
         attribute vec3 widen;
         attribute float steel;
         uniform float railViewport;
-        varying float vRailSteel, vRailShare;`)
+        varying float vRailSteel, vRailShare;${RAIL_GAIN}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         // a pixel's size here, and the rail widened to RAIL_PX of them across
         float railPixel = 2.0 * max(-(modelViewMatrix * vec4(position, 1.0)).z, 1e-3) / (projectionMatrix[1][1] * railViewport);
         float railNarrow = steel > 9.5 ? ${NARROW.toFixed(2)} : 1.0;   // a small railway's
         float railWiden = max(1.0, ${RAIL_PX.toFixed(2)} * railPixel / (${RAIL.head.toFixed(3)} * railNarrow));
         transformed.xy += widen.xy * widen.z * (railWiden - 1.0);
-        vRailShare = inversesqrt(railWiden);
+        vRailShare = railGain(railWiden) / railWiden;
         vRailSteel = mod(steel, 10.0);
         railBias = 1e-4;`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
-        uniform vec3 railSteel, railRustColour, railBallast;
+        uniform vec3 railSteel, railRustColour;
         varying float vRailSteel, vRailShare;`)
       .replace('#include <color_fragment>', `
-        // 0 rust, 1 steel, fading into the ballast
-        diffuseColor.rgb = mix(railBallast, mix(railRustColour, railSteel, vRailSteel), vRailShare);`);
+        // 0 rust, 1 steel, blended over what lies below: not ballast everywhere, as on a bridge without its bed far off
+        diffuseColor = vec4(mix(railRustColour, railSteel, vRailSteel), vRailShare);`);
   });
+  m.transparent = true;
+  m.forceSinglePass = true;
   m.side = THREE.DoubleSide;   // the profile's faces aren't wound alike
   return m;
 }
@@ -429,16 +460,16 @@ function streetMaterial(context, viewport) {
         attribute vec2 widen, across;
         uniform float railViewport;
         varying float vRailAcross, vRailGroove, vRailGain;
-        varying vec3 vRailUp;`)
+        varying vec3 vRailUp;${RAIL_GAIN}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         vec3 railEye = (modelViewMatrix * vec4(position, 1.0)).xyz;
         float railPixel = 2.0 * max(-railEye.z, 1e-3) / (projectionMatrix[1][1] * railViewport);
-        // at least RAIL_PX pixels of the rail's own width, and as much stronger as the root of what that adds
+        // at least RAIL_PX pixels of the rail's own width, and stronger by railGain
         float railWiden = max(1.0, ${RAIL_PX.toFixed(2)} * railPixel / ${f(G.head + inner)});
         transformed.xy += widen * across.x * (railWiden - 1.0);
         vRailAcross = across.x * railWiden;
         vRailGroove = across.y;
-        vRailGain = sqrt(railWiden);
+        vRailGain = railGain(railWiden);
         vRailUp = normalize(normalMatrix * vec3(0.0, 0.0, 1.0));
         float railRise = max(dot(vRailUp, normalize(-railEye)), 0.06);
         railBias = min(max(${LIFT.toFixed(2)}, ${LIFT_PX.toFixed(1)} * railPixel) / (railRise * length(railEye)), 0.1);`);
@@ -522,6 +553,7 @@ export function createRails({ url, frame, query = '', shade, extend, invalidate,
   const concrete = new THREE.Color(SLEEPER), steelSleeper = new THREE.Color(STEEL_SLEEPER);
   sleepers.setColorAt(0, concrete);   // before its shader is compiled
   sleepers.count = 0;
+  sleepers.visible = false;
   sleepers.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   sleepers.frustumCulled = false;
   sleepers.userData.outside = true;
@@ -541,12 +573,17 @@ export function createRails({ url, frame, query = '', shade, extend, invalidate,
     group.matrix.copy(frame).multiply(new THREE.Matrix4().makeTranslation(data.head.origin[0], data.head.origin[1], 0));
     inverse.copy(group.matrix).invert();
     const all = runs(data);
+    await slice();
     // the switches, but for the trams' in the street, whose grooves run through each other, and dual-gauge ones
     const taken = (run) => run.rank !== STREET && run.rank !== FRAME && run.gauge !== 0xff;
     const single = switches(all, (run) => layout(gauges, run.gauge), taken);
+    await slice();
     // by chunk, of each run's first point, and the runs' segments in a grid for the sleepers
     const chunks = new Map();
-    for (const run of [...all, ...single]) {
+    const combined = [...all, ...single];
+    for (let r = 0; r < combined.length; r++) {
+      if ((r & 63) === 0) await slice();
+      const run = combined[r];
       const key = `${Math.floor(run.p[0] / CHUNK)},${Math.floor(run.p[1] / CHUNK)}`;
       if (!chunks.has(key)) chunks.set(key, []);
       chunks.get(key).push(run);
@@ -579,10 +616,13 @@ export function createRails({ url, frame, query = '', shade, extend, invalidate,
       const bedMesh = make(bed, materials.bed, 'bed');
       const railMesh = make(rail, materials.rail, 'rails');
       const streetMesh = make(street, materials.street, 'street');
-      const sphere = new THREE.Sphere();
+      const box = new THREE.Box3();
       const own = [bedMesh, railMesh, streetMesh].filter(Boolean);
-      own.forEach((m, i) => (i ? sphere.union(m.geometry.boundingSphere) : sphere.copy(m.geometry.boundingSphere)));
-      chunkMeshes.push({ bed: bedMesh, rail: railMesh, near, far, street: streetMesh, sphere });
+      own.forEach((m, i) => {
+        m.geometry.computeBoundingBox();
+        if (i) box.union(m.geometry.boundingBox); else box.copy(m.geometry.boundingBox);
+      });
+      chunkMeshes.push({ bed: bedMesh, rail: railMesh, near, far, street: streetMesh, box });
     }
     group.add(...meshes);
     group.updateMatrixWorld(true);
@@ -630,6 +670,7 @@ export function createRails({ url, frame, query = '', shade, extend, invalidate,
       sleepers.setMatrixAt(n, m4.compose(t.set(x, y, z), q.setFromAxisAngle(zAxis, turn), s.set(length, hill ? STEEL_DUTY : 1, 1)));
     });
     sleepers.count = found.length;
+    sleepers.visible = found.length > 0;
     if (found.length) {
       sleepers.instanceMatrix.clearUpdateRanges();
       sleepers.instanceMatrix.addUpdateRange(0, 16 * found.length);
@@ -650,7 +691,7 @@ export function createRails({ url, frame, query = '', shade, extend, invalidate,
       camLocal.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(inverse);
       const pixels = pixelsPerMetre(camera, height), detail = RAIL.height * pixels;
       for (const c of chunkMeshes) {
-        const d = c.sphere.distanceToPoint(camLocal);
+        const d = c.box.distanceToPoint(camLocal);
         if (c.bed) c.bed.visible = d < BED_FAR;
         if (c.rail) {
           c.rail.visible = d < farOf(RAIL.head) * pixels;

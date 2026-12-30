@@ -20,22 +20,30 @@ const gains = new WeakMap();
 function gainOf(path) {
   let gain = gains.get(path);
   if (!gain) {
-    gain = new Float32Array(Math.max(2, Math.ceil(path.dist.at(-1)) + 1));
-    for (let d = 0; d < gain.length; d++) {
-      pointAt(path, d, A);
-      pointAt(path, d - WINDOW, B);
-      gain[d] = Math.hypot(A.x - B.x, A.y - B.y) / WINDOW;
-    }
+    gain = new Float32Array(Math.max(2, Math.ceil(path.dist.at(-1)) + 1)).fill(-1);
     gains.set(path, gain);
   }
   return gain;
 }
+function sampleGain(path, gain, d) {
+  let v = gain[d];
+  if (v < 0) {
+    pointAt(path, d, A);
+    pointAt(path, d - WINDOW, B);
+    v = gain[d] = Math.hypot(A.x - B.x, A.y - B.y) / WINDOW;
+  }
+  return v;
+}
 export function followable(path, front, length) {
   const gain = gainOf(path), last = gain.length - 1;
-  const at = (d) => { const x = Math.max(0, Math.min(last, d)), i = Math.min(last - 1, Math.floor(x)); return gain[i] + (gain[i + 1] - gain[i]) * (x - i); };
+  const at = (d) => {
+    const x = Math.max(0, Math.min(last, d)), i = Math.min(last - 1, Math.floor(x));
+    const g0 = sampleGain(path, gain, i), g1 = sampleGain(path, gain, i + 1);
+    return g0 + (g1 - g0) * (x - i);
+  };
   const from = front - length - 2, to = front + 3 + WINDOW / 2;
   let least = Math.min(at(from), at(to));
-  for (let d = Math.max(0, Math.ceil(from)); d <= to && d <= last; d++) least = Math.min(least, gain[d]);
+  for (let d = Math.max(0, Math.ceil(from)); d <= to && d <= last; d++) least = Math.min(least, sampleGain(path, gain, d));
   return smooth((least - 0.3) / 0.25);
 }
 

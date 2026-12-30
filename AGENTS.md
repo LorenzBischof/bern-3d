@@ -13,16 +13,22 @@ moves.
   and discontinuities. See viewer/rails.js for flat faces and a byte attribute
   holding small integer codes. Compare the expanded triangles, attributes and
   bounds before and after a geometry optimization.
-- Profile large texture uploads. See viewer/trees.js for decoding atlases with
-  ImageBitmapLoader, including orientation, premultiplication and fallback.
-  Check transparent edges, normals and distant mip levels.
+- Profile large texture uploads and free CPU backing once uploaded. See
+  viewer/trees.js for decoding atlases with ImageBitmapLoader, closing
+  ImageBitmaps right after `renderer.initTexture()` (with a
+  `webglcontextrestored` reload), orientation, premultiplication and fallback.
+  Keep tile and asset caches bounded on phones (`pointer: coarse` in
+  viewer/city.js), staying above the active view's working set so replay pans
+  don't thrash. Check transparent edges, normals and distant mip levels.
 - Measure the added requests, bytes, calls and triangles. Run tools/startup.mjs
   cold and tools/shots.mjs --frames=90 on the same views before and after.
   Include rotation and zoom both ways while new tiles arrive. Check the slowest
   frames and how many were loading. A tile outside the first view can cover the
   next turn. Verify parent coverage before changing sibling requests.
 - Compare fixed shots with hold, including close and distant views of the
-  addition. Repeat unchanged controls for noise. Run tools/smoke.mjs and
+  addition. Look at the difference pictures (red on grey: tools/shots.mjs
+  --compare=DIR, tools/gpu-check.mjs) first, then at both pictures where they
+  are red: side by side alone, small changes are missed. Repeat unchanged controls for noise. Run tools/smoke.mjs and
   keep software rendering working for CI. Use hardware for timing claims.
 - Before pushing a change to viewer/, build/ or tiles/ from a machine with a GPU,
   run tools/gpu-check.mjs (docs/development.md, "Before pushing, on a GPU"). Look at the
@@ -38,8 +44,24 @@ moves.
   makes the layer, the build, or the viewer. Measure it in the data, or colour
   the suspect part in the shader. If a fix didn't help, take it out before
   trying the next.
-- Take out what didn't help before you commit, and what will need attention
-  again with every new object.
+- Fix classes of problems generally, not one instance at a time: put shared
+  solutions in a common helper or default (like `cullDistance` or `warmMaterials`
+  in `viewer/layer.js`) so other layers and future objects get them automatically
+  and the same mistake doesn't repeat. Take out what didn't help before you
+  commit, and what will need attention again with every new object.
+- Leave the tools and instructions better than you found them: when a script
+  fails, needs a workaround, or takes several tries to get right, fix small
+  issues directly or add a short, durable rule that steers future work in the
+  right direction — file a GitHub issue for larger improvements so the current
+  task stays focused. Keep docs and rules simple and current — no changelogs
+  or history. Use your judgement on engineering and workflow choices — test
+  assumptions with small prototypes or measurements when you can to ground the
+  call — and note the decisions in your final summary; ask only when a trade-off
+  materially changes what the user gets.
+- When you spot something out of scope while working — extra detail in a
+  datasource, a visual or performance issue, an untested improvement, or a
+  feature idea — file a GitHub issue with what you saw rather than dropping it
+  (small adjacent fixes can still go in directly).
 
 ## Working with the sources
 
@@ -78,7 +100,16 @@ moves.
 - Avoid drawing the scene a second time, for reflections or refraction. In a city
   that multiplies the cost of every frame.
 - Compile new materials ahead, on a mesh with the same attributes and instancing as
-  the real one (viewer/layer.js). Otherwise the shader is compiled again at first use.
+  the real one (viewer/layer.js), including rare late-loading shaders such as
+  textured sculptures. Keep the warmed material alive when disposing per-tile
+  materials, or three.js drops the program and stalls panning on `gl.linkProgram`.
+- Keep `gl_FragDepth` to close-range intersections only (like `SINGLE_TO` in
+  viewer/trees.js). Writing `gl_FragDepth` disables hardware Early-Z/Hi-Z on
+  the GPU, which multiplies fragment cost on overdrawn layers.
+- Keep camera motion smooth ahead of live simulation: while the camera moves,
+  throttle or defer non-camera work (`MOVE_STEP_S` in viewer/transit.js,
+  post-preview `parseQueue.maxJobs` in viewer/city.js) rather than dropping or
+  stalling frames.
 - For anything on rails or roads, take pictures along the whole route from
   just above it, and measure what reaches into the vehicles' space. A few chosen
   views miss most faults.
@@ -96,11 +127,15 @@ still shows. Compare against the scene with the reduction turned off, at several
 heights and over small zoom steps. When speed and this goal conflict, look for
 cheaper work per object first.
 
-- Cull by 3D distance to a chunk's bounding box or sphere (`box.distanceToPoint`
-  / `sphere.distanceToPoint`), never 2D plan distance: zooming straight up leaves
-  XY distance near zero. Scale cutoffs to the object's size (small details like
-  poles, signal boxes or miniature vehicles cull much closer than trains or
-  buildings) and hide chunks whose active instance count reaches zero.
+- Cull by 3D distance to a chunk's bounding box (`box.distanceToPoint`), never
+  2D plan distance (zooming straight up leaves XY distance near zero) or loose
+  bounding spheres on large chunks. Compute cutoffs with
+  `cullDistance(pixels, width, length)` in `viewer/layer.js` (projected area
+  `sqrt(width * length) * pixels`, not raw length alone, so slender poles,
+  masts and arms don't stay drawn kilometres past where they're invisible) and
+  hide chunks whose active instance count reaches zero. Things side by side, like
+  the rails of a yard, show from farther than one alone: before moving a cutoff in,
+  compare pictures with the layer forced on, by day and at night.
 - Give detailed repeated objects a coarse LOD or impostor for mid/far distances
   (coarse vehicle hulls in viewer/vehicles.js & viewer/transit.js, 1-face rail
   ribbons in viewer/rails.js, flat impostors in viewer/trees.js). Use hysteresis
@@ -110,7 +145,11 @@ cheaper work per object first.
 - Give expensive fragment work a distant fast path: when detail textures, foam
   patterns or per-light loops become sub-pixel, smoothly blend to a cheap fallback
   (baked coarse irradiance in viewer/lamps.js, the foam's even share in
-  viewer/water.js) and branch past the expensive loop once blended out.
+  viewer/water.js) and branch past the expensive loop once blended out. Extra
+  samplers and registers in shared outdoor shaders slow daytime frames too even
+  behind `if (uniform > 0.0)` guards; give distant layers a separate lean shader
+  (`farOnly` in viewer/lamps.js) rather than compiling every close-up feature
+  into them.
 - Keep 3D Tiles `geometricError` ladders balanced in build/ so high-altitude
   views can stay on coarse overview/preview tiles instead of pulling dense detail
   tiles (build/land.mjs, build/build.mjs). Bake or drop sub-pixel markings and
@@ -124,8 +163,16 @@ cheaper work per object first.
   with heat, other work and tiles still arriving, and GitHub's runners differ
   from each other by more than most improvements. If the runs of one version
   differ as much as the two versions do, there is no result.
-- Phones are usually limited by JavaScript, computers by pixels. Measure on both,
-  with the page in the foreground.
+- Phones are usually limited by JavaScript, draw calls and memory in daylight
+  and by pixels at night; computers are usually limited by pixels. Measure on
+  both, with the page in the foreground. On Linux, headless Chrome can pace
+  `requestAnimationFrame` at 30 Hz (33.3 ms), which hides GPU changes in raw
+  frame intervals: judge desktop GPU time with `EXT_disjoint_timer_query_webgl2`
+  (`tools/gpu-check.mjs`) and JS time, and check real frame pacing and free
+  memory on a phone.
+- Isolate bottlenecks before tuning: measure each layer's ceiling by turning it
+  off (ablation) and test individual shader changes on their own, rather than
+  judging a whole branch at once.
 - Heat slows a phone down more than most changes speed it up. Measure the power with
   tools/power.mjs (docs/development.md, "Power and heat on a phone"), first with the
   thing left out: that is the most a change to it can save. What draws nothing new

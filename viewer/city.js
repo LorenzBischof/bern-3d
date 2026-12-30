@@ -9,7 +9,7 @@
 // north, height above the sea, z up) to it. `extend(shader, layer)`, if given, changes the
 // materials' shaders further (haze, rain, headlights); the ground's fragment shader has its point in
 // the scene as `vCityWorld`, before the earth's curve.
-import { DITHER } from './layer.js';
+import { DITHER, warmMaterials } from './layer.js';
 import { retryFailedTiles } from './retry.js';
 import { fetchAgain } from './fetch.js';
 import * as THREE from 'three';
@@ -139,9 +139,9 @@ export function outdoors(shader) {
   curveProjection(shader);
 }
 
-function outdoorsLit(shader) {
+function outdoorsLit(shader, farOnly = false) {
   outdoors(shader);
-  streetLight(shader);
+  streetLight(shader, farOnly);
 }
 
 // Lit by the sun and the sky alone, as the buildings.
@@ -165,9 +165,9 @@ function outdoorAmbient(shader) {
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', '#include <common>\nuniform vec3 citySky, cityGround;\nuniform float citySun;')
     .replace('#include <lights_fragment_maps>', `
+      // not made a unit again: a tree impostor's normal is shorter where its leaves spread (trees.js)
+      vec3 cityN = ( vec4( geometryNormal, 0.0 ) * viewMatrix ).xyz;
       #if defined( RE_IndirectDiffuse )
-        // not made a unit again: a tree impostor's normal is shorter where its leaves spread (trees.js)
-        vec3 cityN = ( vec4( geometryNormal, 0.0 ) * viewMatrix ).xyz;
         iblIrradiance += mix( cityGround, citySky, 0.5 + 0.5 * cityN.y ) * PI;
       #endif`)
     .replace('#include <lights_fragment_end>', `
@@ -267,15 +267,18 @@ class CityTiles extends TilesRenderer {
   }
 }
 
-// Once the first tiles have dissolved in, the trees in view, the street lamps and the sun's shadows are asked for
-// alongside the preview's other tiles: they are small beside those, and missed more. The other trees, the full
-// pictures, the tracks and the vehicles wait for the preview at FIRST_ERROR_TARGET (firstView), or FIRST_VIEW_WAIT if it
-// stalls. The page can fetch the tileset alongside the modules and pass the response in as tileset.
+// Once the first tiles have dissolved in, the trees in view, the sun's shadows and (at night) the street
+// lighting are asked for alongside the preview's other tiles. Full trees wait for the preview (firstView),
+// while secondary details (tracks, signals, 3D lamp poles/heads, and transit vehicles) wait until the initial
+// view's sharp ground & houses tiles are in (sharpView, capped at SHARP_VIEW_WAIT after firstView).
 const FIRST_VIEW_WAIT = 20000;   // ms
+const SHARP_VIEW_WAIT = 4000;    // ms after firstView
 export function createCity({ url, tileset, frame = FRAME, hide = new Set(), camera, renderer, invalidate, extend }) {
-  let viewIn;
+  let viewIn, sharpIn;
   const firstView = new Promise((done) => { viewIn = done; });
   setTimeout(viewIn, FIRST_VIEW_WAIT);
+  const sharpView = new Promise((done) => { sharpIn = done; });
+  firstView.then(() => setTimeout(sharpIn, SHARP_VIEW_WAIT));
   let firstTilesIn;
   const firstTiles = new Promise((done) => { firstTilesIn = done; });
   firstView.then(firstTilesIn);   // the same timeout if no tiles arrive
@@ -294,15 +297,15 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   trees.loaded.catch((e) => console.warn(`no trees: ${e.message}`));
   // the railway tracks, lit and curved as the ground (rails.js)
   const rails = createRails({ url: new URL('rails.bin', base).href, query: VERSION || base.search, frame, extend, invalidate,
-    shade: outdoorsLit, after: firstView });
+    shade: outdoorsLit, after: sharpView });
   rails.loaded.catch((e) => console.warn(`no rails: ${e.message}`));
-  // the street lamps, lit and curved as the rest (lamps.js)
+  // the street lamps: night street lighting comes at firstTiles, 3D poles/heads wait for sharpView
   const lamps = createLamps({ url: new URL('lamps.bin', base).href, query: VERSION || base.search, frame, extend, invalidate,
-    shade: outdoors, after: firstTiles });
+    shade: outdoors, after: firstTiles, detailAfter: sharpView });
   lamps.loaded.catch((e) => console.warn(`no lamps: ${e.message}`));
   // the traffic signals, lit and curved as the rest (signals.js)
   const signals = createSignals({ url: new URL('signals.bin', base).href, query: VERSION || base.search, frame, extend, invalidate,
-    shade: outdoorsLit, after: firstView });
+    shade: outdoorsLit, after: sharpView });
   signals.loaded.catch((e) => console.warn(`no signals: ${e.message}`));
   // the buildings' shadows by day (sun.js)
   const sunShadows = createSunShadows({ url: new URL('shadows/', base).href, query: VERSION || base.search, frame, renderer,
@@ -318,6 +321,13 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   const ground = new Set();
   const tiles = new CityTiles(url);
   tiles.errorTarget = FIRST_ERROR_TARGET;
+  // On phones/tablets, bound cached off-screen tiles below the 300–400 MB default so panning doesn't exhaust memory.
+  if (typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches) {
+    tiles.lruCache.minBytesSize = 200 * 1024 * 1024;
+    tiles.lruCache.maxBytesSize = 260 * 1024 * 1024;
+    tiles.lruCache.minSize = 260;
+    tiles.lruCache.maxSize = 380;
+  }
   // the tiles' buffers are compressed (KHR_meshopt_compression) and decoded off the main thread
   MeshoptDecoder.useWorkers(2);
   tiles.manager.addHandler(/\.glb$/, new GLTFLoader(tiles.manager).setMeshoptDecoder(MeshoptDecoder));
@@ -352,7 +362,10 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
     stale = true;
     invalidate();
   });
-  tiles.addEventListener('dispose-model', ({ scene }) => scene.traverse((o) => ground.delete(o)));
+  tiles.addEventListener('dispose-model', ({ scene }) => scene.traverse((o) => {
+    ground.delete(o);
+    if (o.isMesh && o.userData.layer === 'sculptures') o.material.dispose();
+  }));
   tiles.addEventListener('load-tileset', () => {
     parkDoors.load(tiles.root?.extras?.parkDoors);
     invalidate();
@@ -382,7 +395,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   // the tileset or tiles for the view as it is still to load or dissolve in (loadProgress is 1
   // before the tileset itself has come)
   const tilesLoading = () => !tiles.root || tiles.loadProgress < 1 || (revealStart !== null && reveal.value < 1);
-  let extrasIn = false, sharpened = false;
+  let extrasIn = false, sharpened = false, sharpQueued = false, sharpDone = false;
   Promise.allSettled([trees.loaded, rails.loaded, lamps.loaded, signals.loaded]).then(() => { extrasIn = true; invalidate(); });
   const seen = new THREE.Matrix4(), seenProjection = new THREE.Matrix4(), size = new THREE.Vector2(), seenSize = new THREE.Vector2();
   const viewChanged = () => {
@@ -403,9 +416,13 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   const warmBuildings = warmGeometry.clone().deleteAttribute('normal');
   const warmMap = Object.assign(new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1), { colorSpace: THREE.SRGBColorSpace, needsUpdate: true });
   const warmTextured = warmGeometry.clone().setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(6), 2));
-  const warm = [...Object.entries(materials), ['sculptures', textured(warmMap)]].map(([layer, m]) =>
+  const warmSculpture = textured(warmMap);
+  const warm = [...Object.entries(materials), ['sculptures', warmSculpture]].map(([layer, m]) =>
     Object.assign(new THREE.Mesh(layer === 'buildings' ? warmBuildings : layer === 'sculptures' ? warmTextured : warmGeometry, m), { visible: false }));
   tiles.group.add(...warm);
+  // Compile the textured sculpture shader on the first frame and keep its material alive so
+  // panning into the old town never stalls on gl.linkProgram (even after tile eviction).
+  const retireSculpture = warmMaterials(tiles.group, [warmSculpture]);
   // the trees are placed in the scene, worked out in double precision (trees.js), not in the
   // tiles' frame, which this holder takes off again
   const treesHolder = new THREE.Group();
@@ -420,18 +437,25 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
     // Before a frame is drawn, with the camera's matrices up to date: which squares to draw and
     // load. True while the first tiles dissolve in, so that the frames keep coming.
     update() {
+      retireSculpture();
       if (viewChanged() || stale) {
         stale = false;
         tiles.setResolutionFromRenderer(camera, renderer);
         tiles.update();
+        if (sharpened) sharpQueued = true;
       }
       // the first view in, or but for tiles that failed: everything else may come, and the view sharpens
       if (!sharpened && !tilesLoading() && (tiles.visibleTiles.size || !failed.pending)) {
         sharpened = true;
         viewIn();
+        // Keep initial preview parsing fast, then match MeshoptDecoder's 2 workers so panning doesn't burst 5 GLBs onto one frame.
+        tiles.parseQueue.maxJobs = 2;
         tiles.errorTarget = ERROR_TARGET;
         stale = true;
         invalidate();
+      } else if (sharpened && sharpQueued && !sharpDone && !tilesLoading()) {
+        sharpDone = true;
+        sharpIn();
       }
       this.waterMoving = water.update();
       const height = size.y;   // from viewChanged()
@@ -451,6 +475,8 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
     get loading() { return tilesLoading() || failed.pending || !sharpened || !extrasIn || trees.loading || lamps.loading || sunShadows.loading; },
     // when the first view's tiles are in (or FIRST_VIEW_WAIT has passed)
     firstView,
+    // when the initial view's sharp ground & houses tiles are in (or SHARP_VIEW_WAIT after firstView)
+    sharpView,
     tiles,
     water,
     trees,

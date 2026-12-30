@@ -87,7 +87,7 @@ without a GPU, such as a CI runner:
 ```sh
 nix develop -c node tools/shots.mjs --serve=public before                 # the views in its VIEWS
 # make the change and build again, then
-nix develop -c node tools/shots.mjs --serve=public after
+nix develop -c node tools/shots.mjs --serve=public after --compare=before   # and what differs, in red on grey
 nix develop -c node tools/shots.mjs --serve=public out \
   street='cam=1330,60,290,1140,10,345&time=12:00&weather=none&transit=off'
 ```
@@ -110,16 +110,19 @@ says what it checks); CI runs it after each build:
 nix develop -c node tools/smoke.mjs public
 ```
 
-To test motion after a shot, add `--frames=90`. Each of four runs draws that many frames at
-normal browser pacing, standing still, turning 90 degrees, then zooming in eightfold and out again
+To test motion after a shot, add `--frames=90`. Each of five runs draws that many frames at
+normal browser pacing, standing still, panning sideways, turning 90 degrees, then zooming in eightfold and out again
 (within the controls' limits). Damping stays on and tiles stream throughout. The report includes
 draws and triangles across all passes, mean, 95th percentile and worst frame interval in ms, and
 how many frames spent loading. In software it counts work over at most three frames per run and
-skips timing. Add `--replay` to repeat all four motions on the same page from the original
-camera position. Compare the first turn and zoom with the repeat to isolate first-use costs.
+skips timing. Add `--replay` to repeat all five motions on the same page from the original
+camera position. Compare the first pan, turn and zoom with the repeat to isolate first-use costs.
 Check the loading counts on both passes, since tiles can still arrive or leave the cache.
-On a phone, open the test page in the foreground first and pass its URL and
-`--cdp=http://localhost:9222` as for startup below.
+On a phone, open one fresh tab in the foreground, pass its URL and `--cdp=http://localhost:9222`
+(with `adb forward tcp:9222 localabstract:chrome_devtools_remote`), and close the tab when done
+rather than reloading in place (see "Power and heat on a phone" below). On Linux, headless Chrome
+can cap `requestAnimationFrame` at 30 Hz (33.3 ms), so use `tools/gpu-check.mjs` (GPU timer
+queries + JS time) for desktop GPU timing.
 
 ```sh
 nix develop -c node tools/shots.mjs --serve=public out --gpu --frames=90 'live=time=12:00&weather=none'
@@ -180,8 +183,8 @@ node tools/gpu-check.mjs
 It builds the working tree and the commit it left `origin/main` at, both with `tiles/made/` as it is here
 (so it doesn't show what a change to `source/` does), and runs the smoke test,
 takes pictures before and after with what differs in red, and measures by turns the time per
-frame of the GPU and of JavaScript, a flight with tiles arriving and the cold start. Three laps round
-the same places show whether what the page holds goes on growing. It fails on
+frame of the GPU and of JavaScript, a flight and a pan with tiles arriving, the pan again with
+them in, and the cold start. Three laps round the same places show whether what the page holds goes on growing. It fails on
 errors and on what is more than 25% slower beyond the spread of its runs, and warns from 10%.
 Pictures that differ never fail: look at them and say whether the change is meant.
 

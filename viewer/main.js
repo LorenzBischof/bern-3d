@@ -167,7 +167,7 @@ window.bern3d = { renderer, camera, controls, city, transit, rain, invalidate, g
 
 const status = document.getElementById('status');
 const share = document.getElementById('share');
-let resetCopied;
+let resetCopied, firstShown = false;
 // a tick in the button, and the words for a screen reader
 function showCopied(copied) {
   share.classList.toggle('copied', copied);
@@ -195,7 +195,7 @@ share.onclick = async () => {
 };
 for (const trouble of ['load-retry', 'load-error']) {
   city.tiles.addEventListener(trouble, () => {
-    if (!status.hidden) status.textContent = 'Could not load the map. Retrying…';
+    if (!firstShown) status.textContent = 'Could not load the map. Retrying…';
   });
 }
 document.addEventListener('visibilitychange', () => {
@@ -239,11 +239,22 @@ function draw(time) {
   const changed = !over && (dirty || revealing || moving || switched || city.waterMoving || pick.pending), raining = rain.visible();
   // A draw can expose moving water. Check again next frame. Live traffic
   // can enter the view even when no vehicle is currently visible.
-  if (changed || moving || raining || city.loading || (transit && !hold)) requestFrame();
+  if (changed || moving || raining || city.loading || transit?.loading || (transit && !hold)) requestFrame();
   // without it, the traffic signals in view need only a look each second
   else if (!hold && city.signals.inView) {
     clearTimeout(tick);
     tick = setTimeout(requestFrame, 1000 - now().getMilliseconds());
+  }
+  if (!firstShown && city.tiles.visibleTiles.size) {
+    firstShown = true;
+    status.textContent = 'Loading Bern…';
+    pick.at(new THREE.Vector2(), () => {});   // compiles its shader before the first touch
+    share.hidden = false;
+  }
+  if (!status.hidden && firstShown && city.tiles.root && !city.loading && !transit?.loading) {
+    status.hidden = true;
+    // a build of a few squares (docs/local-preview.md)
+    document.getElementById('preview').hidden = !city.tiles.root.extras?.area;
   }
   if (!(changed || moving || switched || raining)) return;
   dirty = false;
@@ -261,11 +272,4 @@ function draw(time) {
   output.render(renderer, null, picture);
   if (bare) still.over();
   if (raining) rain.draw(renderer, camera, performance.now(), controls.target);
-  if (!status.hidden && city.tiles.visibleTiles.size) {
-    status.hidden = true;
-    pick.at(new THREE.Vector2(), () => {});   // compiles its shader before the first touch
-    share.hidden = false;
-    // a build of a few squares (docs/local-preview.md)
-    document.getElementById('preview').hidden = !city.tiles.root.extras?.area;
-  }
 }

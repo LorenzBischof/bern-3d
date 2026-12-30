@@ -13,14 +13,16 @@
 // It draws in software unless --gpu is given: slower, but it works on a machine
 // without a GPU, such as a CI runner. A view takes half a minute or more so. The sun, the water and the vehicles
 // stop for a shot with hold, as in the default views. For a phone use --cdp as in startup.mjs.
+// --compare=DIR, with an earlier run's pictures, also makes NAME-difference.png: the new one in grey, red where it differs.
 // --frames=N exercises the controls after the shot. Software counts draws without timing.
 // Every picture is taken, also of a view that hasn't loaded after --timeout (900 s) or logs errors,
 // but then it exits 1. --json=PATH writes how each view went: { name, ready, seconds, errors }.
 // $CHROME names the browser (default: chromium). Needs Node 22 or later, for WebSocket.
 import { waitLoaded } from './readiness.mjs';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { openPage, rendererOf, serve, sleep, unlessLost } from './chrome.mjs';
+import { difference } from './difference.mjs';
 import { options, viewport } from './options.mjs';
 
 const VIEWS = {
@@ -55,7 +57,7 @@ const HOLD = `new Promise((done) => {
 
 // Run in the page, after the screenshot, at the browser’s normal frame rate.
 async function measure(count, replay) {
-  const { renderer: { info }, invalidate, controls, city } = bern3d;
+  const { renderer: { info }, invalidate, camera, controls, city } = bern3d;
   const reset = info.autoReset;
   const frame = () => new Promise(resolve => { invalidate(); requestAnimationFrame(resolve); });
   const results = [];
@@ -63,11 +65,23 @@ async function measure(count, replay) {
   await frame();
   info.autoReset = false;
   async function run(prefix) {
-    for (const motion of ['still', 'rotate', 'zoom in', 'zoom out']) {
+    for (const motion of ['still', 'pan', 'rotate', 'zoom in', 'zoom out']) {
       info.reset();
       const times = [];
       let loading = 0, last = performance.now();
+      let panX = 0, panZ = 0;
+      if (motion === 'pan') {
+        const dx = controls.target.x - camera.position.x, dz = controls.target.z - camera.position.z;
+        const len = Math.hypot(dx, dz) || 1;
+        const step = Math.min(camera.position.distanceTo(controls.target) * 0.4, 400) / count;
+        panX = (-dz / len) * step;
+        panZ = (dx / len) * step;
+      }
       for (let i = 0; i < count; i++) {
+        if (motion === 'pan') {
+          camera.position.x += panX; camera.position.z += panZ;
+          controls.target.x += panX; controls.target.z += panZ;
+        }
         if (motion === 'rotate') controls.rotateLeft(Math.PI / (2 * count));
         if (motion === 'zoom in') controls.dollyIn(0.125 ** (1 / count));
         if (motion === 'zoom out') controls.dollyOut(0.125 ** (1 / count));
@@ -99,8 +113,8 @@ async function measure(count, replay) {
   return results;
 }
 
-const { files, fail, serve: site, cdp, gpu, size, timeout = 900, frames: framesText = '0', replay, json, readme } = options(
-  'shots.mjs (URL | --serve=DIR) (OUT_DIR [NAME=HASH ...] | --readme [NAME ...]) [--size=WxH] [--gpu | --cdp=URL] [--frames=N [--replay]] [--timeout=SECONDS] [--json=PATH]');
+const { files, fail, serve: site, cdp, gpu, size, timeout = 900, frames: framesText = '0', replay, json, readme, compare } = options(
+  'shots.mjs (URL | --serve=DIR) (OUT_DIR [NAME=HASH ...] | --readme [NAME ...]) [--size=WxH] [--gpu | --cdp=URL] [--frames=N [--replay]] [--timeout=SECONDS] [--json=PATH] [--compare=DIR]');
 const url = site ? null : files.shift(), out = readme ? null : files.shift();
 if (!(out || readme) || (!site && !/^https?:/.test(url ?? ''))) fail('no address or folder');
 const pictures = readme && readmeViews();
@@ -113,6 +127,7 @@ const views = readme ? (files.length ? files : pictures.map(([name]) => name)).m
 if (readme && !views.length) fail(`no pictures with a link to their view in ${README}`);
 const frames = Number(framesText);
 if (!Number.isSafeInteger(frames) || frames < 0) fail('--frames needs a nonnegative integer');
+if (compare && readme) fail('--compare is for PNG pictures, not --readme');
 if (replay && !frames) fail('--replay needs --frames=N');
 const base = site ? await serve(site) : url;
 const page = await openPage({ cdp, gpu, ...viewport(size ?? (readme ? '1600x900' : undefined)) }, base), { send, evaluate, errors } = page;
@@ -141,6 +156,12 @@ for (const [name, hash, file = join(out, `${name}.png`)] of views.length ? views
   if (readme) await evaluate("document.querySelectorAll('body > :not(canvas)').forEach((e) => { e.style.visibility = 'hidden'; })");
   const { data } = await send('Page.captureScreenshot', readme ? { format: 'jpeg', quality: 85 } : { format: 'png' });
   writeFileSync(file, Buffer.from(data, 'base64'));
+  const earlier = compare && join(compare, `${name}.png`);
+  if (earlier && existsSync(earlier)) {
+    const { percent, png } = await difference(evaluate, readFileSync(earlier), Buffer.from(data, 'base64'));
+    writeFileSync(join(out, `${name}-difference.png`), png);
+    console.log(`${name}: ${percent.toFixed(2)}% differs, ${join(out, `${name}-difference.png`)}`);
+  } else if (earlier) console.log(`${name}: no ${earlier} to compare with`);
   const seconds = Math.round((Date.now() - started) / 1000);
   if (frames && ready) {
     if (await evaluate('document.hidden')) throw new Error('Bring the test tab to the foreground');
