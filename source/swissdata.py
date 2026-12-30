@@ -1,7 +1,7 @@
 """What the scripts here share: downloads and their cache, swisstopo's catalogue, LV95 <-> WGS84, height grids,
 PNG, which squares to make, and the index of what is made.
 The laser scan is scan.py's, the cadastral survey survey.py's, OpenStreetMap's extract osm.py's."""
-import contextlib, fcntl, http.client, itertools, json, math, re, shutil, struct, sys, tempfile, time, urllib.error, urllib.request, zipfile, zlib
+import contextlib, fcntl, http.client, json, math, re, shutil, struct, sys, tempfile, time, urllib.error, urllib.request, zipfile, zlib
 from array import array
 from pathlib import Path
 
@@ -110,24 +110,23 @@ class Grid:
     within a box, or given (`of`)."""
 
     def __init__(self, paths, box, step):
+        import numpy as np
+
         e0, n0, e1, n1 = box
         self.step = step
         for path in paths:
             z = zipfile.ZipFile(path)
             with z.open(z.namelist()[0]) as f:
                 next(f)
-                first = f.readline()
-                if not hasattr(self, 'z'):
-                    # the box's corner moved onto the data's points
-                    e, n, _ = map(float, first.split())
-                    self.e0, self.n0 = e + math.ceil((e0 - e) / step) * step, n + math.ceil((n0 - n) / step) * step
-                    self.w, self.h = int((e1 - self.e0) / step) + 1, int((n1 - self.n0) / step) + 1
-                    self.z = array('f', [math.nan]) * (self.w * self.h)
-                for line in itertools.chain([first], f):
-                    e, n, h = line.split()
-                    i, j = (float(e) - self.e0) / step, (float(n) - self.n0) / step
-                    if 0 <= i < self.w and 0 <= j < self.h and i == int(i) and j == int(j):
-                        self.z[int(j) * self.w + int(i)] = float(h)
+                e, n, heights = np.array(f.read().split(), float).reshape(-1, 3).T
+            if not hasattr(self, 'z'):
+                # the box's corner moved onto the data's points
+                self.e0, self.n0 = float(e[0] + math.ceil((e0 - e[0]) / step) * step), float(n[0] + math.ceil((n0 - n[0]) / step) * step)
+                self.w, self.h = int((e1 - self.e0) / step) + 1, int((n1 - self.n0) / step) + 1
+                self.z = array('f', [math.nan]) * (self.w * self.h)
+            i, j = (e - self.e0) / step, (n - self.n0) / step
+            there = (i >= 0) & (i < self.w) & (j >= 0) & (j < self.h) & (i % 1 == 0) & (j % 1 == 0)
+            np.asarray(self.z)[(j * self.w + i)[there].astype(int)] = heights[there]
 
     @classmethod
     def of(cls, e0, n0, step, z):

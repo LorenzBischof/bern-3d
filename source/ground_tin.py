@@ -125,15 +125,20 @@ class Tin:
         sz = np.array(g.z, float)
         inside = (se >= box[0]) & (se <= box[2]) & (sn >= box[1]) & (sn <= box[3]) & ~np.isnan(sz)
         samples = np.stack([se[inside], sn[inside]], 1)
-        sample_points = shapely.points(samples)
         sample_heights = self.own_where_known(samples, self.behind(samples, sz[inside]))
         sample_walk = self.footway(samples)
         smooth = (street.mask | mask(alti, areas.get('sidewalk', []))).ravel()[inside]
         tolerance = np.where(smooth, TOLERANCE_STREET, TOLERANCE)
-        used = set()
+        points = np.array(points, float)
 
-        self.points = np.array(points, float)
-        self.ground = self.ground_heights(self.points)
+        self.triangulate(points, segments, samples, sample_heights, sample_walk, tolerance)
+
+    def triangulate(self, points, segments, samples, sample_heights, sample_walk, tolerance):
+        """The triangles that keep the breaklines (`points` and the `segments` between them) and meet the samples."""
+        used, judged = set(), np.zeros(0, np.int64)
+        sample_points = shapely.points(samples)
+        self.points = points
+        self.ground, self.walk_heights = self.ground_heights(self.points), self.footway(self.points)
         self.rounds = 0
         while True:
             self.rounds += 1
@@ -142,30 +147,36 @@ class Tin:
             rings = self.points[tri.simplices]
             centres = rings.mean(1)
             walk = shapely.contains_xy(self.walk_area, centres[:, 0], centres[:, 1])
-            self.walk_heights = self.footway(self.points)
+            # Only the triangles that weren't there the round before: what the others miss most is in `used` already.
+            x, y, z = np.sort(tri.simplices, 1).astype(np.int64).T   # its corners as one number: no square has 2^21 points
+            triangles = x << 42 | y << 21 | z
+            new = np.flatnonzero(~np.isin(triangles, judged))
+            judged = triangles
             # A spatial index finds the surface at each sample. Walking the Delaunay
             # simplices can fall back to a linear scan near thin triangles.
-            tree = shapely.STRtree(shapely.polygons(rings))
+            tree = shapely.STRtree(shapely.polygons(rings[new]))
             sample, face = tree.query(sample_points, predicate='intersects')
             s = np.full(len(samples), len(rings), dtype=int)
-            np.minimum.at(s, sample, face)
-            if (s == len(rings)).any():
-                raise ValueError(f'terrain samples outside the triangulated square {box}')
+            np.minimum.at(s, sample, new[face])
+            here = np.flatnonzero(s < len(rings))   # the samples in them
+            if self.rounds == 1 and len(here) < len(samples):
+                raise ValueError(f'terrain samples outside the triangulated square {self.box}')
+            s = s[here]
             a, b, c = rings[s].transpose(1, 0, 2)
-            u, v, p = (b - a).T, (c - a).T, (samples - a).T
+            u, v, p = (b - a).T, (c - a).T, (samples[here] - a).T
             det = u[0] * v[1] - u[1] * v[0]
             weights_b = (p[0] * v[1] - p[1] * v[0]) / det
             weights_c = (u[0] * p[1] - u[1] * p[0]) / det
             bary = np.column_stack([1 - weights_b - weights_c, weights_b, weights_c])
             corners, on_walk = tri.simplices[s], walk[s]
             heights = np.where(on_walk[:, None], self.walk_heights[corners], self.ground[corners])
-            miss = np.abs((bary * heights).sum(1) - np.where(on_walk, sample_walk, sample_heights)) - tolerance
+            miss = np.abs((bary * heights).sum(1) - np.where(on_walk, sample_walk[here], sample_heights[here])) - tolerance[here]
             # in each triangle, the sample it misses most, if beyond the tolerance
             order = np.lexsort((-miss, s))
             first = np.ones(len(order), bool)
             first[1:] = s[order][1:] != s[order][:-1]
             worst = order[first]
-            worst = [k for k in worst[miss[worst] > 0] if k not in used]
+            worst = [k for k in here[worst[miss[worst] > 0]] if k not in used]
             used.update(worst)
             if not worst:
                 break
@@ -193,8 +204,7 @@ class Tin:
             if not add:
                 break
             self.add(np.array(add))
-        self.walk = walk
-        self.triangles = self.ccw(tri.simplices)
+        self.walk, self.triangles = walk, self.ccw(tri.simplices)
 
     def kerb_profile(self):
         """The kerbs: where the sidewalks meet the streets. Along each, the street's height every
@@ -212,7 +222,7 @@ class Tin:
                 continue
             along = np.linspace(0, line.length, max(2, math.ceil(line.length / 0.25) + 1))
             xy = shapely.get_coordinates(shapely.line_interpolate_point(line, along))
-            h = np.array([np.nan if (v := self.street.at(*q)) is None else v for q in xy])
+            h = self.street.at(xy)
             unknown = np.isnan(h)
             h[unknown] = on_street[nearest.query(xy[unknown])[1]] if nearest else g.at_many(xy[unknown])
             kerb.append(xy)
@@ -266,6 +276,7 @@ class Tin:
     def add(self, points):
         self.points = np.vstack([self.points, points])
         self.ground = np.concatenate([self.ground, self.ground_heights(points)])
+        self.walk_heights = np.concatenate([self.walk_heights, self.footway(points)])
 
     def conform(self, segments):
         """Triangulate, splitting breakline pieces in the middle until each is an edge; returns how
@@ -330,10 +341,8 @@ class Tin:
             on_kerb = d < 0.15
             heights[on_kerb] = self.kerb_height[q[on_kerb]]
         on_street = shapely.contains_xy(self.street_area, points[:, 0], points[:, 1]) & ~on_kerb
-        for i in np.flatnonzero(on_street):
-            v = self.street.at(*points[i])
-            if v is not None:
-                heights[i] = v
+        planes = self.street.at(points[on_street])
+        heights[on_street] = np.where(np.isnan(planes), heights[on_street], planes)
         return self.own_where_known(points, heights)
 
     def own_where_known(self, points, heights):
