@@ -110,16 +110,19 @@ says what it checks); CI runs it after each build:
 nix develop -c node tools/smoke.mjs public
 ```
 
-To test motion after a shot, add `--frames=90`. Each of four runs draws that many frames at
-normal browser pacing, standing still, turning 90 degrees, then zooming in eightfold and out again
+To test motion after a shot, add `--frames=90`. Each of five runs draws that many frames at
+normal browser pacing, standing still, panning sideways, turning 90 degrees, then zooming in eightfold and out again
 (within the controls' limits). Damping stays on and tiles stream throughout. The report includes
 draws and triangles across all passes, mean, 95th percentile and worst frame interval in ms, and
 how many frames spent loading. In software it counts work over at most three frames per run and
-skips timing. Add `--replay` to repeat all four motions on the same page from the original
-camera position. Compare the first turn and zoom with the repeat to isolate first-use costs.
+skips timing. Add `--replay` to repeat all five motions on the same page from the original
+camera position. Compare the first pan, turn and zoom with the repeat to isolate first-use costs.
 Check the loading counts on both passes, since tiles can still arrive or leave the cache.
-On a phone, open the test page in the foreground first and pass its URL and
-`--cdp=http://localhost:9222` as for startup below.
+On a phone, open one fresh tab in the foreground, pass its URL and `--cdp=http://localhost:9222`
+(with `adb forward tcp:9222 localabstract:chrome_devtools_remote`), and close the tab when done
+rather than reloading in place (see "Power and heat on a phone" below). On Linux, headless Chrome
+can cap `requestAnimationFrame` at 30 Hz (33.3 ms), so use `tools/gpu-check.mjs` (GPU timer
+queries + JS time) for desktop GPU timing.
 
 ```sh
 nix develop -c node tools/shots.mjs --serve=public out --gpu --frames=90 'live=time=12:00&weather=none'

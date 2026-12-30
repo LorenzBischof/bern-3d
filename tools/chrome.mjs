@@ -5,7 +5,7 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { createReadStream, existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { extname, join, resolve, sep } from 'node:path';
+import { delimiter, extname, join, resolve, sep } from 'node:path';
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -85,17 +85,23 @@ export function endWithScript(chrome, profile) {
 
 // Chrome, killed with its whole group however the script ends, drawing in software unless gpu.
 // Returns its page's connection (connect).
+function chromeBinary() {
+  if (process.env.CHROME) return process.env.CHROME;
+  const dirs = (process.env.PATH ?? '').split(delimiter);
+  return ['chromium', 'google-chrome'].find((bin) => dirs.some((dir) => existsSync(join(dir, bin)))) ?? 'chromium';
+}
 export async function launch({ width = 1280, height = 720, gpu = false } = {}) {
-  // in /tmp: under a long $TMPDIR the path of Chrome's socket in the profile is longer than Unix allows
-  const profile = mkdtempSync(join(existsSync('/tmp') ? '/tmp' : tmpdir(), 'bern3d-chrome-'));
+  // in /tmp: under a long $TMPDIR the paths of Chrome's profile and temp sockets exceed the Unix limit
+  const tmp = existsSync('/tmp') ? '/tmp' : tmpdir();
+  const profile = mkdtempSync(join(tmp, 'bern3d-chrome-'));
   const { args, env } = gpu ? { args: GPU, env: {} } : software();
-  const chrome = spawn(process.env.CHROME ?? 'chromium', [
+  const chrome = spawn(chromeBinary(), [
     '--headless=new', '--no-sandbox', '--no-first-run', `--user-data-dir=${profile}`, '--remote-debugging-port=0',
     `--window-size=${width},${height}`, '--hide-scrollbars',
     '--disable-dev-shm-usage',   // a container's /dev/shm is small
     ...args,
     'about:blank',
-  ], { stdio: 'ignore', detached: true, env: { ...process.env, ...env } });
+  ], { stdio: 'ignore', detached: true, env: { ...process.env, TMPDIR: tmp, ...env } });
   let exited = null;
   chrome.on('error', (e) => { exited = e.message; });
   chrome.on('exit', (code, signal) => { exited ??= signal ?? code; });

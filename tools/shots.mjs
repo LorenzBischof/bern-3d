@@ -55,7 +55,7 @@ const HOLD = `new Promise((done) => {
 
 // Run in the page, after the screenshot, at the browser’s normal frame rate.
 async function measure(count, replay) {
-  const { renderer: { info }, invalidate, controls, city } = bern3d;
+  const { renderer: { info }, invalidate, camera, controls, city } = bern3d;
   const reset = info.autoReset;
   const frame = () => new Promise(resolve => { invalidate(); requestAnimationFrame(resolve); });
   const results = [];
@@ -63,11 +63,23 @@ async function measure(count, replay) {
   await frame();
   info.autoReset = false;
   async function run(prefix) {
-    for (const motion of ['still', 'rotate', 'zoom in', 'zoom out']) {
+    for (const motion of ['still', 'pan', 'rotate', 'zoom in', 'zoom out']) {
       info.reset();
       const times = [];
       let loading = 0, last = performance.now();
+      let panX = 0, panZ = 0;
+      if (motion === 'pan') {
+        const dx = controls.target.x - camera.position.x, dz = controls.target.z - camera.position.z;
+        const len = Math.hypot(dx, dz) || 1;
+        const step = Math.min(camera.position.distanceTo(controls.target) * 0.4, 400) / count;
+        panX = (-dz / len) * step;
+        panZ = (dx / len) * step;
+      }
       for (let i = 0; i < count; i++) {
+        if (motion === 'pan') {
+          camera.position.x += panX; camera.position.z += panZ;
+          controls.target.x += panX; controls.target.z += panZ;
+        }
         if (motion === 'rotate') controls.rotateLeft(Math.PI / (2 * count));
         if (motion === 'zoom in') controls.dollyIn(0.125 ** (1 / count));
         if (motion === 'zoom out') controls.dollyOut(0.125 ** (1 / count));
