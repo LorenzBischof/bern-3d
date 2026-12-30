@@ -370,6 +370,7 @@ def packed_square(square, given, items):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--jobs', type=int, default=os.cpu_count())
+    parser.add_argument('--part', help='K/N: of the squares only those of part K (from 0) of N, for as many machines at once: another run finds them in the cache (ground_cache.py)')
     args, chosen, whole = squares_asked(parser)
     box = (min(e for e, _ in chosen) * 1000 - MARGIN, min(n for _, n in chosen) * 1000 - MARGIN,
            (max(e for e, _ in chosen) + 1) * 1000 + MARGIN, (max(n for _, n in chosen) + 1) * 1000 + MARGIN)
@@ -384,6 +385,14 @@ def main():
     sheets = {sheet for square in chosen for sheet in sheets_of(reach_of(square))}
     if missing := {f'{e}-{n}' for e, n in sheets} - items.keys():
         sys.exit(f'elevation sheets missing from the catalogue: {", ".join(sorted(missing))}')
+    part, parts = map(int, args.part.split('/')) if args.part else (0, 1)
+    if args.part:
+        chosen, whole = sorted(chosen)[part::parts], False
+        # each part would download the same ones
+        if not (osm.FILE.exists() and all((CACHE / f'{items[f'{e}-{n}'][0]}.xyz.zip').exists() for e, n in sheets)
+                and all(scan_kept(sheet, kind) for sheet in sheets for kind in (GROUND, BRIDGE))):
+            print('not all downloads are here: no squares made; source/make.py makes both', file=sys.stderr)
+            return
     with ProcessPoolExecutor(args.jobs) as pool:
         for kind in (GROUND, BRIDGE):
             list(pool.map(scan_ground, sorted(sheet for sheet in sheets if not scan_kept(sheet, kind)), repeat(kind)))
@@ -405,7 +414,7 @@ def main():
             done[name] = entry
             if entry != last.get(name):
                 print(f'{name}: {entry["triangles"]} triangles, {entry["bytes"] // 1024} KB', file=sys.stderr)
-    ground_cache.prune()
+    ground_cache.prune(ground_cache.KEEP_BYTES / parts)   # each part has a cache of its own (.github/workflows/pages.yml)
     same = sum(entry == last.get(name) for name, entry in done.items())
     print(f'{same} of {len(chosen)} squares unchanged', file=sys.stderr)
     write_index('ground', done, {'sources': SOURCES, 'kinds': KINDS, 'materials': MATERIALS}, replace=whole)
