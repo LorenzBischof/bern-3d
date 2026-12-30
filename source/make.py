@@ -35,7 +35,7 @@ LAYERS = {
     'transit-network': (('transit_network.py',), (), ('source/survey',), ('transit-network.npz',)),
     'structures': (('bernstructures.py',), ('ground', 'transit-network'), ('source/survey',), ('structures',)),
     'rails': (('swissrails.py',), ('ground', 'structures', 'transit-network'), (), ('rails.bin',)),
-    'furniture': (('streetfurniture.py',), ('buildings', 'ground', 'structures'), ('source/survey', 'tiles/sculptures', 'tiles/shelters', 'tiles/sports.json'), ('furniture', 'lamps.bin')),
+    'furniture': (('streetfurniture.py',), ('buildings', 'ground', 'structures'), ('source/survey', 'tiles/sculptures', 'tiles/shelters', 'tiles/sports.json', 'tiles/street-items.json'), ('furniture', 'lamps.bin')),
     'signals': (('signals.py',), ('ground', 'structures'), ('tiles/signals.json',), ('signals.bin',)),
     'doors': (('swissdoors.py',), ('buildings', 'ground'), (), ('doors',)),
     'facades': (('facades.py',), ('buildings',), ('source/survey',), ('facades',)),

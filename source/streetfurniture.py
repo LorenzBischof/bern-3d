@@ -24,7 +24,8 @@ and bike stands mapped as underground are left out.
 
 The street lamps stand on a bridge's deck where their street is on it, facing the street or path they stand at (bernlamps.py). ewb doesn't say how high they are: LAMP_HEIGHT, or HUNG_HEIGHT on a wire. Under a
 low bridge, a shelter's roof or another roof (tiles/made/buildings) a lamp is fixed to that, without a pole. The sizes that aren't
-tagged are a likeness, not measured, and the same everywhere in the city. Toboggan runs and towers come from
+tagged are a likeness, not measured, and the same everywhere in the city. Bollards, signs, playground things and other small
+items are street_items.py's. Toboggan runs and towers come from
 attractions.py. Fences, walls and hedges are not drawn (yet).
 
 tiles/made/lamps.bin: b'CLMP', uint32 version, uint32 count; then for each lamp east and north from
@@ -36,15 +37,18 @@ from the lamp on that side; 0 and 0 for a lamp on its own pole, and FIXED on bot
 lamp's usual light, in hundredths (all int32)."""
 import functools, hashlib, math, re, struct, sys
 import xml.etree.ElementTree as ET
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import numpy as np
 import shapely
 import shapely.ops
+from scipy.spatial import cKDTree
 
 import attractions
 import bernlamps
 import stair_handrails
+import street_items
+from street_items import number
 from city_ground import ORIGIN, Ground
 from pack import pack
 import osm
@@ -108,12 +112,15 @@ COLOURS = {
 COMPASS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW']
 FILTER = ['n/highway=street_lamp', 'w/wikidata=Q1515399',
           'nw/amenity=bench,bicycle_parking', 'n/amenity=waste_basket,post_box,recycling', 'n/emergency=fire_hydrant',
-          'n/leisure=picnic_table', 'w/highway=' + ','.join(sorted(ROADS | PATHS | {'pedestrian'})), *attractions.FILTER]
+          'n/leisure=picnic_table', 'w/highway=' + ','.join(sorted(ROADS | PATHS | {'pedestrian'})), *attractions.FILTER, *street_items.FILTER]
 SOURCES = {
     'swissTLM3D, OpenStreetMap (where sports pitches\' goals and nets stand)': {
         'url': 'tiles/sports.json (source/swisssports.py)',
         'licence': 'swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices; © OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright'},
     'OpenStreetMap (street furniture)': {'url': osm.URL, 'licence': '© OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright'},
+    'swissSURFACE3D (where the scan has them, places and sizes)': {
+        'url': 'https://www.swisstopo.admin.ch/en/height-model-swisssurface3d',
+        'licence': 'swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices'},
 }
 LAMP_SOURCES = {
     'Energie Wasser Bern (street lamps)': bernlamps.SOURCE,
@@ -149,11 +156,11 @@ class Things:
         self.ground, self.parts = ground, []
         self.middle = math.nan   # the ground's height at the middle of the thing being added
 
-    def standing(self, ring, base, top, colour):
+    def standing(self, ring, base, top, colour, level=False):
         """A prism on the ring (counter-clockwise from above) from `base` to `top` m above the
         ground under each corner (but where that is a STEP away, as beside a wall, under the thing's
-        middle), reaching SINK into it where it stands on it."""
-        g = [self.middle if abs(h - self.middle) > STEP else h for h in self.ground.heights(np.array(ring))]
+        middle, or everywhere if it is to be `level`), reaching SINK into it where it stands on it."""
+        g = [self.middle if level or abs(h - self.middle) > STEP else h for h in self.ground.heights(np.array(ring))]
         low = [h + base - (SINK if base == 0 else 0) for h in g]
         high = [h + top for h in g]
         n = len(ring)
@@ -162,22 +169,35 @@ class Things:
         surfaces.append(('RoofSurface', [(*p, h) for p, h in zip(ring, high)]))
         self.parts.append((surfaces, colour))
 
-    def box(self, e, n, along, length, width, base, top, colour):
+    def box(self, e, n, along, length, width, base, top, colour, level=False):
         """A box `length` along the direction `along` (radians from east)."""
         c, s = math.cos(along), math.sin(along)
         ring = [(e + c * dl - s * dw, n + s * dl + c * dw) for dl, dw in
                 ((-length / 2, -width / 2), (length / 2, -width / 2), (length / 2, width / 2), (-length / 2, width / 2))]
-        self.standing(ring, base, top, colour)
+        self.standing(ring, base, top, colour, level)
 
-    def post(self, e, n, r, base, top, colour, sides=8):
+    def post(self, e, n, r, base, top, colour, sides=8, level=False):
         self.standing([(e + r * math.cos(k * 2 * math.pi / sides), n + r * math.sin(k * 2 * math.pi / sides))
-                       for k in range(sides)], base, top, colour)
+                       for k in range(sides)], base, top, colour, level)
 
+    def plate(self, e, n, along, outline, thick, colour):
+        """An upright plate of a convex outline, counter-clockwise as (m along the direction `along`, m over the ground at the
+        thing's middle), seen from the right of that direction."""
+        c, s = math.cos(along), math.sin(along)
+        front, back = ([(e + c * x + s * off, n + s * x - c * off, self.middle + up) for x, up in outline] for off in (thick / 2, -thick / 2))
+        k = len(outline)
+        self.parts.append(([('RoofSurface', face) for face in (
+            front, back[::-1], *([front[i], back[i], back[(i + 1) % k], front[(i + 1) % k]] for i in range(k)))], colour))
 
-def number(text):
-    """The positive number a tag gives, in metres if it has a unit, or None."""
-    found = re.fullmatch(r'(\d+(?:\.\d+)?) ?m?', text or '')
-    return float(found[1]) or None if found else None
+    def beam(self, p, q, width, thick, colour, shift=0.0, lift=0.0):
+        """A sloping bar between two points (east, north, m over the ground at the thing's middle, or None to stand on the ground
+        there), `width` across and `thick` in height, moved `shift` to its left and `lift` up."""
+        ends = [self.ground.heights(np.array([(x, y)]))[0] - SINK if z is None else self.middle + z for x, y, z in (p, q)]
+        length = math.dist(p[:2], q[:2])
+        left = np.array([p[1] - q[1], q[0] - p[0]]) / length
+        ring = lambda up: [(*(np.array(at[:2]) + left * (shift + side * width / 2)), z + lift + up)
+                           for at, z, side in ((p, ends[0], -1), (q, ends[1], -1), (q, ends[1], 1), (p, ends[0], 1))]
+        self.parts.append((attractions.solid(ring(-thick / 2), ring(thick / 2)), colour))
 
 
 def bearing(text):
@@ -242,8 +262,7 @@ def rows_in(outline, count):
     """The places of `count` bike stands in an outline (a shapely polygon), or of as many as fit a row STAND_GAP apart if it
     is None, as (east, north), and the direction of their rows (radians from east): along its longer side, in as few
     rows as have room for them."""
-    corner, *ends = shapely.get_coordinates(shapely.oriented_envelope(outline))[[1, 0, 2]]
-    across, along = sorted((end - corner for end in ends), key=lambda side: np.hypot(*side))
+    corner, across, along = street_items.sides(outline)
     for rows in range(1, max(1, int(np.hypot(*across) / ROW)) + 1):
         starts = [corner + across * (k + 0.5) / rows for k in range(rows)]
         inside = shapely.intersection(outline, shapely.MultiLineString([(p, p + along) for p in starts]))
@@ -310,11 +329,11 @@ def clear_of(feet, e, n):
     return q.x, q.y
 
 
-def placed(T, kind, e, n, a, tags, shape=None):
-    """Adds a thing as thing() does, and whether it did: not where a corner of it is off the ground."""
+def placed(T, e, n, draw, *args):
+    """Adds a thing at (e, n) by draw(T, *args), and whether it did: not where a corner of it is off the ground."""
     before = len(T.parts)
     T.middle = T.ground.heights(np.array([(e, n)]))[0]
-    thing(T, kind, e, n, a, tags, shape)
+    draw(T, *args)
     if all(math.isfinite(z) for surfaces, _ in T.parts[before:] for _, ring in surfaces for _, _, z in ring):
         return True
     del T.parts[before:]
@@ -335,6 +354,49 @@ def kind_of(tags, outline=False):
     if tags.get('emergency') == 'fire_hydrant':
         return 'fire_hydrant'
     return None
+
+
+def small_items(nodes, ways, ground, seated, lamps):
+    """street_items.py's things, by square, and counters of what is known of them: those inside a building left out, those
+    mapped twice drawn once, signs on the wall they hang on and signposts on their lamp (of the places `lamps`)."""
+    found = []
+    for i, (e, n, tags) in nodes.items():
+        if tags and ground.inside(e, n) and (kind := street_items.kind_of(tags)):
+            found.append((kind, e, n, tags, None, f'n{i}'))
+    for tags, ids in ways:
+        points = [nodes[i][:2] for i in ids if i in nodes]
+        if len(set(points)) < 2 or not (kind := street_items.kind_of(tags)) or kind == 'bollard':
+            continue
+        shape = under_bridges.area([points]) if points[0] == points[-1] and len(points) > 3 else shapely.LineString(points)
+        if shape.is_empty:
+            continue
+        e, n = shape.centroid.coords[0]
+        if ground.inside(e, n):
+            found.append((kind, e, n, tags, shape, None))
+    found = [found[k] for k in street_items.single([(kind, e, n, shape is not None) for kind, e, n, _, shape, _ in found])]
+    found.sort(key=lambda row: row[:3])
+    items, how = defaultdict(list), defaultdict(Counter)
+    if not found:
+        return items, how
+
+    at = shapely.points([row[1:3] for row in found])
+    buildings = under_bridges.areas_of(survey_objects(shapely.total_bounds(at) + (-9, -9, 9, 9), 'LCSF'), 'Gebaeude')
+    walls = street_items.walls_of(buildings)
+    indoors = set(shapely.STRtree(shapely.buffer(buildings, -street_items.INDOORS)).query(at, 'within')[0].tolist())
+    poles, scans = cKDTree(lamps), street_items.measured()
+    for k, (kind, e, n, tags, shape, ident) in enumerate(found):
+        if k in indoors:
+            how[kind]['left out: in a building'] += 1
+            continue
+        item = street_items.Item(kind, e, n, seated(e, n), tags, shape, scans.get(ident), bearing(tags.get('direction')))
+        if kind in street_items.SIGNS:
+            street_items.hang(item, walls)
+        elif kind == 'guidepost':
+            far, lamp = poles.query((e, n))
+            if far < (1.5 if tags.get('support') == 'street_lamp' else 0.4):
+                (item.e, item.n), item.on_lamp = lamps[lamp], True
+        items[math.floor(item.e / 1000), math.floor(item.n / 1000)].append(item)
+    return items, how
 
 
 def main():
@@ -466,33 +528,6 @@ def main():
     for (e, n), parts in stair_handrails.handrails(nodes, ways, ground):
         sights[math.floor(e / 1000), math.floor(n / 1000)].append(('handrail', parts))
 
-    folder = MADE / 'furniture'
-    folder.mkdir(parents=True, exist_ok=True)
-    for old in folder.glob('*.bin'):
-        old.unlink()
-    done, off = {}, 0
-    for square in sorted(set(things) | set(sights)):
-        T = Things(ground)
-        counts = defaultdict(int)
-        for kind, e, n, tags, shape in sorted(things[square], key=lambda row: row[:3]):
-            if placed(T, kind, e, n, (seated if kind == 'bench' else angle)(e, n), tags, shape):
-                counts[kind] += 1
-            else:
-                off += 1
-        for kind, parts in sights[square]:
-            T.parts += parts
-            counts[kind] += 1
-        if not T.parts:
-            continue
-        name = '{}-{}'.format(*square)
-        data = pack([(0, surfaces, colour) for surfaces, colour in T.parts], (square[0] * 1000, square[1] * 1000))
-        (folder / f'{name}.bin').write_bytes(data)
-        done[name] = {**dict(sorted(counts.items())), 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
-        print(f'{name}: {dict(counts)}', file=sys.stderr)
-    if off:
-        print(f'{off} things left out where the ground has no height', file=sys.stderr)
-    write_index('furniture', done, {'sources': SOURCES}, replace=True)
-
     lights, numbers = bernlamps.lights()
     keep = np.array([ground.inside(e, n) for e, n in lights])
     lights, numbers = lights[keep], numbers[keep]
@@ -541,8 +576,8 @@ def main():
         elif not wire:
             main, middle, _ = facing(e, n, (main_streets,))
             street, near, _ = facing(e, n, lit[:1])
-            ways = [(main, middle)] * bool(main and middle < near + CORNER) + [(street, near)] * bool(street)
-            way, off = (next((to for to in ways if streets.reaches((e, n), *to)), None)
+            streetward = [(main, middle)] * bool(main and middle < near + CORNER) + [(street, near)] * bool(street)
+            way, off = (next((to for to in streetward if streets.reaches((e, n), *to)), None)
                         or streets.towards((e, n)) or facing(e, n, (all_lit,))[:2])
         # up to the deck only from a street on it: other lamps stand under the bridge. A street that only the scan
         # has on a bridge is over an underpass (a roof over the street isn't a bridge for it)
@@ -575,11 +610,11 @@ def main():
             off = float(np.clip(off * (way[0] * wire[0][0] + way[1] * wire[0][1]), -height, height)) if way else 0
             way = wire[0]
             ahead, behind = (-m if mast else m for m, mast in wire[1:])
-        angle = round(math.degrees(math.atan2(way[1], way[0])) * 100) % 36000 if way else -1
+        heading = round(math.degrees(math.atan2(way[1], way[0])) * 100) % 36000 if way else -1
         cm = [round(v * 100) for v in (e - ORIGIN[0], n - ORIGIN[1], z, height, off, ahead, behind, share)]
         if row is not None:
             on_wire[row].append(len(rows))
-        rows.append([*cm[:4], angle, *cm[4:]])
+        rows.append([*cm[:4], heading, *cm[4:]])
     if len(rows) < len(lamps):
         print(f'{len(lamps) - len(rows)} lamps left out where the ground has no height', file=sys.stderr)
     rows = np.array(rows, '<i4')
@@ -595,6 +630,44 @@ def main():
     write_index('lamps', {'all': {'lamps': len(rows), 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}},
                 {'sources': LAMP_SOURCES}, replace=True)
     print(f'tiles/made/lamps.bin: {len(rows)} lamps, {len(data) // 1024} KB', file=sys.stderr)
+
+    items, how = small_items(nodes, ways, ground, seated, at)
+
+    folder = MADE / 'furniture'
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.glob('*.bin'):
+        old.unlink()
+    done, off = {}, 0
+    for square in sorted(set(things) | set(sights) | set(items)):
+        T = Things(ground)
+        counts = defaultdict(int)
+        for kind, e, n, tags, shape in sorted(things[square], key=lambda row: row[:3]):
+            if placed(T, e, n, thing, kind, e, n, (seated if kind == 'bench' else angle)(e, n), tags, shape):
+                counts[kind] += 1
+            else:
+                off += 1
+        for item in items[square]:
+            if placed(T, item.e, item.n, street_items.draw, item):
+                counts[item.kind] += 1
+                how[item.kind]['size: ' + item.sized] += 1
+                how[item.kind]['turned: ' + item.turned] += 1
+            else:
+                off += 1
+        for kind, parts in sights[square]:
+            T.parts += parts
+            counts[kind] += 1
+        if not T.parts:
+            continue
+        name = '{}-{}'.format(*square)
+        data = pack([(0, surfaces, colour) for surfaces, colour in T.parts], (square[0] * 1000, square[1] * 1000))
+        (folder / f'{name}.bin').write_bytes(data)
+        done[name] = {**dict(sorted(counts.items())), 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+        print(f'{name}: {dict(counts)}', file=sys.stderr)
+    for kind, by in sorted(how.items()):
+        print(f'{kind}: {dict(sorted(by.items()))}', file=sys.stderr)
+    if off:
+        print(f'{off} things left out where the ground has no height', file=sys.stderr)
+    write_index('furniture', done, {'sources': SOURCES}, replace=True)
 
 
 if __name__ == '__main__':

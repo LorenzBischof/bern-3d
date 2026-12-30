@@ -886,6 +886,22 @@
 
   }
  },
+ "street-items": {
+  "sources": {
+   "OpenStreetMap (street furniture)": {
+    "url": "https://download.geofabrik.de/europe/switzerland-latest.osm.pbf",
+    "licence": "© OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright"
+   },
+   "swissSURFACE3D (where the scan has them, places and sizes)": {
+    "url": "https://www.swisstopo.admin.ch/en/height-model-swisssurface3d",
+    "licence": "swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices"
+   }
+  },
+  "beside": "2598-1195 to 2601-1196",
+  "squares": {
+   "all": {"basketswing": 6, "billboard": 20, "column": 12, "flagpole": 4, "lift_gate": 6, "poster_box": 7, "street_cabinet": 45, "swing": 18, "table_tennis": 149}
+  }
+ },
  "survey": {
   "sources": {
    "Cadastral survey (amtliche Vermessung)": {
