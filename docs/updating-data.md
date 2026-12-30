@@ -24,7 +24,7 @@ Two kinds of data make the city:
 A layer is committed, unless it is big and changes often, or has to match one that does: then GitHub makes it, if its
 runners reach the sources reliably.
 
-The scripts need Python 3 with numpy, scipy and shapely (`nix develop` includes these and osmium),
+The scripts need Python 3 with numpy, scipy, shapely and embreex (`nix develop` includes these and osmium),
 and some:
 
 | Tool | For |

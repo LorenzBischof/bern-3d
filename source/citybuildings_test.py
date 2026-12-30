@@ -29,16 +29,24 @@ class Cleaned(unittest.TestCase):
         for flip in (slice(None), slice(0, 8), slice(10, 12), slice(None, None, 3)):
             wrong = right.copy()
             wrong[flip] = wrong[flip, ::-1]
-            self.assertEqual(facing(outward(*once(wrong))), facing(right))
+            self.assertEqual(facing(outward(once(wrong))), facing(right))
+
+    def test_dormer(self):
+        """A box of its own on a roof with a ceiling under it, so that an even number of surfaces is under what is inside the box."""
+        box = np.delete(house(4, 4, size=2, eave=0), (8, 9), 0) + (0, 0, 6)
+        floor = house(4, 4, size=2, eave=0)[8:10] + (0, 0, 6.5)
+        rest = np.concatenate([house(), house(eave=0)[10:] - (0, 0, 1), floor])
+        found = facing(outward(once(np.concatenate([rest, box[:, ::-1]]))))
+        self.assertLessEqual(facing(box), found)
 
     def test_copies(self):
         right = house()
-        self.assertEqual(facing(outward(*once(np.concatenate([right, right[:, ::-1], right])))), facing(right))
+        self.assertEqual(facing(outward(once(np.concatenate([right, right[:, ::-1], right])))), facing(right))
 
     def test_slab(self):
         tris = cleaned(house())
         self.assertEqual(len(tris), 10)
-        self.assertGreater(normals(tris)[0][:, 2].min(), -0.1)
+        self.assertGreater(normals(tris)[:, 2].min(), -0.1)
 
     def test_nothing_left(self):
         self.assertEqual(len(cleaned(np.zeros((2, 3, 3)))), 0)   # triangles without an area
