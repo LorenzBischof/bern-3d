@@ -15,7 +15,7 @@ downloads are kept too, and the workflow's `remake` starts without them, but for
 Of the ground only the squares are made whose own data has changed (swissground.py). Layers that don't stand on each
 other are made at the same time.
 
-It needs numpy, scipy, shapely and osmium. On GitHub, .github/workflows/pages.yml runs it and keeps the layers in
+It needs numpy, scipy, shapely, embreex and osmium. On GitHub, .github/workflows/pages.yml runs it and keeps the layers in
 the cache; there --drop-scan deletes each laser scan once its extracts are made, as the disk is smaller than all
 of them."""
 import argparse, hashlib, json, os, shutil, struct, subprocess, sys, time

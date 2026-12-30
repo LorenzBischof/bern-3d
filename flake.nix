@@ -36,7 +36,7 @@
 
       devShells = forAllSystems (pkgs:
         let
-          data = [ (pkgs.python3.withPackages (p: [ p.numpy p.scipy p.shapely ])) pkgs.osmium-tool ];
+          data = [ (pkgs.python3.withPackages (p: [ p.numpy p.scipy p.shapely p.embreex ])) pkgs.osmium-tool ];
           withViewer = extra: env: pkgs.mkShell ({
             packages = [ pkgs.nodejs pkgs.importNpmLock.hooks.linkNodeModulesHook ] ++ extra;
             npmDeps = nodeModules pkgs;
