@@ -5,9 +5,9 @@
 // the flow goes on without the maps stretching.
 //
 // It keeps its colour from every angle and height, as in photos from the Aare's banks, where houses and trees
-// hide most of the sky a flat view would reflect. So nothing is reflected: the ripples show as lighter and
-// darker water by which way they slope. Their mean, which the maps' mipmaps go to from afar, is
-// the plain colour.
+// hide most of the sky a flat view would reflect. So only the ripples reflect:
+// those that slope away from the eye are paler, by the sky's light, and the water between them is darker by as
+// much, so that the mean stays the plain colour. They fade out with the distance, before the water stands still.
 //
 // Each corner of the meshes has its attenuation (`color`: sRGB, and the distance over 20 m in
 // alpha) and `_water`: its flow in m/s at the Aare's mean discharge (x, z in the tile) and its
@@ -23,7 +23,13 @@ import * as THREE from 'three';
 // m³/s, the Aare at Bern, Schönau (FOEN station 2135), monthly means and the mean over 1935-2025
 // (hydrodaten.admin.ch)
 const Q_MONTH = [63, 61, 69, 108, 178, 219, 212, 188, 131, 88, 76, 68], Q_MEAN = 122;
-const RIPPLE = [2.3, 9.1, 31];   // m a repeat of the normal maps, for the small, the larger ripples and the eddies
+const RIPPLE = [3.1, 9.7];   // m a repeat of the normal maps, for the small and the larger ripples
+const EDDY = 31;             // m a repeat of the smooth and the rough patches
+const SHINE = [-0.2, 0.6];   // the slopes away from the eye at which a ripple starts to shine and shines fully
+// the mean shine, taken off so that the mean colour stays: 0.16 to 0.22 by angle and speed, measured from the maps
+const SHINE_MEAN = 0.18;
+const SHINE_COLOUR = [0.70, 0.80, 0.79];   // the sky, as an albedo (sRGB, linear in the shader below)
+const SHINE_SHARE = 0.2;     // how much of that colour a fully shining ripple takes on
 const WIND = [0.04, 0.03];   // m/s the ripples drift by on still water too
 const CYCLE = 2;             // s a flow phase lasts (Water2's flow map cycle)
 const SCATTER = 0.6;         // of the attenuation's colour the silt sends back
@@ -35,6 +41,7 @@ const DEPTH = 1.5;
 // m from the camera: the water moves at its speed up to, and stands still from there on, asking for no
 // frames, as the steam (steam.js)
 const MOVES = [85, 130];
+const RIPPLES_FROM = 30;     // m from the camera: the ripples fade from here on, and are gone where the water stands still
 
 // The share of the mean discharge on a date: between the monthly means, by the middle of each month.
 function flowShare(ms) {
@@ -83,13 +90,14 @@ export function createWater({ shade, extend }) {
         varying vec3 vCityWorld;
         varying float vWaterFoam;
         // a normal map's slope (x, z) at p m, carried by the flow: two phases half a cycle apart,
-        // each weighted by how far it is from its reset
+        // each weighted by how far it is from its reset, and each time from another part of the map, or the
+        // same ripples would come back every cycle
         vec2 waterSlope(sampler2D map, vec2 p, vec2 flow, float repeat, float jitter) {
           float t = waterTime / ${CYCLE.toFixed(1)} + jitter;
           float a = fract(t), b = fract(t + 0.5);
           // as Water2 reads them: x from red, up from blue, z from green
-          vec3 ta = texture2D(map, (p - flow * a * ${CYCLE.toFixed(1)}) / repeat).rgb;
-          vec3 tb = texture2D(map, (p - flow * b * ${CYCLE.toFixed(1)}) / repeat + 0.5).rgb;
+          vec3 ta = texture2D(map, (p - flow * a * ${CYCLE.toFixed(1)}) / repeat + floor(t) * vec2(0.37, 0.61)).rgb;
+          vec3 tb = texture2D(map, (p - flow * b * ${CYCLE.toFixed(1)}) / repeat + 0.5 + floor(t + 0.5) * vec2(0.37, 0.61)).rgb;
           float wa = 1.0 - abs(1.0 - 2.0 * a);
           vec3 n = mix(tb, ta, wa);
           return (n.rg * 2.0 - 1.0) / max(n.b, 0.2);
@@ -109,12 +117,24 @@ export function createWater({ shade, extend }) {
       .replace('#include <color_fragment>', `
         diffuseColor.rgb = vWaterAttenuation.rgb * ${SCATTER.toFixed(2)};
         vec2 flow = vWaterFlow * waterFlowShare + vec2(${WIND.join(', ')});
-        // a slowly changing offset of the phases from place to place, so the resets don't pulse together
-        float jitter = texture2D(waterNormal1, vCityWorld.xz / 53.0).r;
-        vec2 slope = waterSlope(waterNormal0, vCityWorld.xz, flow, ${RIPPLE[0].toFixed(1)}, jitter)
-          + waterSlope(waterNormal1, vCityWorld.xz, flow, ${RIPPLE[1].toFixed(1)}, jitter + 0.37)
-          + waterSlope(waterNormal1, vCityWorld.xz, flow, ${RIPPLE[2].toFixed(1)}, jitter + 0.71);
-        diffuseColor.rgb *= max(0.0, 1.0 + dot(slope, vec2(0.6, 0.8)));
+        vec3 fromEye = vCityWorld - cameraPosition;
+        float away = length(fromEye);
+        float ripples = 1.0 - smoothstep(${RIPPLES_FROM.toFixed(1)}, ${MOVES[1].toFixed(1)}, away);
+        if (ripples > 0.0) {
+          // An offset of the phases from place to place, so the resets don't pulse together. It has to change slowly:
+          // neighbours at different phases are carried apart by the flow, which kneads the ripples into swirls.
+          float jitter = 0.5 * sin(vCityWorld.x / 37.0) * sin(vCityWorld.z / 31.0);
+          vec2 slope = waterSlope(waterNormal0, vCityWorld.xz, flow, ${RIPPLE[0].toFixed(1)}, jitter)
+            + waterSlope(waterNormal1, vCityWorld.xz, flow, ${RIPPLE[1].toFixed(1)}, jitter + 0.37);
+          slope *= mix(0.5, 1.0, smoothstep(0.0, 1.2, length(flow)));   // rougher the faster the river runs
+          // with smooth patches where eddies well up
+          float eddy = length(waterSlope(waterNormal1, vCityWorld.xz, flow, ${EDDY.toFixed(1)}, jitter + 0.71));
+          slope *= mix(0.35, 1.3, smoothstep(0.03, 0.25, eddy));
+          // seen straight down no slope faces away from the eye: a fixed direction is added, or the ripples would vanish
+          float shine = smoothstep(${SHINE.map((v) => v.toFixed(2)).join(', ')}, dot(slope, fromEye.xz / away + vec2(0.24, 0.32)));
+          vec3 pale = pow(vec3(${SHINE_COLOUR.join(', ')}), vec3(2.2));
+          diffuseColor.rgb = max(vec3(0.0), mix(diffuseColor.rgb, pale, (shine - ${SHINE_MEAN.toFixed(2)}) * ${SHINE_SHARE.toFixed(2)} * ripples));
+        }
         float waterWhite = 0.0;
         // over the crest clear, white from a fifth of the way down to the foot, fading below it
         float waterFoam = vWaterFoam < 0.0 ? smoothstep(-1.0, -0.8, vWaterFoam) : exp(-vWaterFoam);
