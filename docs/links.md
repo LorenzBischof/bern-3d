@@ -14,3 +14,4 @@ Options go after a `#` in the address, joined with `&`, for example `#time=21:30
 | `weather=rain` | `rain`, `snow` or `none` instead of the forecast |
 | `cam=x,y,z,x,y,z` | camera position, then the point it looks at, in metres: x east and z south of LV95 2 600 000 / 1 200 000, y up from 540 m |
 | `transit=off` | no trams, buses or trains |
+| `surfaces=off` | the ground in plain colours, without the grain of grass, gravel and asphalt |

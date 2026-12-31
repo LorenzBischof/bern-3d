@@ -12,7 +12,7 @@ import { WATER_KINDS } from './water.mjs';
 // The colour of each kind of cover (the survey's, as KINDS in source/swissground.py and the
 // index's `kinds`), as sRGB: the aerial photo's (source/cover_colours.py, the median of each
 // kind's lit pixels over Bern, as the roofs take theirs), but where a kind has too few pixels to
-// tell (marked "by hand") or isn't in the survey.
+// tell (marked "by hand") or isn't in the survey. The grass is made greener below.
 export const COVER = {
   '': '#63754e',   // the land round the city, without a survey: as meadows
   Gebaeude: '#908f8a',   // under a building, seen where there is none in tiles/made/buildings: paved
@@ -42,7 +42,25 @@ export const SURFACE = {
 };
 // What tiles/markings calls the paints, as in the kinds Markierung_*.
 export const PAINTS = { white: 'weiss', blue: 'blau', yellow: 'gelb', red: 'rot' };
+// What has a grain close by (GRAINS in viewer/surfaces.js), in the colour's alpha: the material's, or else the cover's.
+export const GRAIN = Object.fromEntries(Object.entries({
+  241: ['Gartenanlage', 'grass', 'artificial_turf'],
+  242: ['', 'Acker_Wiese_Weide', 'uebrige_humusierte', 'Reben', 'uebrige_Intensivkultur', 'Hoch_Flachmoor', 'geschlossener_Wald', 'uebrige_bestockte'],
+  243: ['Geroell_Sand', 'Abbau_Deponie', 'uebrige_vegetationslose', 'gravel', 'fine_gravel', 'compacted', 'pebblestone', 'earth', 'clay', 'sand', 'woodchips'],
+  244: ['Strasse_Weg', 'Flugplatz', 'Trottoir', 'Verkehrsinsel', 'uebrige_befestigte', 'Bahnsteig', 'Gebaeude', 'asphalt', 'concrete'],
+}).flatMap(([alpha, names]) => names.map((name) => [name, Number(alpha)])));
+const PLAIN = 255, ASPHALT = GRAIN.Strasse_Weg;
 export const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+export const lin = (c) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4);
+export const srgb = (l) => Math.round(255 * (l <= 0.0031308 ? 12.92 * l : 1.055 * l ** (1 / 2.4) - 0.055));
+// The grass is drawn greener than the photo has it: the page's tone mapping takes out much of its colour, which left it a
+// grey olive beside the trees. Its linear colour is moved away from its own grey and tinted.
+const GREENER = 1.6, TINT = [0.55, 0.82, 0.82];
+function greener(hex) {
+  const c = rgb(hex).map(lin), grey = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  return `#${c.map((v, i) => srgb(TINT[i] * (grey + GREENER * (v - grey))).toString(16).padStart(2, '0')).join('')}`;
+}
+for (const colours of [COVER, SURFACE]) for (const name in colours) if (GRAIN[name] <= GRAIN['']) colours[name] = greener(colours[name]);
 
 // The square (east and north in km) of a square of ground.
 const squareOf = (g) => [Math.round((g.e0 + ORIGIN[0]) / 1000), Math.round((g.n0 + ORIGIN[1]) / 1000)];
@@ -147,10 +165,10 @@ export function readGround(path, name) {
 // stripe. The triangles of a crossing, those of paint within one of its stripes and those of road
 // within the gap between two (to TOLERANCE), carry the colour of the road under them and, in the colour's alpha,
 // where they are in the stripes' rhythm: 0 at a stripe's start, 0.5 at its end, 1 at the next one's
-// start, linear in between (`PAINT_ALPHA`: 1 to 245; 246 to 253 are LINES, 255 is the rest of the
-// ground, 0 a water's bed). What of a stripe lies in no such triangle (a square's edge cuts it) stays painted.
+// start, linear in between (`PAINT_ALPHA`: 1 to 237; 241 to 244 are GRAIN, 246 to 253 LINES, 255 is the rest of
+// the ground, 0 a water's bed). What of a stripe lies in no such triangle (a square's edge cuts it) stays painted.
 export const PAINTED = 'Fussgaengerstreifen';
-const PAINT_ALPHA = [1, 245], UNDER = new Set(['Strasse_Weg', 'uebrige_befestigte']);
+const PAINT_ALPHA = [1, 237], UNDER = new Set(['Strasse_Weg', 'uebrige_befestigte']);
 // The lines of the other markings, painted by the shader as well: their corners carry the colour of what is round them, and
 // in the alpha which paint they are, LINE_ALPHA and on in this order, those wider than LINE_THIN m from four further on. The
 // shader fades a line as pixels grow (LINES_GO in viewer/city.js), not when a coarser square takes over: the thin ones are gone, and
@@ -160,7 +178,8 @@ export const LINES = ['Markierung_weiss', 'Markierung_blau', 'Markierung_gelb', 
 export const LINE_ALPHA = 246, LINE_THIN = 0.15, LINE_WIDTH = 0.5;   // m
 export const PAINT_FAR = 0.5;
 const LINE_COLOURS = new Set(LINES.map((k) => rgb(COVER[k]).join()));
-const isPaint = (colour, v) => (colour[4 * v + 3] > 0 && colour[4 * v + 3] < 254) || LINE_COLOURS.has(colour.subarray(4 * v, 4 * v + 3).join());
+const GRAINS = new Set([...Object.values(GRAIN), PLAIN]);
+const isPaint = (colour, v) => (colour[4 * v + 3] > 0 && !GRAINS.has(colour[4 * v + 3])) || LINE_COLOURS.has(colour.subarray(4 * v, 4 * v + 3).join());
 function crossingPhases(g, kinds, crossings) {
   const { raw, tris, cover } = g, nt = tris.length / 3, TOLERANCE = 0.03, CELL = 10;
   const e = g.e0 + ORIGIN[0], n = g.n0 + ORIGIN[1];
@@ -241,23 +260,27 @@ export function finishGround(g, kinds, crossings, materials = []) {
   const crossing = Uint8Array.from({ length: nt }, (_, t) => !Number.isNaN(phase[3 * t]));
   const cut = patches(raw, tris, cover, surface, new Set(WATER_KINDS.map((k) => kinds.indexOf(k))));
   const lines = LINES.map((k) => kinds.indexOf(k)), line = new Uint8Array(nt);   // the alpha of a line's triangles, or 0
-  const ownOf = (t) => ((cover[t] !== painted || crossing[t]) && made[surface[t]]) || (crossing[t] ? road : colours[cover[t]]);   // paint out of the rhythm is no material's
-  // the colour round a line: of the first patch round it that isn't paint
+  const bare = (t) => cover[t] !== painted || crossing[t];   // paint out of the rhythm is no material's
+  const ownOf = (t) => (bare(t) && made[surface[t]]) || (crossing[t] ? road : colours[cover[t]]);
+  const grainOf = (t) => (bare(t) && made[surface[t]] ? GRAIN[materials[surface[t]]] : crossing[t] ? ASPHALT : GRAIN[kinds[cover[t]]]) ?? PLAIN;
+  const grain = new Uint8Array(nt);   // the alpha of each triangle without its paint
+  // the first patch round a line that isn't paint, or null
   const roundOf = (t) => {
     let q = cut.around[cut.patch[t]];
     while (q >= 0 && lines.includes(cover[q])) q = cut.around[q];
-    return q < 0 ? null : ownOf(q);
+    return q < 0 ? null : q;
   };
   for (let t = 0; t < nt; t++) {
     let me = 0, mn = 0;
     const side = sideOf(t), tag = (side * 256 + cover[t]) * 256 + surface[t];
     const round = lines.includes(cover[t]) && cut.width[t] < LINE_WIDTH ? roundOf(t) : null;
-    if (round) line[t] = LINE_ALPHA + lines.indexOf(cover[t]) + (cut.width[t] < LINE_THIN ? 0 : lines.length);
-    const own = round ?? ownOf(t);
+    if (round !== null) line[t] = LINE_ALPHA + lines.indexOf(cover[t]) + (cut.width[t] < LINE_THIN ? 0 : lines.length);
+    const own = ownOf(round ?? t);
+    grain[t] = grainOf(round ?? t);
     for (let k = 0; k < 3; k++) {
       const c = tris[3 * t + k];
       // a crossing's corners apart from the ground round it, and by where they are in its rhythm
-      const alpha = crossing[t] ? Math.round(PAINT_ALPHA[0] + phase[3 * t + k] * (PAINT_ALPHA[1] - PAINT_ALPHA[0])) : line[t] || 255;
+      const alpha = crossing[t] ? Math.round(PAINT_ALPHA[0] + phase[3 * t + k] * (PAINT_ALPHA[1] - PAINT_ALPHA[0])) : line[t] || grain[t];
       const key = line[t] ? `${c} ${tag} ${own} ${alpha}` : (c * 1024 * 256 + tag) * 256 + alpha;
       me += raw[3 * c] / 3000;
       mn += raw[3 * c + 1] / 3000;
@@ -275,7 +298,7 @@ export function finishGround(g, kinds, crossings, materials = []) {
     middle[2 * t + 1] = n0 + mn;
   }
   Object.assign(g, { position: new Float32Array(position), normal: new Float32Array(normal), colour: new Uint8Array(colour), index, middle,
-    side: new Uint8Array(sides), crossing, line });
+    side: new Uint8Array(sides), crossing, line, grain });
   return g;
 }
 
@@ -374,8 +397,6 @@ export function groundPart(g, list, error) {
 // locked against simplification: a crossing in its 50/50 mean of road and paint, and a thin line as what is round it. Returns the
 // mesh with those triangles on corners of their own (position, normal, colour, side, index).
 const crossingMean = (road) => {
-  const lin = (c) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4);
-  const srgb = (l) => Math.round(255 * (l <= 0.0031308 ? 12.92 * l : 1.055 * l ** (1 / 2.4) - 0.055));
   const paint = rgb(COVER[PAINTED]);
   return [0, 1, 2].map((k) => srgb(0.5 * (lin(road[k]) + lin(paint[k]))));
 };
@@ -390,7 +411,7 @@ function bakePaint(g, list, index) {
         position.push(...g.position.subarray(3 * v, 3 * v + 3));
         normal.push(...g.normal.subarray(3 * v, 3 * v + 3));
         const under = g.colour.subarray(4 * v, 4 * v + 3);
-        colour.push(...(g.crossing[t] ? crossingMean(under) : under), 255);
+        colour.push(...(g.crossing[t] ? crossingMean(under) : under), g.grain[t]);
         side.push(g.side[v]);
       }
       out[3 * i + k] = ids.get(v);
@@ -477,12 +498,13 @@ function welded({ position, normal, colour, side }, index, fixed, step) {
     (columns.get(key) ?? columns.set(key, []).get(key)).push(v);
     shades.set(shade, (shades.get(shade) ?? 0) + 1);
   }
-  // each colour as the commonest one like it; a crossing's alpha is its rhythm, and stays
+  // each colour as the commonest one like it of the same grain; paint's alpha says which it is, and stays
   const kept = [], shadeOf = new Map();
   for (const [shade] of [...shades].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))) {
     const c = shade.split(',').map(Number);
-    const like = c[3] === 255 ? kept.find((k) => [0, 1, 2].every((i) => Math.abs(k[i] - c[i]) <= ALIKE)) : null;
-    if (!like && c[3] === 255) kept.push(c);
+    if (!GRAINS.has(c[3])) { shadeOf.set(shade, c); continue; }
+    const like = kept.find((k) => k[3] === c[3] && [0, 1, 2].every((i) => Math.abs(k[i] - c[i]) <= ALIKE));
+    if (!like) kept.push(c);
     shadeOf.set(shade, like ?? c);
   }
   const height = new Map(), place = new Map();   // corner -> its height, and the number of its place
