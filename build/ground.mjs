@@ -120,10 +120,20 @@ export function readGround(path, name) {
 // stripe. The triangles of a crossing, those of paint within one of its stripes and those of road
 // within the gap between two (to TOLERANCE), carry the colour of the road under them and, in the colour's alpha,
 // where they are in the stripes' rhythm: 0 at a stripe's start, 0.5 at its end, 1 at the next one's
-// start, linear in between (`PAINT_ALPHA`: 1 to 253; 255 is the rest of the ground, 0 a water's
-// bed). What of a stripe lies in no such triangle (a square's edge cuts it) stays painted.
+// start, linear in between (`PAINT_ALPHA`: 1 to 245; 246 to 253 are LINES, 255 is the rest of the
+// ground, 0 a water's bed). What of a stripe lies in no such triangle (a square's edge cuts it) stays painted.
 export const PAINTED = 'Fussgaengerstreifen';
-const PAINT_ALPHA = [1, 253], UNDER = new Set(['Strasse_Weg', 'uebrige_befestigte']);
+const PAINT_ALPHA = [1, 245], UNDER = new Set(['Strasse_Weg', 'uebrige_befestigte']);
+// The lines of the other markings, painted by the shader as well: their corners carry the colour of what is round them, and
+// in the alpha which paint they are, LINE_ALPHA and on in this order, those wider than LINE_THIN m from four further on. The
+// shader fades a line as pixels grow (LINES_GO in viewer/city.js), not when a coarser square takes over: the thin ones are gone, and
+// a crossing is its mean colour, at PAINT_FAR m a pixel, and the squares drawn from there on have them no more. A marking
+// wider than LINE_WIDTH is ground in its own colour.
+export const LINES = ['Markierung_weiss', 'Markierung_blau', 'Markierung_gelb', 'Markierung_rot'];
+const LINE_ALPHA = 246, LINE_THIN = 0.15, LINE_WIDTH = 0.5;   // m
+export const PAINT_FAR = 0.5;
+const LINE_COLOURS = new Set(LINES.map((k) => rgb(COVER[k]).join()));
+const isPaint = (colour, v) => (colour[4 * v + 3] > 0 && colour[4 * v + 3] < 254) || LINE_COLOURS.has(colour.subarray(4 * v, 4 * v + 3).join());
 function crossingPhases(g, kinds, crossings) {
   const { raw, tris, cover } = g, nt = tris.length / 3, TOLERANCE = 0.03, CELL = 10;
   const e = g.e0 + ORIGIN[0], n = g.n0 + ORIGIN[1];
@@ -201,16 +211,27 @@ export function finishGround(g, kinds, crossings, materials = []) {
   const ids = new Map(), position = [], normal = [], colour = [], sides = [];
   const index = new Uint32Array(3 * nt), middle = new Float64Array(2 * nt);
   const colours = kinds.map((k) => rgb(COVER[k] ?? COVER[''])), made = materials.map((m) => m && rgb(SURFACE[m]));
-  const crossing = new Uint8Array(nt);
+  const crossing = Uint8Array.from({ length: nt }, (_, t) => !Number.isNaN(phase[3 * t]));
+  const cut = patches(raw, tris, cover, surface, new Set(WATER_KINDS.map((k) => kinds.indexOf(k))));
+  const lines = LINES.map((k) => kinds.indexOf(k)), line = new Uint8Array(nt);   // the alpha of a line's triangles, or 0
+  const ownOf = (t) => ((cover[t] !== painted || crossing[t]) && made[surface[t]]) || (crossing[t] ? road : colours[cover[t]]);   // paint out of the rhythm is no material's
+  // the colour round a line: of the first patch round it that isn't paint
+  const roundOf = (t) => {
+    let q = cut.around[cut.patch[t]];
+    while (q >= 0 && lines.includes(cover[q])) q = cut.around[q];
+    return q < 0 ? null : ownOf(q);
+  };
   for (let t = 0; t < nt; t++) {
     let me = 0, mn = 0;
     const side = sideOf(t), tag = (side * 256 + cover[t]) * 256 + surface[t];
-    crossing[t] = Number.isNaN(phase[3 * t]) ? 0 : 1;
+    const round = lines.includes(cover[t]) && cut.width[t] < LINE_WIDTH ? roundOf(t) : null;
+    if (round) line[t] = LINE_ALPHA + lines.indexOf(cover[t]) + (cut.width[t] < LINE_THIN ? 0 : lines.length);
+    const own = round ?? ownOf(t);
     for (let k = 0; k < 3; k++) {
       const c = tris[3 * t + k];
       // a crossing's corners apart from the ground round it, and by where they are in its rhythm
-      const alpha = crossing[t] ? Math.round(PAINT_ALPHA[0] + phase[3 * t + k] * (PAINT_ALPHA[1] - PAINT_ALPHA[0])) : 255;
-      const key = (c * 1024 * 256 + tag) * 256 + alpha;
+      const alpha = crossing[t] ? Math.round(PAINT_ALPHA[0] + phase[3 * t + k] * (PAINT_ALPHA[1] - PAINT_ALPHA[0])) : line[t] || 255;
+      const key = line[t] ? `${c} ${tag} ${own} ${alpha}` : (c * 1024 * 256 + tag) * 256 + alpha;
       me += raw[3 * c] / 3000;
       mn += raw[3 * c + 1] / 3000;
       if (!ids.has(key)) {
@@ -218,8 +239,6 @@ export function finishGround(g, kinds, crossings, materials = []) {
         position.push(...at(c));
         const o = 12 * c + 3 * side, len = Math.hypot(normals[o], normals[o + 1], normals[o + 2]) || 1;
         normal.push(normals[o] / len, normals[o + 1] / len, normals[o + 2] / len);
-        const bare = cover[t] !== painted || crossing[t];   // paint out of the rhythm is no material's
-        const own = (bare && made[surface[t]]) || (crossing[t] ? road : colours[cover[t]]);
         colour.push(own[0], own[1], own[2], alpha);
         sides.push(side);
       }
@@ -229,7 +248,7 @@ export function finishGround(g, kinds, crossings, materials = []) {
     middle[2 * t + 1] = n0 + mn;
   }
   Object.assign(g, { position: new Float32Array(position), normal: new Float32Array(normal), colour: new Uint8Array(colour), index, middle,
-    side: new Uint8Array(sides), ...patches(raw, tris, cover, surface, new Set(WATER_KINDS.map((k) => kinds.indexOf(k)))), crossing });
+    side: new Uint8Array(sides), crossing, line });
   return g;
 }
 
@@ -292,13 +311,16 @@ function patches(raw, tris, cover, surface, water) {
 // squares of 1 km, a skirt of SKIRT m: two squares are triangulated each on its own, so their
 // corners along the edge between them differ, and the skirt fills the cracks between them, and
 // those to the land round the city, which is coarser.
-// It is made simpler as `simplified` says, a coarse square's first by thinAway and welded.
+// It is made simpler as `simplified` says, a coarse square's first by bakePaint and welded.
 // The colours' edges are seams (corners of their own), which meshoptimizer keeps as lines and moves
 // only along, within the error. The normals count too, so that the shading doesn't change: weighed
 // against the positions scaled down to the part's size, so 1 held them all but fixed (74% of the
 // leaves' triangles kept), and 0.1 let coarse squares shade differently.
 export const SKIRT = 3;
 const NORMAL_WEIGHT = 0.3;
+// of a coarse square's error, how far its ground may be off: at all of it, where the square takes over a pixel of the page and so two
+// of a sharp screen's, paths and lawns were seen to change their shape
+const EDGES = 0.5;
 const NEAR = 0.1;   // m of error up to which a square is drawn from close by
 export function groundPart(g, list, error) {
   let index = new Uint32Array(3 * list.length);
@@ -307,9 +329,10 @@ export function groundPart(g, list, error) {
   if (error > 0) {
     // the nearest squares keep each line and step
     if (error > NEAR) {
-      mesh = thinAway(g, list, index, error) ?? g;
-      mesh = welded(mesh, mesh === g ? index : mesh.index, fixedPlaces(g, list), Math.min(error, STEP));
+      if (error >= PAINT_FAR) ({ index } = mesh = bakePaint(g, list, index));
+      mesh = welded(mesh, index, fixedPlaces(g, list), Math.min(error, STEP));
       index = mesh.index;
+      error *= EDGES;
     }
     index = simplified(mesh, index, error);
   }
@@ -320,53 +343,32 @@ export function groundPart(g, list, error) {
     && Math.round(p[3 * a + i] / 1000) === Math.round(p[3 * b + i] / 1000)), SKIRT);
 }
 
-// The ground as a coarse square shows it. A coarse square is drawn where a pixel is `error` m or
-// more, out to any distance, and the ground's colours are triangles of their own, which the screen
-// samples once a pixel: a line of paint or a step's edge would be dots and broken lines from
-// afar. So what is thin for the square (a patch narrower than twice its error) takes the colour of
-// the wider patch round it (`around` in patches), or of that one's while it is thin too, as a
-// texture's smaller mipmap levels average a thin line away into what is round it. The crossings stay
-// while a stripe is still wider than a pixel (`error < CROSSING_FAR`), where the viewer paints their
-// stripes (crossingPhases); beyond that they bake into their 50/50 mean road+paint colour so their
-// vertices don't stay locked against simplification. Returns the mesh with those triangles on corners
-// of their own (position, normal, colour, index), or null when nothing is thin.
-const CROSSING_FAR = 0.45;
+// The ground without the paint that the shader has faded where a square of PAINT_FAR or more takes over, as its corners would stay
+// locked against simplification: a crossing in its 50/50 mean of road and paint, and a thin line as what is round it. Returns the
+// mesh with those triangles on corners of their own (position, normal, colour, side, index).
 const crossingMean = (road) => {
   const lin = (c) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4);
   const srgb = (l) => Math.round(255 * (l <= 0.0031308 ? 12.92 * l : 1.055 * l ** (1 / 2.4) - 0.055));
   const paint = rgb(COVER[PAINTED]);
   return [0, 1, 2].map((k) => srgb(0.5 * (lin(road[k]) + lin(paint[k]))));
 };
-function thinAway(g, list, index, error) {
-  // the patch whose colour a thin one takes: the first wide one round it, or the last one there is
-  const target = (p) => {
-    let q = g.around[p];
-    while (q >= 0 && g.width[q] < 2 * error && g.around[q] >= 0) q = g.around[q];
-    return q;
-  };
-  const bakeCrossings = error >= CROSSING_FAR;
-  const ids = new Map(), position = [], normal = [], colour = [], side = [], out = index.slice();
-  let next = g.position.length / 3;
-  for (let i = 0; i < list.length; i++) {
-    const t = list[i];
-    const bake = bakeCrossings && g.crossing[t];
-    if (!bake && (g.width[t] >= 2 * error || g.crossing[t])) continue;
-    const q = bake ? -2 : target(g.patch[t]);
-    if (!bake && q < 0) continue;
+function bakePaint(g, list, index) {
+  const ids = new Map(), position = [], normal = [], colour = [], side = [], out = index.slice(), first = g.position.length / 3;
+  list.forEach((t, i) => {
+    if (!g.crossing[t] && !(g.line[t] && g.line[t] < LINE_ALPHA + LINES.length)) return;
     for (let k = 0; k < 3; k++) {
-      const v = index[3 * i + k], key = `${g.tris[3 * t + k]},${g.side[v]},${q},${bake ? g.surface?.[t] : ''}`;
-      if (!ids.has(key)) {
-        ids.set(key, next++);
-        position.push(g.position[3 * v], g.position[3 * v + 1], g.position[3 * v + 2]);
-        normal.push(g.normal[3 * v], g.normal[3 * v + 1], g.normal[3 * v + 2]);
-        if (bake) colour.push(...crossingMean(g.colour.subarray(4 * v, 4 * v + 3)), 255);
-        else colour.push(...g.colour.subarray(4 * g.index[3 * q], 4 * g.index[3 * q] + 3), 255);
+      const v = index[3 * i + k];
+      if (!ids.has(v)) {
+        ids.set(v, first + ids.size);
+        position.push(...g.position.subarray(3 * v, 3 * v + 3));
+        normal.push(...g.normal.subarray(3 * v, 3 * v + 3));
+        const under = g.colour.subarray(4 * v, 4 * v + 3);
+        colour.push(...(g.crossing[t] ? crossingMean(under) : under), 255);
         side.push(g.side[v]);
       }
-      out[3 * i + k] = ids.get(key);
+      out[3 * i + k] = ids.get(v);
     }
-  }
-  if (!ids.size) return null;
+  });
   return { position: joined(Float32Array, g.position, position), normal: joined(Float32Array, g.normal, normal), colour: joined(Uint8Array, g.colour, colour),
     side: joined(Uint8Array, g.side, side), index: out };
 }
@@ -381,8 +383,8 @@ const FOLD = 1e-4;       // m2 turned over, seen from above
 const FOLD_TRIES = 12;
 function simplified({ position, normal, colour }, index, error) {
   const w = NORMAL_WEIGHT, lock = new Uint8Array(colour.length / 4);
-  // a crossing's corners stay: its rhythm is in them (crossingPhases)
-  for (let v = 0; v < lock.length; v++) lock[v] = colour[4 * v + 3] >= PAINT_ALPHA[0] && colour[4 * v + 3] <= PAINT_ALPHA[1] ? 1 : 0;
+  // paint's corners stay: a crossing's rhythm is in them (crossingPhases), and a marking would shrink to a sliver or nothing
+  for (let v = 0; v < lock.length; v++) lock[v] = isPaint(colour, v) ? 1 : 0;
   const CELL = 2, cells = new Map(), cell = (x) => Math.floor(x / CELL);
   for (let tries = 0; tries < FOLD_TRIES; tries++) {
     const [out] = MeshoptSimplifier.simplifyWithAttributes(index, position, 3, normal, 3, [w, w, w], lock, 0, error, ['ErrorAbsolute', 'LockBorder', 'Sparse']);

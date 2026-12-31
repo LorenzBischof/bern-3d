@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MeshoptSimplifier } from 'meshoptimizer';
 import { ORIGIN } from '../build/grid.mjs';
-import { COVER, SURFACE, finishGround, groundPart, rgb } from '../build/ground.mjs';
+import { COVER, LINES, PAINT_FAR, SURFACE, finishGround, groundPart, rgb } from '../build/ground.mjs';
 
 const KINDS = ['Strasse_Weg', 'Trottoir', 'Fussgaengerstreifen'], KERB = 0.12, STEPS = 50, AT = 24;   // 20 m apart; the kerb at the 24th
 
@@ -53,7 +53,7 @@ test('a part keeps every corner of its border, and nothing folds over', () => {
   }
 });
 
-test('a coarse square bakes zebra crossings to solid colour so they can simplify', () => {
+test('a square keeps the stripes of a crossing for the shader until they are its mean colour', () => {
   const xs = [0, 100, 100.5, 101, 101.5, 102, 200], ys = [0, 100, 104, 200];
   const raw = [], tris = [], cover = [];
   for (const y of ys) for (const x of xs) raw.push(Math.round(x * 1000), Math.round(y * 1000), 0);
@@ -68,8 +68,30 @@ test('a coarse square bakes zebra crossings to solid colour so they can simplify
     ['Strasse_Weg', 'Fussgaengerstreifen'], [{ outlines: [rect(100, 100.5), rect(101, 101.5)] }]);
   const fine = groundPart(g, all(g), 0.25), coarse = groundPart(g, all(g), 0.5);
   const alphas = (p) => Array.from({ length: p.colour.length / 4 }, (_, i) => p.colour[4 * i + 3]);
-  assert.ok(alphas(fine).some((a) => a < 255), 'fine keeps shader stripe alpha');
+  assert.deepEqual(new Set(alphas(fine)), new Set([1, 123, 245, 255]));
   assert.ok(alphas(coarse).every((a) => a === 255), 'coarse bakes crossing to solid colour');
+});
+
+test('a line of paint has the colour round it, a thin one until the shader has faded it, and a wide one is plain ground', () => {
+  const xs = [0, 100, 100.12, 200, 201, 300], ys = [0, 100, 104, 200], raw = [], tris = [], cover = [];
+  for (const y of ys) for (const x of xs) raw.push(Math.round(x * 1000), Math.round(y * 1000), 0);
+  for (let j = 0; j + 1 < ys.length; j++) for (let i = 0; i + 1 < xs.length; i++) {
+    const a = j * xs.length + i, kind = j === 1 && i === 1 ? 1 : j === 1 && i === 3 ? 2 : 0;
+    tris.push(a, a + 1, a + xs.length + 1, a, a + xs.length + 1, a + xs.length);
+    cover.push(kind, kind);
+  }
+  const g = finishGround({ raw: Int32Array.from(raw), tris: Uint32Array.from(tris), cover: Uint8Array.from(cover), e0: 0, n0: 0 },
+    ['Strasse_Weg', LINES[0], LINES[3]], []);
+  for (const error of [0.03, 0.25, 0.5]) {
+    const { position, colour } = groundPart(g, all(g), error), line = [], wide = [];
+    for (let v = 0; v < colour.length / 4; v++) {
+      if (colour[4 * v + 3] === 246) line.push(v);
+      else if (colour.subarray(4 * v, 4 * v + 3).join() === rgb(COVER[LINES[3]]).join()) wide.push(v);
+    }
+    assert.deepEqual(new Set(line.map((v) => `${position[3 * v].toFixed(2)},${-position[3 * v + 2]}`)), new Set(error < PAINT_FAR ? ['100.00,100', '100.12,100', '100.00,104', '100.12,104'] : []), `${error} m`);
+    for (const v of line) assert.deepEqual([...colour.subarray(4 * v, 4 * v + 3)], rgb(COVER.Strasse_Weg));
+    assert.ok(wide.length >= 4 && wide.every((v) => colour[4 * v + 3] === 255));
+  }
 });
 
 test('a material has its colour on whatever cover', () => {

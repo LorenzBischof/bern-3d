@@ -11,7 +11,7 @@ import { sculptureMesh, sculpturePart } from './sculptures.mjs';
 
 export const LEAF = 250, COARSEST = 1000;
 // m the leaves' ground may be off the survey's: where it is flat, a quarter fewer triangles. 2 or 3 pixels of a phone from
-// the closest the viewer goes (20 m); the lines of paint, some 10 cm wide, must stay (thinAway in ground.mjs)
+// the closest the viewer goes (20 m); the lines of paint, some 10 cm wide, must stay
 const LEAF_GROUND = 0.03;
 // m the corners are rounded to (glb.mjs): the same for all the squares of 250 to 1000 m, as they meet without a skirt
 // (groundPart); the preview and the land have one
@@ -20,8 +20,8 @@ const CITY_STEP = 1 / 256, LAND_STEP = 1 / 16;
 // OVERVIEW, where there is only the stand-in, as large as the square, so that it is always refined
 export const errorOf = (size) => (size === LEAF ? 0 : size === PREVIEW ? PREVIEW_SHOWN : size === OVERVIEW ? OVERVIEW_SHOWN : size > COARSEST ? size : 0.25 * size / (2 * LEAF));
 // how far a building may be off its shape in a square of each size, in m, so that its roofs look the same as
-// the finer squares come in (simplified in buildings.mjs)
-const SHAPE = { [2 * LEAF]: 0.05, [COARSEST]: 0.05, [PREVIEW]: 0.25, [OVERVIEW]: 2 };
+// the finer squares come in (simplified in buildings.mjs); up to COARSEST a bridge too, or it loses its struts
+export const SHAPE = { [2 * LEAF]: 0.05, [COARSEST]: 0.05, [PREVIEW]: 0.25, [OVERVIEW]: 2 };
 
 const packed = (meshes, step, box = null) => (meshes.length ? { ...glb(meshes, step), layer: meshes.map((m) => m.name).join(' and '), box } : null);
 const landMesh = (land) => ({ name: 'land', ...land.part, extras: { layer: 'ground' } });
