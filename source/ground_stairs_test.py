@@ -21,7 +21,7 @@ class GroundStairsTest(unittest.TestCase):
             triangles = np.array([[0, 1, 2], [2, 3, 0], [1, 4, 2]])
             walk = np.zeros(3, bool)
             walk_area = shapely.Polygon()
-            ground = 500. + points[:, 0] / 2
+            heights = 500. + points[triangles][:, :, 0] / 2
 
             def ground_heights(self, xy):
                 return 500. + xy[:, 0] / 2

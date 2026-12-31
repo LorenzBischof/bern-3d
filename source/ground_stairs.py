@@ -1041,11 +1041,10 @@ def build_stairs_mesh(specs, tin, box, kinds_map, kerb_down=0.05):
     edges = {tuple(sorted((u, v))) for a, b, c in rep for u, v in ((a, b), (b, c), (c, a))}
     seam_edges = []
     for i in np.flatnonzero(adjacent):
-        a, b, c = tin.triangles[i]
-        h = tin.walk_heights if tin.walk[i] else tin.ground
-        for u, v in ((a, b), (b, c), (c, a)):
+        for k, l in ((0, 1), (1, 2), (2, 0)):
+            u, v = tin.triangles[i][[k, l]]
             if tuple(sorted((u, v))) in edges:
-                seam_edges.append((tin.points[u], tin.points[v], h[u], h[v]))
+                seam_edges.append((tin.points[u], tin.points[v], *tin.heights[i][[k, l]]))
 
     seam_lines = [shapely.LineString([e[0], e[1]]) for e in seam_edges]
     seam_tree = shapely.STRtree(seam_lines) if seam_lines else None
