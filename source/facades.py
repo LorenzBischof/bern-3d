@@ -55,7 +55,7 @@ def main():
         squares[path.stem] = {'buildings': len(rows), 'bytes': len(data),
                               'sha256': hashlib.sha256(data).hexdigest()}
     print(f'{listed} buildings in the register, {missing} with an EGID it lists as not standing or not at all', file=sys.stderr)
-    write_index('facades', squares, {'sources': SOURCES}, replace=True)
+    write_index('facades', squares, {'sources': SOURCES}, replace=True, folder=MADE)
 
 
 if __name__ == '__main__':

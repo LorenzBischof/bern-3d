@@ -417,7 +417,7 @@ def main():
     for old in folder.glob('*.bin'):
         if old.stem not in index:
             old.unlink()
-    write_index('barriers', index, {'sources': SOURCES}, replace=True)
+    write_index('barriers', index, {'sources': SOURCES}, replace=True, folder=MADE)
     print(f'barriers: {dict(counts)} in {len(index)} squares', flush=True)
 
 

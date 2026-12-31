@@ -1,7 +1,8 @@
 """Tests of make.py that need no data and only Python itself:
 
     python3 -m unittest discover -s source -p '*_test.py'"""
-import contextlib, io, json, tempfile, unittest
+import ast, contextlib, io, json, re, tempfile, unittest
+from collections import Counter
 from pathlib import Path
 from unittest import mock
 
@@ -73,6 +74,23 @@ class Stale(unittest.TestCase):
         self.assertEqual(self.stale(), 'low high other')
         (self.made / 'facades' / '1-1.json').write_bytes(b'cut')
         self.assertEqual(self.stale(), 'low high other facades')
+
+
+class Shared(unittest.TestCase):
+    def test_no_list_of_layers(self):
+        """In code that several layers use: a new layer, added to it, would have them all made again."""
+        used = Counter(each for command, *_ in make.LAYERS.values() for each in make.code(command[0]))
+        self.assertEqual(used['swissdata.py:write_index'], len(make.LAYERS))
+        for file in {each.split(':')[0] for each, scripts in used.items() if scripts > 1}:
+            module = digests.Module(file)
+            parts = {f'{file}:{name}': nodes for name, nodes in module.defined.items()}
+            parts |= {f'{file}: {digests.digest([node])}': [node] for node in module.run}
+            for part, nodes in parts.items():
+                if used[part] > 1:
+                    words = {word for node in nodes for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                             for word in re.findall(r'[\w-]+', n.value)}
+                    # one or two are what it reads
+                    self.assertLess(len(words & make.LAYERS.keys()), 3, f'{part} lists layers: let the script of each say it')
 
 
 if __name__ == '__main__':

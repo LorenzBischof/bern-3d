@@ -108,7 +108,7 @@ def main():
     (MADE / 'signals.bin').write_bytes(data)
     write_index('signals', {'all': {'masts': len(masts) - off, 'parts': len(rows), 'bytes': len(data),
                                     'sha256': hashlib.sha256(data).hexdigest()}},
-                {'sources': read_index()['signal-masts']['sources']}, replace=True)
+                {'sources': read_index()['signal-masts']['sources']}, replace=True, folder=MADE)
     print(f'tiles/made/signals.bin: {len(masts) - off} masts, {len(rows)} parts, {len(data) // 1024} KB; {off} left out where '
           'the ground has no height', file=sys.stderr)
 

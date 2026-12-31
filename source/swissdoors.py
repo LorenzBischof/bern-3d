@@ -208,7 +208,7 @@ def main():
         total += count
         print(f'{path.stem}: {count} doors', file=sys.stderr)
     print(f'{total} doors of {tried} entrance points', file=sys.stderr)
-    write_index('doors', done, {'sources': SOURCES}, replace=True)
+    write_index('doors', done, {'sources': SOURCES}, replace=True, folder=MADE)
 
 
 if __name__ == '__main__':

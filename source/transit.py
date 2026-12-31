@@ -816,7 +816,7 @@ def main():
         per_type[head['types'][t[3]]] += 1
     write_index('transit', {'all': {'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'feed': feed['version'],
                                     'trips': len(trip_arr), 'vehicles': dict(sorted(per_type.items()))}},
-                {'sources': SOURCES}, replace=True)
+                {'sources': SOURCES}, replace=True, folder=MADE)
 
 
 if __name__ == '__main__':

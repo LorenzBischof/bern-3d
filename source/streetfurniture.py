@@ -682,7 +682,7 @@ def main():
     data = MAGIC + struct.pack('<II', VERSION, len(rows)) + rows.tobytes()
     (MADE / 'lamps.bin').write_bytes(data)
     write_index('lamps', {'all': {'lamps': len(rows), 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}},
-                {'sources': LAMP_SOURCES}, replace=True)
+                {'sources': LAMP_SOURCES}, replace=True, folder=MADE)
     print(f'tiles/made/lamps.bin: {len(rows)} lamps, {len(data) // 1024} KB', file=sys.stderr)
 
     items, how = small_items(nodes, ways, ground, seated, feet)
@@ -721,7 +721,7 @@ def main():
         print(f'{kind}: {dict(sorted(by.items()))}', file=sys.stderr)
     if off:
         print(f'{off} things left out where the ground has no height', file=sys.stderr)
-    write_index('furniture', done, {'sources': SOURCES}, replace=True)
+    write_index('furniture', done, {'sources': SOURCES}, replace=True, folder=MADE)
 
 
 if __name__ == '__main__':
