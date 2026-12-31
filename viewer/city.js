@@ -21,6 +21,7 @@ import { createTrees } from './trees.js';
 import { createRails } from './rails.js';
 import { createLamps, streetLight } from './lamps.js';
 import { createSignals } from './signals.js';
+import { createMasts } from './masts.js';
 import { createParkDoors } from './park-doors.js';
 import { bern } from './clock.js';
 import { CLOSE, createSunShadows, sunShadow, withCloseShadows } from './sun.js';
@@ -323,6 +324,10 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   const signals = createSignals({ url: new URL('signals.bin', base).href, query: VERSION || base.search, frame, extend, invalidate,
     shade: outdoorsLit, after: sharpView });
   signals.loaded.catch((e) => console.warn(`no signals: ${e.message}`));
+  // power lines, masts, railway signals and buffer stops, lit and curved as the rest (masts.js)
+  const masts = createMasts({ url: new URL('masts.bin.gz', base).href, query: VERSION || base.search, frame, extend, invalidate,
+    shade: outdoors, after: sharpView });
+  masts.loaded.catch((e) => console.warn(`no masts: ${e.message}`));
   // the buildings' shadows by day (sun.js)
   const sunShadows = createSunShadows({ url: new URL('shadows/', base).href, query: VERSION || base.search, frame, renderer,
     invalidate, after: firstTiles, compile: compileClose });
@@ -417,7 +422,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   const tilesLoading = () => !tiles.root || tiles.loadProgress < 1 || (revealStart !== null && reveal.value < 1);
   let extrasIn = false, sharpened = false, sharpQueued = false, sharpDone = false, sharpEnough = false;
   sharpView.then(() => { sharpEnough = true; invalidate(); });
-  Promise.allSettled([trees.loaded, rails.loaded, lamps.loaded, signals.loaded]).then(() => { extrasIn = true; invalidate(); });
+  Promise.allSettled([trees.loaded, rails.loaded, lamps.loaded, signals.loaded, masts.loaded]).then(() => { extrasIn = true; invalidate(); });
   const seen = new THREE.Matrix4(), seenProjection = new THREE.Matrix4(), size = new THREE.Vector2(), seenSize = new THREE.Vector2();
   const viewChanged = () => {
     renderer.getDrawingBufferSize(size);
@@ -496,7 +501,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
   const treesHolder = new THREE.Group();
   treesHolder.matrixAutoUpdate = false;
   treesHolder.matrix.copy(frame).invert();
-  treesHolder.add(trees.group, rails.group, lamps.group, signals.group, parkDoors.group);
+  treesHolder.add(trees.group, rails.group, lamps.group, signals.group, masts.group, parkDoors.group);
   tiles.group.add(treesHolder);
   return {
     group: tiles.group,
@@ -530,6 +535,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
       rails.update(camera, height);
       const lightingUp = lamps.update(camera, height);
       signals.update(camera, height);
+      masts.update(camera, height);
       parkDoors.update(camera);
       // not while the view comes in: its first squares are so large that the camera is in them
       sunShadows.update(camera, chooseMaterials() && sharpEnough, !this.loading);
@@ -553,6 +559,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
     lamps,
     // their lights follow the time of day (setTime) and glow at night (setNight)
     signals,
+    masts,
     parkDoors,
     sunShadows,
     // whether the water was drawn in the last frame and moves, so that another frame should follow;

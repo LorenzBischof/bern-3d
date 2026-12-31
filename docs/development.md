@@ -248,7 +248,7 @@ On a push to `main` that changes what the site is made from, [`pages.yml`](../.g
 builds and checks it ("Checks", above) and publishes it on GitHub Pages. Any static host will do: the
 result is the folder `public/`.
 
-The buildings, ground, bridges, rails, street furniture, lamps, traffic signals, doors and the timetable (`tiles/made/`) are kept in GitHub's cache between
+The buildings, ground, bridges, rails, street furniture, lamps, traffic signals, masts, doors and the timetable (`tiles/made/`) are kept in GitHub's cache between
 runs. `source/make.py` compares what each is made from (the functions and constants its script uses, `source/digests.py`; pinned Python packages, files and layers it reads,
 of the ground only the shape) with what it was
 made from last, and makes only what differs: nothing for a change to the viewer, some minutes for the buildings. Of the ground it makes only the
