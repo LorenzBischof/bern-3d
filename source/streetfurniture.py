@@ -27,7 +27,8 @@ The street lamps stand on a bridge's deck where their street is on it, facing th
 (bernlamps.likely). Under a low bridge, a shelter's roof or another roof (tiles/made/buildings) a lamp is fixed to that, without a pole. The sizes that aren't
 tagged are a likeness, not measured, and the same everywhere in the city. Bollards, signs, playground things and other small
 items are street_items.py's. Toboggan runs and towers come from
-attractions.py. Fences, walls and hedges are not drawn (yet).
+attractions.py, the railings of the bridges that the scan has and the city's model lacks from bridges.py. Fences, walls and
+hedges are not drawn (yet).
 
 tiles/made/lamps.bin: b'CLMP', uint32 version, uint32 count; then for each lamp east and north from
 ORIGIN, the height of its foot and the lamp's height, in cm, the direction square to its street, towards
@@ -53,6 +54,7 @@ import stair_handrails
 import street_items
 from street_items import number
 from city_ground import ORIGIN, Ground
+import bridges as bridge_parts
 from pack import pack
 import osm
 import pitch_equipment
@@ -542,6 +544,8 @@ def main():
                 sights[math.floor(at[0] / 1000), math.floor(at[1] / 1000)].append((f'{field[0]} equipment', T.parts))
     for (e, n), parts in stair_handrails.handrails(nodes, ways, ground):
         sights[math.floor(e / 1000), math.floor(n / 1000)].append(('handrail', parts))
+    for (e, n), kind, faces, colour in bridge_parts.things(bridge_parts.found()):
+        sights[math.floor(e / 1000), math.floor(n / 1000)].append((kind, [(faces, colour)]))
 
     lights, numbers = bernlamps.lights()
     keep = np.array([ground.inside(e, n) for e, n in lights])

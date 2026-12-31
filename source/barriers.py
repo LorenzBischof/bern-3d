@@ -13,6 +13,7 @@ from collections import Counter, defaultdict
 import numpy as np
 import shapely
 
+import bridges
 import osm
 import survey
 from city_ground import Ground
@@ -23,6 +24,7 @@ from swissdata import MADE, TILES, write_index
 from under_bridges import area
 
 MIN_LENGTH = 0.5
+ON_RAILING = 0.8, 1.0   # m in plan and height between a mapped fence and the bridge railing (bridges.py) that it is
 # Width and fallback height in metres. Thin fences are drawn as posts and two rails.
 SIZES = {'wall': (0.25, 1.0), 'retaining_wall': (0.25, 0.8), 'fence': (0.07, 1.1), 'hedge': (0.75, 1.6)}
 COLOURS = {'wall': (148, 143, 131), 'retaining_wall': (140, 134, 122), 'fence': (91, 87, 77), 'hedge': (77, 98, 55)}
@@ -48,6 +50,23 @@ def mapped(bounds, extract):
             yield from ((kind, poly, tags) for poly in shapely.get_parts(areas_only(area([list(line.coords)]))))
         else:
             yield kind, line, tags
+
+
+class Railings:
+    """The bridges' measured railings, which streetfurniture.py draws: a fence or wall mapped along one is the same thing."""
+
+    def __init__(self, rows):
+        self.lines = [bridges.Line(row['rail']) for row in rows if 'rail' in row]
+        self.tree = shapely.STRtree([shapely.LineString(line.corners[:, :2]) for line in self.lines])
+
+    def along(self, segment, base, top):
+        """The areas along those at the height of a segment of a fence from `base` to `top`."""
+        near, over = ON_RAILING
+        middle = segment.interpolate(0.5, normalized=True)
+        for i in self.tree.query(segment, 'dwithin', near):
+            plan, line = self.tree.geometries[i], self.lines[i]
+            if base - over < line(plan.project(middle))[2] < top + over:
+                yield plan.buffer(near)
 
 
 def surveyed(bounds):
@@ -235,6 +254,7 @@ def main():
     del built
     structures = list(meshes(MADE / 'structures'))
     decks = Surfaces(np.concatenate(structures) if structures else [])
+    railings = Railings(bridges.found())
     coverage = shapely.union_all([shapely.box(e * 1000, n * 1000, (e + 1) * 1000, (n + 1) * 1000)
                                   for e, n in ground.squares])
     rows = defaultdict(list)
@@ -351,6 +371,8 @@ def main():
                 segment = shapely.LineString([a, b])
                 limit = footprint(segment, 1.5)
                 cuts.extend(mask.intersection(limit) for mask in blockers(segment, base, base + top))
+                if kind in ('fence', 'wall'):
+                    cuts.extend(mask.intersection(limit) for mask in railings.along(segment, base, base + top))
                 if kind in ('wall', 'retaining_wall'):
                     for i in survey_index.query(segment, 'dwithin', 0.65):
                         if grade < base + top and grade + retained_tops[i] > base + 0.05:

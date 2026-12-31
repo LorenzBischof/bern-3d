@@ -3,9 +3,10 @@ from unittest import mock
 
 import numpy as np
 import shapely
+import shapely.affinity
 
 import bernstructures
-from bernstructures import joined, surveyed
+from bernstructures import joined, straight, surveyed
 
 
 def survey(**kinds):
@@ -28,6 +29,11 @@ class Outlines(unittest.TestCase):
         ragged = shapely.union(shapely.box(1, 1, 38, 9), shapely.box(5, 0, 9, 11))
         self.assertLess(shapely.symmetric_difference(self.outline(ragged, Bruecke_Passerelle=bridge), bridge).area, 0.1)
 
+    def test_a_cell_beside_a_surveyed_bridge_is_not_deck(self):
+        bridge = shapely.box(0, 0, 40, 3)
+        ragged = shapely.union(bridge, shapely.Polygon([(18, 3), (20, 5.3), (22, 3)]))
+        self.assertLess(shapely.symmetric_difference(self.outline(ragged, Bruecke_Passerelle=bridge), bridge).area, 0.1)
+
     def test_a_deck_ends_at_the_streets_edge(self):
         street = shapely.box(-50, 0, 90, 10)
         found = self.outline(shapely.box(0, 1, 40, 11), Strasse_Weg=street)
@@ -39,6 +45,28 @@ class Outlines(unittest.TestCase):
     def test_a_narrow_deck_the_survey_has_not_stays(self):
         deck = shapely.box(0, 0, 40, 2.2)
         self.assertLess(shapely.symmetric_difference(self.outline(deck), deck).area, 0.1)
+
+
+class Straight(unittest.TestCase):
+    def ragged(self, width):
+        """A deck of 20 m at an angle in the scan's cells of 1 m."""
+        turned = shapely.affinity.rotate(shapely.box(0, 0, 20, width), 25)
+        e, n = (v.ravel() for v in np.meshgrid(np.arange(-5, 25), np.arange(-15, 20)))
+        cells = shapely.box(e, n, e + 1, n + 1)
+        return turned, shapely.union_all(cells[shapely.contains(turned, shapely.centroid(cells))])
+
+    def test_a_narrow_deck_in_cells(self):
+        deck, cells = self.ragged(3)
+        found = straight(cells)
+        self.assertEqual(len(found.exterior.coords), 5)
+        self.assertAlmostEqual(found.area, cells.area, places=3)
+        self.assertGreater(shapely.intersection(found, deck).area, 0.85 * deck.area)
+
+    def test_not_a_wide_or_a_bent_one(self):
+        wide = self.ragged(9)[1]
+        self.assertIs(straight(wide), wide)
+        bent = shapely.union(shapely.box(0, 0, 20, 2), shapely.box(18, 0, 20, 15))
+        self.assertIs(straight(bent), bent)
 
 
 class Joined(unittest.TestCase):
