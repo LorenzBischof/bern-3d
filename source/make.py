@@ -37,8 +37,8 @@ LAYERS = {
     'rails': (('swissrails.py',), ('ground', 'structures', 'transit-network'), (), ('rails.bin',)),
     'furniture': (('streetfurniture.py',), ('buildings', 'ground', 'structures'), ('source/survey', 'tiles/sculptures', 'tiles/shelters', 'tiles/sports.json', 'tiles/street-items.json'), ('furniture', 'lamps.bin')),
     'signals': (('signals.py',), ('ground', 'structures'), ('tiles/signals.json',), ('signals.bin',)),
-    'doors': (('swissdoors.py',), ('buildings', 'ground'), (), ('doors',)),
-    'facades': (('facades.py',), ('buildings',), ('source/survey',), ('facades',)),
+    'doors': (('swissdoors.py',), ('buildings', 'ground'), ('tiles/arcades.json',), ('doors',)),
+    'facades': (('facades.py',), ('buildings',), (), ('facades',)),
     'transit': (('transit.py',), ('ground', 'structures', 'transit-network'), (), ('transit.bin',)),
 }
 SCANNED = {'ground', 'structures', 'furniture'}   # made from the laser scan

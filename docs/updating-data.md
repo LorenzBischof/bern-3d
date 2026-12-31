@@ -29,7 +29,7 @@ and some:
 
 | Tool | For |
 |---|---|
-| [osmium-tool](https://osmcode.org/osmium-tool/) (`osmium`) | the scripts that read OpenStreetMap: `swissground.py`, `swisscrossings.py`, `bernmarkings.py`, `swisswater.py`, `bernsignals.py`, `streetfurniture.py`, `scanitems.py`, `swissfountains.py`, `swisssports.py`, `transit_network.py`, `facades.py` |
+| [osmium-tool](https://osmcode.org/osmium-tool/) (`osmium`) | the scripts that read OpenStreetMap: `swissground.py`, `swisscrossings.py`, `bernmarkings.py`, `swisswater.py`, `bernsignals.py`, `streetfurniture.py`, `scanitems.py`, `swissfountains.py`, `swisssports.py`, `transit_network.py`, `arcades.py` |
 | [GDAL](https://gdal.org/) (`gdal_translate`, `ogr2ogr`) | `swissregion.py`, `swissforest.py`, `swisstunnels.py`, `swissstairs.py`, `swisssports.py`, `mountain_relief.py`, `survey.py` |
 | Node.js, the npm modules and Chromium | `tree_models.mjs` |
 
@@ -98,9 +98,15 @@ points in the squares with signals, so it runs after both; `signals.py` then put
 `swissdoors.py` downloads the official building address directory (about 140 MB) and puts the
 doors on the walls of `tiles/made/buildings`, so it runs after `swissbuildings.py`.
 `facades.py` downloads the federal register of buildings and dwellings for the canton (about 120 MB) and keeps,
-for each building of `tiles/made/buildings`, its storeys, period and use, with the ways under arcades from the
-extract and the survey's pillars beside them, in `tiles/made/facades`: the build draws the windows and builds
-the arcades from them (`build/facades.mjs`, `build/arcades.mjs`).
+for each building of `tiles/made/buildings`, its storeys, period and use, in `tiles/made/facades`: the build draws
+the windows from them (`build/facades.mjs`).
+
+The old town's arcades and the doors over its cellars' stairs are in `tiles/arcades.json`: their outlines and pillars from the survey, the
+heights of their arches and floors from the laser scan. The build puts them into the houses (`build/arcades.mjs`). After a new survey or scan:
+
+```sh
+nix develop -c python3 source/arcades.py
+```
 
 After updating the crossings or the markings, run `source/make.py` again before the build: the ground is
 painted with them. When it says that buildings have no roof colour yet, look those up in the aerial photo
@@ -138,7 +144,7 @@ Then look at what no test can tell:
 
 ## The survey
 
-The streets, sidewalks, gardens, steps, fountains, tracks and the arcades' pillars are the canton's cadastral survey, in `source/survey/`. It is in
+The streets, sidewalks, gardens, steps, fountains, tracks and the arcades' outlines and pillars are the canton's cadastral survey, in `source/survey/`. It is in
 the repository because the canton's server doesn't answer GitHub's runners. For a newer one, now and then:
 
 ```sh

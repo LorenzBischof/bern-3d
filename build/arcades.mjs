@@ -1,188 +1,213 @@
-// The old town's arcades ("Lauben"), built into the buildings that stand over them: both models close a house
-// with its front at the arcade's pillars, from the street to the roof. Where OpenStreetMap has a way under arcades
-// (covered=arcade) along such a front and the cadastral survey has pillars (Pfeiler) on it, the front's storey over
-// the arcade is taken out, with whatever other walls stand in the arcade (the walls between the houses, which the
-// arcade passes through); in its place stand the survey's pillars, flat arches between them, a ceiling, and the
-// back wall with the shops, where the way under the arcades is in the middle of it. Where the next house's arcade
-// doesn't go on, its end is closed; where it goes on higher or deeper, the step between them is.
+// The old town's arcades ("Lauben") and the doors over its cellars' stairs, from what the cadastral survey and the laser scan have of them
+// (tiles/arcades.json, source/arcades.py, which says what is measured), built into the buildings that stand over them: the city's
+// model closes a house with its front at the arcade's pillars, from the street to the roof, on the very line of the survey. Under each
+// house, what stands in the arcade's outline below its ceiling is taken out; in its place come the arches in its front, the
+// pillars, the floor, the ceiling and the back wall with the shops, along the outline.
 //
-// Measured: where the pillars stand and how they are shaped (the survey), where the arcade runs (OpenStreetMap), the
-// ground. A guess: the arcade's height (the building's storey, within ARCADE_HEIGHT), its depth where the way isn't
-// mapped in its middle, the arches' rise (RISE of their span) and that every arch is the same.
-//
-// A wall here is one of facades.mjs's: a plane with its normal n ([x, z], pointing out of the building, as
-// tiles/made/buildings winds its walls) and offset d, reaching from u0 to u1 along it.
+// Points here are [east, north, height] in m from ORIGIN; a building has them as x = east, y = height, z = -north.
+import { ShapeUtils, Vector2 } from 'three';
 import { Cells } from './bridges.mjs';
+import { betweenArrays, clip as clipped } from './tunnels.mjs';
 
-const ARCADE_HEIGHT = [3.0, 4.2];   // m above the ground in front, the arcade's ceiling
-const DEPTH = [2.2, 5.0, 3.3];      // m from the front to the back wall: least, most, and where nothing says
-const ON_FRONT = 1.2;               // m in front of or behind a wall that a pillar of its arcade stands
-const ALONG_WAY = 5;                // m from a wall that a way under arcades runs along it
-const SHARE = 0.4;                  // of a wall's length, that a way under arcades runs along
-const RISE = 0.18;                  // of an arch's span, its rise
-const CROWN = 0.35;                 // m of wall over an arch's top, under the ceiling's level
-const SOFFIT = 0.5;                 // m, how deep the arches are
-const ALONG = 0.3;                  // m beyond a front's ends that walls across the arcade are taken out
-const NEXT = 1.0;                   // m between the ends of two houses' arcades that go on from each other
-const CELL = 50;
-// The pillars, arches, ceiling and ends: alpha 1 of 255, below a half, so the viewer draws them in the walls' colour
-// as the front above them, and NO_WINDOWS, so facades.mjs puts no windows on them.
-export const NO_WINDOWS = 1;
-const STONE = [0, 0, 0, NO_WINDOWS], WALL = [0, 0, 0, 0];
+const REACH = 0.35;    // m in front of a front that is taken out with it: what stands out from the wall
+const EDGE = 0.03;     // m: sides that lie on each other
+const SOFFIT = 0.5;    // m, how deep the arches are (a usual size: nothing says it)
+const STEPS = 10;      // straight pieces an arch is made of
+export const DOWN = 0.5;   // m that walls and pillars reach under the floor
+const FOOT = 2.0;      // m, the same at a front, where the street may be lower
+const UNDER = 0.05;    // m that the ground is kept under the floor and the cellars' doors
+const ALONG = 0.4;     // m from a front that the ground is kept to the street's height...
+const BEFORE = 1.2;    // ...this far before it
+const CELL = 25;
+// What has no windows: alpha 1 of 255, below a half, so the viewer draws it in the walls' colour as the front above it, and
+// NO_WINDOWS, so facades.mjs puts none on it; BACK is a back wall, whose shops it does draw. The others have their own colour, as a roof has: the floor is asphalt or stone (the building
+// code, Art. 85), the cellars' doors oak ("Praxisblatt Altstadt: Kellerabgänge").
+export const NO_WINDOWS = 1, BACK = 2;
+const STONE = [0, 0, 0, NO_WINDOWS], SHOPS = [0, 0, 0, BACK], FLOOR = [138, 136, 131, 255], OAK = [122, 96, 68, 255];
 
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
 
-// The point `u` m along a wall, `off` m out of it, at height y: [x, y, z].
-export const wallPoint = (w, u, off, y = 0) => {
-  const s = w.d + off;
-  return [w.n[0] * s - w.n[1] * u, y, w.n[1] * s + w.n[0] * u];
+// Whether a point [east, north] is in rings (the outer first, then holes).
+function inRings([e, n], rings) {
+  let inside = false;
+  for (const ring of rings) {
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [ea, na] = ring[i], [eb, nb] = ring[j];
+      if ((na > n) !== (nb > n) && e < (eb - ea) * (n - na) / (nb - na) + ea) inside = !inside;
+    }
+  }
+  return inside;
+}
+
+// The pieces of the segment from a to b that are in rings (or, with `inside` false, that aren't), as [from, to].
+function within(a, b, rings, inside = true) {
+  const at = [0, 1], d = [b[0] - a[0], b[1] - a[1]];
+  for (const ring of rings) {
+    ring.forEach((p, i) => {
+      const q = ring[(i + 1) % ring.length], s = [q[0] - p[0], q[1] - p[1]], det = d[0] * s[1] - d[1] * s[0];
+      if (Math.abs(det) < 1e-9) return;
+      const t = ((p[0] - a[0]) * s[1] - (p[1] - a[1]) * s[0]) / det, u = ((p[0] - a[0]) * d[1] - (p[1] - a[1]) * d[0]) / det;
+      if (t > 0 && t < 1 && u >= 0 && u <= 1) at.push(t);
+    });
+  }
+  at.sort((x, y) => x - y);
+  return at.slice(1).map((t, i) => [at[i], t]).filter(([s, t]) => (t - s) * Math.hypot(...d) > 0.01 && inRings(lerp(a, b, (s + t) / 2), rings) === inside)
+    .map(([s, t]) => [lerp(a, b, s), lerp(a, b, t)]);
+}
+
+// How far a point is from the segment from a to b, and where along it (0 to 1) it is nearest.
+function toSegment([e, n], a, b) {
+  const de = b[0] - a[0], dn = b[1] - a[1], t = Math.min(1, Math.max(0, ((e - a[0]) * de + (n - a[1]) * dn) / (de * de + dn * dn || 1)));
+  return [Math.hypot(a[0] + de * t - e, a[1] + dn * t - n), t];
+}
+
+function trianglesOf(rings) {
+  const points = rings.flat();
+  return ShapeUtils.triangulateShape(rings[0].map(([e, n]) => new Vector2(e, n)), rings.slice(1).map((r) => r.map(([e, n]) => new Vector2(e, n))))
+    .map((t) => t.map((i) => points[i]));
+}
+
+// The arcades' parts and the cellars' doors of tiles/arcades.json, from ORIGIN: { parts, cellars }. A part gets `rings`, its `sides`
+// ({ a, b, kind, out: its normal out of the part, next: the part it goes on in }) and `floor(point)`.
+export function readArcades(rows, origin) {
+  const local = ([e, n, ...rest]) => [e - origin[0], n - origin[1], ...rest];
+  const parts = [], cellars = [], cells = new Cells(CELL);
+  for (const row of rows) {
+    if (row.cellar) {
+      cellars.push({ ring: counterclockwise(row.cellar.map(local)), foot: row.foot });
+      continue;
+    }
+    const rings = row.outline.map((ring) => ring.map(local));
+    const [h, east, north] = row.floor, [e0, n0] = rings[0][0];
+    const part = { rings, ceiling: row.ceiling, pillars: row.pillars.map((ring) => counterclockwise(ring.map(local))), holes: row.hole.map((ring) => counterclockwise(ring.map(local))),
+      openings: row.openings.map(([a, b, crown, rise]) => ({ a: local(a), b: local(b), crown, rise })),
+      floor: ([e, n]) => h + east * (e - e0) + north * (n - n0), sides: [] };
+    for (const ring of rings) {
+      ring.forEach(([ea, na, kind], i) => {
+        const [eb, nb] = ring[(i + 1) % ring.length], length = Math.hypot(eb - ea, nb - na);
+        if (length < 1e-6) return;
+        part.sides.push({ a: [ea, na], b: [eb, nb], kind, length, out: [(nb - na) / length, (ea - eb) / length] });
+      });
+    }
+    part.box = boxOf(rings[0]);
+    cells.addBox(...part.box, part);
+    parts.push(part);
+  }
+  for (const part of parts) {
+    for (const side of part.sides) {
+      if (side.kind !== 'next') continue;
+      const middle = lerp(side.a, side.b, 0.5);
+      side.next = cells.near(...middle, EDGE).find((o) => o !== part && o.sides.some((s) => s.kind === 'next' && toSegment(middle, s.a, s.b)[0] < EDGE));
+      // the next house's part was left out: closed there
+      if (!side.next) side.kind = 'end';
+    }
+  }
+  return { parts, cellars, cells };
+}
+
+const clip = (poly, f) => clipped(poly, f, betweenArrays);
+const area = (poly) => {
+  const sum = [0, 0, 0];
+  for (let i = 1; i + 1 < poly.length; i++) cross(sub(poly[i], poly[0]), sub(poly[i + 1], poly[0])).forEach((v, k) => { sum[k] += v / 2; });
+  return Math.hypot(...sum);
 };
-// Where a point [x, z] is in a wall's frame: [u along it, off out of it].
-export const inWall = (w, x, z) => [-w.n[1] * x + w.n[0] * z, w.n[0] * x + w.n[1] * z - w.d];
 
-// The points along the ways under arcades ([[east, north], ...] in m from ORIGIN), a metre apart, as [x, z].
-export function arcadeWays(lines) {
-  const cells = new Cells(CELL);
-  for (const line of lines) {
-    for (let i = 1; i < line.length; i++) {
-      const [e0, n0] = line[i - 1], [e1, n1] = line[i], steps = Math.max(1, Math.ceil(Math.hypot(e1 - e0, n1 - n0)));
-      for (let k = 0; k <= steps; k++) {
-        const x = e0 + (e1 - e0) * k / steps, z = -(n0 + (n1 - n0) * k / steps);
-        cells.addBox(x, z, x, z, [x, z]);
-      }
-    }
+// A convex polygon cut by the half planes f >= 0 of `sides`: { inside, outside }, what is in all of them and the pieces that aren't;
+// nothing where none of it is inside. What lies on the line of one is outside: a wall there is the next shape's to cut.
+function cutOut(poly, sides) {
+  const outside = [];
+  let inside = poly;
+  for (const f of sides) {
+    if (inside.every((q) => f(q) < 1e-3)) return {};
+    const beyond = clip(inside, (q) => -f(q));
+    if (beyond.length >= 3 && area(beyond) > 1e-6) outside.push(beyond);
+    inside = clip(inside, f);
+    if (inside.length < 3 || area(inside) < 1e-6) return {};
   }
-  return cells;
+  return { inside, outside };
 }
 
-// The points of `ways` within `reach` m of a wall's line, beside it, as [u, off] in its frame.
-function waysBy(w, ways, reach) {
-  const [x0, , z0] = wallPoint(w, w.u0, 0), [x1, , z1] = wallPoint(w, w.u1, 0), r = reach + Math.hypot(x1 - x0, z1 - z0) / 2;
-  return ways.near((x0 + x1) / 2, (z0 + z1) / 2, r).map(([x, z]) => inWall(w, x, z))
-    .filter(([u, off]) => Math.abs(off) < reach && u > w.u0 && u < w.u1);
+const turnOf = (ring) => Math.sign(ring.reduce((s, [e, n], i) => { const [f, m] = ring[(i + 1) % ring.length]; return s + (e - ring[0][0]) * (m - ring[0][1]) - (f - ring[0][0]) * (n - ring[0][1]); }, 0));
+const counterclockwise = (ring) => (turnOf(ring) < 0 ? ring.toReversed() : ring);
+const boxOf = (ring) => [Math.min(...ring.map((p) => p[0])), Math.min(...ring.map((p) => p[1])), Math.max(...ring.map((p) => p[0])), Math.max(...ring.map((p) => p[1]))];
+// How far a point is inside each side of a convex counterclockwise ring, for points as `en` reads their [east, north].
+const sidesOf = (ring, en = (q) => q) => ring.map(([e, n], i) => {
+  const [f, m] = ring[(i + 1) % ring.length], length = Math.hypot(f - e, m - n) || 1;
+  return (q) => { const [x, y] = en(q); return ((f - e) * (y - n) - (m - n) * (x - e)) / length; };
+});
+
+// What is taken out of the walls for a part, as convex shapes in plan, each { ring (counterclockwise), top, along }: its outline, a strip before
+// its fronts, for walls that face as they do (`along`; not a passage's beside them), and one on the line to the next house's part, as high as the arcade goes on there.
+function roomOf(part) {
+  const grown = (a, b, out, back, front) => [[a[0] - out[0] * back, a[1] - out[1] * back], [a[0] + out[0] * front, a[1] + out[1] * front],
+    [b[0] + out[0] * front, b[1] + out[1] * front], [b[0] - out[0] * back, b[1] - out[1] * back]];
+  return [...trianglesOf(part.rings).map((ring) => ({ ring, top: part.ceiling })),
+    ...part.sides.filter((s) => s.kind === 'front').map((s) => ({ ring: grown(s.a, s.b, s.out, EDGE, REACH), top: part.ceiling, along: s.out })),
+    ...part.sides.filter((s) => s.kind === 'next').map((s) => ({ ring: grown(s.a, s.b, s.out, EDGE, EDGE), top: Math.min(part.ceiling, s.next.ceiling) }))]
+    .map((shape) => ({ ...shape, ring: counterclockwise(shape.ring) }));
 }
 
-// Whether a way under arcades runs along a wall, in front of it or behind (the map may have the wall at the
-// arcade's front or its back), over at least SHARE of its length.
-export function overArcade(w, ways) {
-  return new Set(waysBy(w, ways, ALONG_WAY).map(([u]) => Math.floor(u))).size > SHARE * (w.u1 - w.u0);
-}
-
-// How deep the arcade behind a wall is: twice how far the way under it runs behind the wall (mapped in its
-// middle), or the usual depth where none does.
-function arcadeDepth(w, ways) {
-  const behind = waysBy(w, ways, DEPTH[1] + 1).map(([, off]) => -off).filter((d) => d > 0.5).sort((a, c) => a - c);
-  const depth = behind.length >= 3 ? 2 * behind[behind.length >> 1] : DEPTH[2];
-  return Math.min(DEPTH[1], Math.max(DEPTH[0], depth));
-}
-
-// The arcades along the walls of `shapes` ([{ b, walls }]): each wall that a way under arcades (`ways`, from
-// arcadeWays) runs along and that has pillars on it, as { b, w, depth, floor, top, pillars: [{ u0, u1, ring, draw }] }.
-// A pillar on two houses' line is drawn with the first. `pillars` are the survey's outlines, [[x, z], ...] as the
-// buildings have them; `groundAt(x, z)` the ground; `storeyOf(b, walls)` a building's storey in m, or NaN.
-export function findArcades(shapes, ways, pillars, groundAt, storeyOf) {
-  const cells = new Cells(CELL);
-  for (const ring of pillars) {
-    const cx = ring.reduce((s, p) => s + p[0], 0) / ring.length, cz = ring.reduce((s, p) => s + p[1], 0) / ring.length;
-    cells.addBox(cx, cz, cx, cz, { ring, cx, cz });
-  }
-  const found = [], drawn = new Set();
-  for (const { b, walls } of shapes) {
-    for (const w of walls) {
-      if (w.u1 - w.u0 < 2 || !overArcade(w, ways)) continue;
-      const [x0, , z0] = wallPoint(w, w.u0, 0), [x1, , z1] = wallPoint(w, w.u1, 0);
-      const on = [];
-      for (const p of cells.near((x0 + x1) / 2, (z0 + z1) / 2, ON_FRONT + Math.hypot(x1 - x0, z1 - z0) / 2)) {
-        const [u, off] = inWall(w, p.cx, p.cz);
-        if (Math.abs(off) > ON_FRONT || u < w.u0 - 0.2 || u > w.u1 + 0.2) continue;
-        const us = p.ring.map(([x, z]) => inWall(w, x, z)[0]);
-        on.push({ u0: Math.max(w.u0, Math.min(...us)), u1: Math.min(w.u1, Math.max(...us)), ring: p.ring, p });
-      }
-      if (!on.length) continue;
-      on.sort((a, c) => a.u0 - c.u0);
-      // the ground in front of the front at either end, and the ceiling over the higher one
-      const before = (u) => { const [x, , z] = wallPoint(w, u, 1.0); return groundAt(x, z); };
-      const g0 = before(w.u0 + 0.3), g1 = before(w.u1 - 0.3);
-      if (!Number.isFinite(g0) || !Number.isFinite(g1)) continue;
-      const storey = storeyOf(b, walls), high = Math.min(ARCADE_HEIGHT[1], Math.max(ARCADE_HEIGHT[0], Number.isFinite(storey) ? storey : 3.6));
-      const top = Math.max(g0, g1) + high;
-      if (w.bottom > top) continue;   // a dormer's front, or the edge of a roof, over it
-      for (const o of on) {
-        o.draw = !drawn.has(o.p);
-        drawn.add(o.p);
-      }
-      found.push({ b, w, depth: arcadeDepth(w, ways), floor: [g0, g1], top, pillars: on });
-    }
-  }
-  return found;
-}
-
-// The part of a polygon of corners ([x, y, z, ...colour]) where f >= 0.
-function clip(poly, f) {
-  const out = [];
-  for (let i = 0; i < poly.length; i++) {
-    const a = poly[i], b = poly[(i + 1) % poly.length], fa = f(a), fb = f(b);
-    if (fa >= 0) out.push(a);
-    if ((fa >= 0) !== (fb >= 0)) {
-      const t = fa / (fa - fb);
-      out.push(a.map((v, k) => (k < 3 ? v + (b[k] - v) * t : v)));
-    }
-  }
-  return out;
-}
-
-// Each arcade's room taken out of the walls of `buildings` (only walls: what stands upright), and its pillars,
-// arches, ceiling, back wall and ends added to the building over it. Changes the buildings' position, colour,
-// index and box; returns the buildings it changed.
-export function buildArcades(buildings, arcades, groundAt) {
-  const cells = new Cells(CELL);
-  for (const a of arcades) {
-    const [x0, , z0] = wallPoint(a.w, a.w.u0, 0), [x1, , z1] = wallPoint(a.w, a.w.u1, 0), r = a.depth + ALONG + 1;
-    cells.addBox(Math.min(x0, x1) - r, Math.min(z0, z1) - r, Math.max(x0, x1) + r, Math.max(z0, z1) + r, a);
-  }
-  const changed = new Map();
+// Each part's room taken out of the walls of `buildings` (only walls: what stands upright), and its arches, pillars, floor,
+// ceiling and back wall, and the cellars' doors, added to the building over it: the one most was taken out of. Changes the buildings' position,
+// colour, index and box; returns { changed: a Map with the buildings it changed, built: the parts, doors: the cellars that got them }.
+export function buildArcades(buildings, { parts, cellars, cells }) {
+  const changed = new Map(), taken = new Map(parts.map((p) => [p, new Map()]));
+  for (const part of parts) part.room = roomOf(part);
   for (const b of buildings) {
-    // the arcades over the building's box (x east is its e, z south its -n)
-    const mine = cells.near((b.min[0] + b.max[0]) / 2, -(b.min[1] + b.max[1]) / 2, Math.hypot(b.max[0] - b.min[0], b.max[1] - b.min[1]) / 2);
+    // (x east is its e, z south its -n)
+    const mine = cells.near((b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, Math.hypot(b.max[0] - b.min[0], b.max[1] - b.min[1]) / 2)
+      .filter((a) => a.box[0] < b.max[0] + 1 && a.box[2] > b.min[0] - 1 && a.box[1] < b.max[1] + 1 && a.box[3] > b.min[1] - 1 && a.ceiling > b.min[2]);
     if (!mine.length) continue;
-    const p = b.position, c = b.colour, polys = [];
+    const polys = [];
     let cut = false;
-    const corner = (i) => [p[3 * i], p[3 * i + 1], p[3 * i + 2], c[4 * i], c[4 * i + 1], c[4 * i + 2], c[4 * i + 3]];
-    for (let t = 0; t < b.index.length; t += 3) {
-      let parts = [[0, 1, 2].map((k) => corner(b.index[t + k]))];
-      const n = cross(sub(parts[0][1], parts[0][0]), sub(parts[0][2], parts[0][0])), len = Math.hypot(...n);
-      if (len > 1e-9 && Math.abs(n[1]) < 0.2 * len) {
+    for (const poly of polygonsOf(b)) {
+      const n = cross(sub(poly[1], poly[0]), sub(poly[2], poly[0])), low = Math.min(poly[0][1], poly[1][1], poly[2][1]);
+      let pieces = [poly];
+      if (Math.abs(n[1]) < 0.2 * Math.hypot(...n)) {
         for (const a of mine) {
-          // the arcade's room, in its front's frame: along it, out of it (to the street), and below its ceiling.
-          // A wall across the arcade is taken out a little beyond the front's ends; the front itself not
-          const across = Math.abs(n[0] * a.w.n[0] + n[2] * a.w.n[1]) < 0.7 * len, tol = across ? ALONG : 0.02;
-          const u = (q) => inWall(a.w, q[0], q[2])[0], off = (q) => inWall(a.w, q[0], q[2])[1];
-          const sides = [(q) => u(q) - (a.w.u0 - tol), (q) => a.w.u1 + tol - u(q), (q) => off(q) + a.depth, (q) => 0.4 - off(q), (q) => a.top - q[1]];
-          parts = parts.flatMap((poly) => {
-            const outside = [];
-            let rest = poly;
-            for (const f of sides) {
-              const piece = clip(rest, (q) => -f(q));
-              if (piece.length >= 3) outside.push(piece);
-              rest = clip(rest, f);
-              if (rest.length < 3) return [poly];
-            }
-            cut = true;
-            return outside;
-          });
+          if (low >= a.ceiling) continue;
+          for (const { ring, top, along } of a.room) {
+            if (along && Math.abs(n[0] * along[0] - n[2] * along[1]) < 0.7 * Math.hypot(...n)) continue;
+            const sides = [(q) => top - q[1], ...sidesOf(ring, (q) => [q[0], -q[2]])];
+            pieces = pieces.flatMap((piece) => {
+              const { inside, outside } = cutOut(piece, sides);
+              if (!inside) return [piece];
+              cut = true;
+              taken.get(a).set(b, (taken.get(a).get(b) ?? 0) + area(inside));
+              return outside;
+            });
+          }
         }
       }
-      polys.push(...parts);
+      polys.push(...pieces);
     }
     if (cut) changed.set(b, polys);
   }
-  for (const a of arcades) {
-    if (!changed.has(a.b)) changed.set(a.b, [...polygonsOf(a.b)]);
-    changed.get(a.b).push(...arcadeParts(a, arcades, groundAt));
+  const built = [];
+  for (const part of parts) {
+    const over = [...taken.get(part)].sort((a, c) => c[1] - a[1])[0]?.[0];
+    if (!over) continue;
+    part.over = over;
+    part.cellars = [];
+    built.push(part);
   }
+  const doors = [];
+  for (const cellar of cellars) {
+    const box = boxOf(cellar.ring), middle = [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2];
+    const to = (p) => Math.min(...p.sides.filter((s) => s.kind === 'front').map((s) => toSegment(middle, s.a, s.b)[0]));
+    // it may lie across the line between two houses' parts
+    const beside = cells.near(...middle, 3).filter((p) => p.over && p.box[0] < box[2] + 1 && p.box[2] > box[0] - 1 && p.box[1] < box[3] + 1 && p.box[3] > box[1] - 1);
+    if (!beside.length) continue;
+    changed.get(beside.reduce((m, p) => (to(p) < to(m) ? p : m)).over).push(...cellarDoors(cellar));
+    doors.push(cellar);
+    for (const p of beside) p.cellars.push(cellar);
+  }
+  for (const part of built) changed.get(part.over).push(...partOf(part));
   for (const [b, polys] of changed) {
+    if (!polys.length) throw new Error(`building ${b.egid}: nothing left of it but an arcade`);
     const position = [], colour = [], index = [], ids = new Map();
     for (const poly of polys) {
       const id = poly.map((q) => {
@@ -204,7 +229,7 @@ export function buildArcades(buildings, arcades, groundAt) {
     }
     Object.assign(b, { position: new Float32Array(position), colour: new Uint8Array(colour), index: new Uint32Array(index), min, max });
   }
-  return new Set(changed.keys());
+  return { changed, built, doors };
 }
 
 // A building's triangles as polygons of corners [x, y, z, r, g, b, a].
@@ -215,98 +240,182 @@ function* polygonsOf(b) {
   }
 }
 
-// The arcade whose front goes on from this one's end (`end`: -1 at u0, 1 at u1), or null.
-function nextArcade(a, arcades, end) {
-  const u = end < 0 ? a.w.u0 : a.w.u1;
-  return arcades.find((o) => {
-    if (o === a || o.w.n[0] * a.w.n[0] + o.w.n[1] * a.w.n[1] < 0.99) return false;
-    const [ou0, off0] = inWall(a.w, ...pick(wallPoint(o.w, o.w.u0, 0))), [ou1, off1] = inWall(a.w, ...pick(wallPoint(o.w, o.w.u1, 0)));
-    return Math.abs(off0) < NEXT && Math.abs(off1) < NEXT && Math.abs((end < 0 ? Math.max(ou0, ou1) : Math.min(ou0, ou1)) - u) < NEXT;
-  }) ?? null;
-}
-const pick = ([x, , z]) => [x, z];
-
-// The arcade's pillars, arches, ceiling, back wall and ends, as polygons of corners [x, y, z, r, g, b, a], each
-// wound to face the way it is seen from.
-function arcadeParts(a, arcades, groundAt) {
-  const w = a.w, at = (u, off, y) => wallPoint(w, u, off, y), out = [];
-  const outward = [w.n[0], 0, w.n[1]], inward = outward.map((v) => -v), tangent = [-w.n[1], 0, w.n[0]];
-  // a polygon facing `facing`: wound so that its normal points there
-  const face = (corners, facing, colour) => {
+// Collects polygons given as corners [east, north, height], each wound to face `facing`, as a building's corners.
+function faces() {
+  const out = [];
+  return { out, face(corners, facing, colour) {
     const n = cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]));
-    out.push((dot(n, facing) < 0 ? [...corners].reverse() : corners).map((q) => [...q, ...colour]));
-  };
-  const { u0, u1 } = w, low = Math.min(...a.floor) - 0.5;
-  // the back wall, the shops' fronts, and the ceiling
-  face([at(u0, -a.depth, low), at(u1, -a.depth, low), at(u1, -a.depth, a.top), at(u0, -a.depth, a.top)], outward, WALL);
-  face([at(u0, 0, a.top), at(u1, 0, a.top), at(u1, -a.depth, a.top), at(u0, -a.depth, a.top)], [0, -1, 0], STONE);
-  // its ends: closed where the next house's arcade doesn't go on; where it goes on, the step to a higher ceiling or
-  // a deeper back wall is closed by the higher or deeper one
-  for (const end of [-1, 1]) {
-    const u = end < 0 ? u0 : u1, next = nextArcade(a, arcades, end), toNext = tangent.map((v) => v * end);
-    if (!next) face([at(u, -a.depth, low), at(u, 0, low), at(u, 0, a.top), at(u, -a.depth, a.top)], toNext.map((v) => -v), STONE);
-    else {
-      if (a.top > next.top + 0.01) face([at(u, -a.depth, next.top), at(u, 0, next.top), at(u, 0, a.top), at(u, -a.depth, a.top)], toNext, STONE);
-      if (a.depth > next.depth + 0.01) face([at(u, -a.depth, low), at(u, -next.depth, low), at(u, -next.depth, a.top), at(u, -a.depth, a.top)], toNext, STONE);
+    out.push((dot(n, facing) < 0 ? corners.toReversed() : corners).map(([e, m, h]) => [e, h, -m, ...colour]));
+  } };
+}
+const at = ([e, n], h) => [e, n, h];
+
+// Where a front's side is open: where along it (0 to 1) its openings begin and end, [[t0, t1, opening], ...].
+export function opensOn(side, openings) {
+  const found = [];
+  for (const o of openings) {
+    const [da, ta] = toSegment(o.a, side.a, side.b), [db, tb] = toSegment(o.b, side.a, side.b), middle = lerp(side.a, side.b, 0.5);
+    // the side is on the opening's line, though it may be only a part of it
+    if (Math.min(da, db, toSegment(middle, o.a, o.b)[0], toSegment(lerp(o.a, o.b, 0.5), side.a, side.b)[0]) > 0.3) continue;
+    if (Math.abs((o.b[0] - o.a[0]) * side.out[0] + (o.b[1] - o.a[1]) * side.out[1]) > 0.3 * Math.hypot(o.b[0] - o.a[0], o.b[1] - o.a[1])) continue;
+    if (Math.abs(tb - ta) * side.length > 0.02) found.push([Math.min(ta, tb), Math.max(ta, tb), o]);
+  }
+  return found.sort((a, c) => a[0] - c[0]);
+}
+
+// How high an opening is at a point of its front: under half an ellipse.
+export function archAt(o, point) {
+  const x = 2 * toSegment(point, o.a, o.b)[1] - 1;
+  return o.crown - o.rise * (1 - Math.sqrt(Math.max(0, 1 - x * x)));
+}
+
+// A part's arches, pillars, floor, ceiling, back wall and ends.
+function partOf(part) {
+  const { out, face } = faces(), top = part.ceiling, up = [0, 0, 1], down = [0, 0, -1];
+  const wall = (a, b, low, high, facing, colour) => face([at(a, low(a)), at(b, low(b)), at(b, high), at(a, high)], [...facing, 0], colour);
+  const under = (p) => part.floor(p) - DOWN, foot = (p) => part.floor(p) - FOOT;
+  for (const t of trianglesOf(part.rings)) for (const facing of [down, up]) face(t.map((p) => at(p, top)), facing, STONE);   // (from above, where no roof is over it)
+  // the floor: without what of it lies on open stairs or a cellar's doors, which begin below it
+  const gaps = [...part.holes, ...part.cellars.map((c) => c.ring)];
+  for (const t of trianglesOf(part.rings)) {
+    let pieces = [t];
+    for (const hole of gaps) for (const h of trianglesOf([hole])) pieces = pieces.flatMap((p) => without(p, h));
+    for (const p of pieces) face(p.map((q) => at(q, part.floor(q))), up, FLOOR);
+  }
+  // the floor's edge round them
+  for (const gap of gaps) {
+    gap.forEach((p, i) => {
+      const q = gap[(i + 1) % gap.length];
+      for (const [a, b] of within(p, q, part.rings)) {
+        face([at(a, under(a)), at(b, under(b)), at(b, part.floor(b)), at(a, part.floor(a))], [p[1] - q[1], q[0] - p[0], 0], STONE);
+      }
+    });
+  }
+  for (const side of part.sides) {
+    const { a, b, out: outward, kind, next } = side, inward = outward.map((v) => -v);
+    if (kind === 'wall') wall(a, b, under, top, inward, SHOPS);
+    else if (kind === 'end') wall(a, b, under, top, inward, STONE);
+    else if (kind === 'next') {
+      if (top > next.ceiling + 0.01) wall(a, b, () => next.ceiling, top, inward, STONE);
+      wall(a, b, under, Math.max(part.floor(a), part.floor(b)), outward, STONE);   // the step down to a lower floor
+    } else {
+      // the step from the street, but where a cellar's doors come through
+      for (const [p, q] of within(a, b, gaps, false)) {
+        face([at(p, foot(p)), at(q, foot(q)), at(q, part.floor(q)), at(p, part.floor(p))], [...outward, 0], STONE);
+      }
+      let from = 0;
+      const solid = (t0, t1) => {
+        if ((t1 - t0) * side.length < 0.01) return;
+        for (const facing of [outward, inward]) wall(lerp(a, b, t0), lerp(a, b, t1), foot, top, facing, STONE);
+      };
+      const deep = ([e, n]) => [e - outward[0] * SOFFIT, n - outward[1] * SOFFIT];
+      for (const [t0, t1, o] of opensOn(side, part.openings)) {
+        solid(from, t0);
+        for (let k = 0; k < STEPS; k++) {
+          const p = lerp(a, b, t0 + (t1 - t0) * k / STEPS), q = lerp(a, b, t0 + (t1 - t0) * (k + 1) / STEPS), hp = archAt(o, p), hq = archAt(o, q);
+          face([at(p, hp), at(q, hq), at(q, top), at(p, top)], [...outward, 0], STONE);
+          face([at(deep(p), hp), at(deep(q), hq), at(deep(q), top), at(deep(p), top)], [...inward, 0], STONE);
+          face([at(p, hp), at(q, hq), at(deep(q), hq), at(deep(p), hp)], down, STONE);
+        }
+        from = Math.max(from, t1);
+      }
+      solid(from, 1);
     }
   }
-  // the pillars: the survey's outlines, from the ground to the ceiling
-  for (const { ring, draw } of a.pillars) {
-    if (!draw) continue;
-    const pts = ring.at(-1)[0] === ring[0][0] && ring.at(-1)[1] === ring[0][1] ? ring.slice(0, -1) : ring;
-    const cx = pts.reduce((s, q) => s + q[0], 0) / pts.length, cz = pts.reduce((s, q) => s + q[1], 0) / pts.length;
-    const g = groundAt(cx, cz), base = (Number.isFinite(g) ? g : Math.min(...a.floor)) - 0.3;
-    for (let i = 0; i < pts.length; i++) {
-      const [x0, z0] = pts[i], [x1, z1] = pts[(i + 1) % pts.length];
-      const facing = [z1 - z0, 0, -(x1 - x0)];
-      if (facing[0] * ((x0 + x1) / 2 - cx) + facing[2] * ((z0 + z1) / 2 - cz) < 0) { facing[0] = -facing[0]; facing[2] = -facing[2]; }
-      face([[x0, base, z0], [x1, base, z1], [x1, a.top, z1], [x0, a.top, z0]], facing, STONE);
-    }
-  }
-  // the arches, between one pillar and the next (or a wall's end where no pillar stands there); pillars that touch,
-  // or nearly, have none between them
-  const supports = a.pillars.map((p) => [p.u0, p.u1]);
-  if (supports[0][0] - u0 > 0.8) supports.unshift([u0, u0]);
-  if (u1 - supports.at(-1)[1] > 0.8) supports.push([u1, u1]);
-  const N = 10;
-  for (let i = 0; i + 1 < supports.length; i++) {
-    const s0 = supports[i][1], span = supports[i + 1][0] - s0;
-    if (span < 0.4) continue;
-    const rise = Math.min(0.9, Math.max(0.2, RISE * span)), spring = a.top - CROWN - rise;
-    const arch = (k) => [s0 + span * k / N, spring + rise * (1 - (2 * k / N - 1) ** 2)];
-    for (let k = 0; k < N; k++) {
-      const [ua, ya] = arch(k), [ub, yb] = arch(k + 1);
-      const front = [at(ua, 0, ya), at(ub, 0, yb), at(ub, 0, a.top), at(ua, 0, a.top)];
-      face(front, outward, STONE);
-      face(front, inward, STONE);
-      // the arch's underside, as deep as SOFFIT, and its back
-      face([at(ua, 0, ya), at(ub, 0, yb), at(ub, -SOFFIT, yb), at(ua, -SOFFIT, ya)], [0, -1, 0], STONE);
-      face([at(ua, -SOFFIT, ya), at(ub, -SOFFIT, yb), at(ub, -SOFFIT, a.top), at(ua, -SOFFIT, a.top)], inward, STONE);
-    }
-  }
+  for (const ring of part.pillars) box(face, ring.map((p) => at(p, top)), Math.min(...ring.map(foot)), STONE);
   return out;
 }
 
-// The doors (source/swissdoors.py, in the buildings' format) that stood on a front that an arcade was built behind,
-// moved to its back wall, where the shops' and houses' doors are. Returns how many were moved.
-export function doorsToArcades(doors, arcades) {
+// What of stone stands up from `low` to a ring's corners, with a lid of its own colour.
+function box(face, ring, low, lid) {
+  ring.forEach((p, i) => {
+    const q = ring[(i + 1) % ring.length];
+    if (Math.hypot(q[0] - p[0], q[1] - p[1]) > 1e-3) face([at(p, low), at(q, low), q, p], [q[1] - p[1], p[0] - q[0], 0], STONE);
+  });
+  for (const t of trianglesOf([ring])) face(t, [0, 0, 1], lid);
+}
+
+// The two doors that slope over a cellar's stair, between stone cheeks.
+function cellarDoors({ ring, foot }) {
+  const { out, face } = faces();
+  box(face, ring, foot - DOWN, OAK);
+  return out;
+}
+
+// A convex polygon in plan without what of it is in a triangle, as convex polygons.
+const without = (poly, triangle) => cutOut(poly.map(([e, n]) => [e, n, 0]), sidesOf(counterclockwise(triangle))).outside ?? [poly];
+
+// Keeps the ground (build/ground.mjs, readGround) under the arcades' floors and the cellars' doors that were built, but where the survey's open
+// stairs are, and along the fronts as low as the street BEFORE m from them: its heights are a metre apart, so it climbs to the floor
+// there without a step. `groundAt(x, z)` is its height. Under the houses its triangles are long and reach through an arcade
+// without a corner in it: those of the cover `building` are cut at its outline. Returns how many corners it lowered and how many triangles it cut.
+export function groundUnderArcades(grounds, parts, cellars, groundAt, building) {
+  const streetAt = (p, part) => {
+    const s = part.sides.filter((o) => o.kind === 'front').map((o) => [toSegment(p, o.a, o.b)[0], o]).sort((a, b) => a[0] - b[0])[0];
+    if (!s || s[0] > ALONG) return Infinity;
+    const h = groundAt(p[0] + s[1].out[0] * BEFORE, -(p[1] + s[1].out[1] * BEFORE));
+    return Number.isFinite(h) ? h : Infinity;
+  };
   const cells = new Cells(CELL);
-  for (const a of arcades) {
-    const [x0, , z0] = wallPoint(a.w, a.w.u0, 0), [x1, , z1] = wallPoint(a.w, a.w.u1, 0);
-    cells.addBox(Math.min(x0, x1) - 1, Math.min(z0, z1) - 1, Math.max(x0, x1) + 1, Math.max(z0, z1) + 1, a);
+  const onLine = (p, ring) => ring.some((a, i) => toSegment(p, a, ring[(i + 1) % ring.length])[0] < EDGE);
+  for (const part of parts) cells.addBox(part.box[0] - ALONG, part.box[1] - ALONG, part.box[2] + ALONG, part.box[3] + ALONG, (p) => (part.holes.some((h) => inRings(p, [h]) || onLine(p, h)) ? Infinity
+    
+    : part.rings.some((r) => onLine(p, r)) ? Math.min(part.floor(p), streetAt(p, part)) : inRings(p, part.rings) ? part.floor(p) - UNDER : streetAt(p, part)));
+  for (const { ring, foot } of cellars) cells.addBox(...boxOf(ring), (p) => (inRings(p, [ring]) || onLine(p, ring) ? foot - UNDER : Infinity));
+  const lower = [];
+  for (const { raw, e0, n0 } of grounds) {
+    for (let c = 0; c < raw.length; c += 3) {
+      const p = [e0 + raw[c] / 1000, n0 + raw[c + 1] / 1000], tests = cells.near(...p);
+      if (!tests.length) continue;
+      const top = Math.round(1000 * Math.min(...tests.map((f) => f(p))));
+      if (raw[c + 2] > top) lower.push([raw, c + 2, top]);
+    }
   }
-  let moved = 0;
-  for (const door of doors) {
-    const x = (door.min[0] + door.max[0]) / 2, z = -(door.min[1] + door.max[1]) / 2;
-    const a = cells.near(x, z).find((o) => {
-      const [u, off] = inWall(o.w, x, z);
-      return u > o.w.u0 && u < o.w.u1 && off > -0.5 && off < 1.0;
-    });
-    if (!a) continue;
-    const dx = -a.w.n[0] * a.depth, dz = -a.w.n[1] * a.depth, position = Float32Array.from(door.position);
-    for (let i = 0; i < position.length; i += 3) { position[i] += dx; position[i + 2] += dz; }
-    Object.assign(door, { position, min: [door.min[0] + dx, door.min[1] - dz, door.min[2]], max: [door.max[0] + dx, door.max[1] - dz, door.max[2]] });
-    moved++;
+  // only now, as each is measured against the ground as it was
+  for (const [raw, c, top] of lower) raw[c] = top;
+  const rooms = new Cells(CELL);
+  let cut = 0;
+  for (const part of parts) rooms.addBox(...part.box, trianglesOf(part.rings).map((t) => sidesOf(counterclockwise(t))));
+  for (const g of grounds) {
+    const { e0, n0, cover } = g, raw = Array.from(g.raw), tris = [], from = [];   // the triangles, and which each is a part of
+    const before = cut;
+    for (let t = 0; t < cover.length; t++) {
+      const ids = [...g.tris.subarray(3 * t, 3 * t + 3)];
+      let pieces = null;
+      if (cover[t] === building) {
+        const corners = ids.map((c) => [e0 + raw[3 * c] / 1000, n0 + raw[3 * c + 1] / 1000, raw[3 * c + 2] / 1000]), [w, s, e, n] = boxOf(corners);
+        const near = rooms.near((w + e) / 2, (s + n) / 2, Math.max(e - w, n - s) / 2).flat();
+        const rest = near.reduce((left, sides) => left.flatMap((piece) => cutOut(piece, sides).outside ?? [piece]), [corners]);
+        if (rest.length !== 1 || rest[0] !== corners) pieces = rest;
+      }
+      if (!pieces) { tris.push(...ids); from.push(t); continue; }
+      cut++;
+      for (const piece of pieces) {
+        const first = raw.length / 3;
+        for (const [e, n, h] of piece) raw.push(Math.round((e - e0) * 1000), Math.round((n - n0) * 1000), Math.round(h * 1000));
+        for (let i = 1; i + 1 < piece.length; i++) { tris.push(first, first + i, first + i + 1); from.push(t); }
+      }
+    }
+    if (cut === before) continue;
+    Object.assign(g, { raw: Int32Array.from(raw), tris: Uint32Array.from(tris), cover: Uint8Array.from(from, (t) => cover[t]), surface: Uint8Array.from(from, (t) => g.surface[t]),
+      ...(g.underDeck && { underDeck: Uint8Array.from(from, (t) => g.underDeck[t]) }) });
   }
-  return moved;
+  return { lowered: lower.length, cut };
+}
+
+// The ceiling of the arcade that a building's wall (facades.mjs) stands over, along most of its length, or null.
+export function overArcade({ ends, n }, { cells }) {
+  const a = [ends[0], -ends[1]], b = [ends[2], -ends[3]], length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  let over = 0, ceiling = -Infinity;
+  for (const part of cells.near(...lerp(a, b, 0.5), length / 2 + 1)) {
+    for (const s of part.over ? part.sides : []) {
+      if (s.kind !== 'front' || n[0] * s.out[0] - n[1] * s.out[1] < 0.95) continue;
+      // on the wall's line (its pieces are up to SAME_PLANE off it), and how much of it (the wall may be shorter than the side)
+      if ([s.a, s.b].some((p) => Math.abs((p[0] - a[0]) * (b[1] - a[1]) - (p[1] - a[1]) * (b[0] - a[0])) > 0.65 * length)) continue;
+      const share = Math.abs(toSegment(s.b, a, b)[1] - toSegment(s.a, a, b)[1]);
+      over += share;
+      if (share > 0.02) ceiling = Math.max(ceiling, part.ceiling);
+    }
+  }
+  return over > 0.5 ? ceiling : null;
 }

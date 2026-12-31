@@ -14,18 +14,27 @@
 // - a building's fronts face the way its longest wall does, or the other way; its ends have fewer windows, if any:
 //   rather too few windows than too many;
 // - the shops of a building with dwellings and something else in it are on its ground floor, where it faces a street;
-// - where OpenStreetMap has a way under arcades (covered=arcade) along a front and the survey has pillars on it, the
-//   arcade is built (arcades.mjs), with the shops on its back wall; where the survey has none, its arches are drawn
-//   on the ground floor.
+// - an arcade that was surveyed is built (arcades.mjs), with the shops on its back wall; it is the ground floor, one of the register's
+//   storeys, and the others share what the front has over its ceiling.
 //
 // Each corner of a wall gets `window`: where it is in its wall's grid, in columns from the first window's left edge
 // and in storeys from the wall's foot or the ground in front of it; `facade` and `facade2`, the same over the wall:
 // how many columns and rows, how wide and high a window is (in 255ths of a column and of a storey), the first row
-// with windows, the style (+8 with shops, +16 with arches, +32 times the building's variant, 0 to 7), how high a
+// with windows, the style (+8 with shops, +32 times the building's variant, 0 to 7), how high a
 // sill is and a number for the wall, from which the viewer picks the lit rooms at night. The corners of the other
 // surfaces have zeros there, which draw no windows.
-import { NO_WINDOWS, arcadeWays, buildArcades, doorsToArcades, findArcades, inWall, overArcade, wallPoint } from './arcades.mjs';
+import { BACK, DOWN, NO_WINDOWS, buildArcades, groundUnderArcades, overArcade, readArcades } from './arcades.mjs';
 import { Cells } from './bridges.mjs';
+
+// A wall here is a plane with its normal n ([x, z], pointing out of the building, as
+// tiles/made/buildings winds its walls) and offset d, reaching from u0 to u1 along it.
+// The point `u` m along a wall, `off` m out of it, at height y: [x, y, z].
+const wallPoint = (w, u, off, y = 0) => {
+  const s = w.d + off;
+  return [w.n[0] * s - w.n[1] * u, y, w.n[1] * s + w.n[0] * u];
+};
+// Where a point [x, z] is in a wall's frame: [u along it, off out of it].
+const inWall = (w, x, z) => [-w.n[1] * x + w.n[0] * z, w.n[0] * x + w.n[1] * z - w.d];
 
 const UP = 0.2;            // a triangle is a wall's when its normal is within some 12° of level
 const SAME_WAY = 0.9985;   // walls whose normals are within some 3° of each other are of one plane...
@@ -35,6 +44,7 @@ const AGAINST = 0.6;       // m: a wall stands against another this close, facin
 const COVERED = 0.4;       // of a wall's length, behind another, for it to have no windows as high as that one
 const CORNER = 0.7;        // m kept free of windows at either end of a wall
 const SHORTEST = 3.5;      // m, a wall's length with windows in it: shorter pieces are jogs and corners, which seldom have any
+const SHOP = 2.0;          // m, the same of a wall behind an arcade: none there is without shop windows (building code, Art. 85)
 const FIT = 0.3;           // m that a window's storey may reach above the eaves (their line is rarely exact)
 const STOREY = [2.6, 4.4]; // m, the height a storey may have; the register's storeys within the walls' height
 const LOWEST = 2.2;        // m, the lowest storey with windows: a building lower than that has none
@@ -75,8 +85,10 @@ function planesOf(b) {
     // one plane's when its corners are on it (measured with its normal: the offsets of two normals that differ a
     // little differ by a lot far from ORIGIN)
     const on = (q) => [a, c, e].every((i) => Math.abs(q.n[0] * p[3 * i] + q.n[1] * p[3 * i + 2] - q.d) < SAME_PLANE);
-    let plane = planes.find((q) => q.n[0] * nx + q.n[1] * nz > SAME_WAY && on(q));
-    if (!plane) planes.push(plane = { n: [nx, nz], d, triangles: [] });
+    // (an arcade's back wall by itself, though the house's own goes on over it)
+    const back = b.colour[4 * a + 3] === BACK;
+    let plane = planes.find((q) => q.back === back && q.n[0] * nx + q.n[1] * nz > SAME_WAY && on(q));
+    if (!plane) planes.push(plane = { n: [nx, nz], d, back, triangles: [] });
     plane.triangles.push(t);
   }
   return planes;
@@ -108,7 +120,7 @@ function wallsOf(b, plane) {
       if (u < w.u0 + 0.3) left = Math.max(left, y);
       if (u > w.u1 - 0.3) right = Math.max(right, y);
     }
-    Object.assign(w, { n: plane.n, d: plane.d, bottom, top, eaves: Math.min(left, right), along });
+    Object.assign(w, { n: plane.n, d: plane.d, back: plane.back, bottom, top, eaves: Math.min(left, right), along });
   }
   return walls;
 }
@@ -188,6 +200,9 @@ function groundBefore(w, height) {
   return found.length ? found[found.length >> 1] : NaN;
 }
 
+// How many of `storeys` have room in a height.
+const rowsIn = (height, storeys) => Math.max(1, Math.min(storeys, Math.floor(height / STOREY[0] + 0.25)));
+
 // A building's storeys as its walls have room for them: its foot, the rows of windows and a storey's height; null
 // for one the register has no storeys for, or that is of a class with no windows to guess, or a hall.
 function layout(entry, own) {
@@ -202,10 +217,10 @@ function layout(entry, own) {
   for (const w of byLength) if ((run += w.u1 - w.u0) >= total / 2) { eaves = w.eaves; break; }
   const height = eaves - foot;
   // the register's storeys, but no more than fit at the lowest height a storey has (the rest are in the roof)
-  const rows = Math.max(1, Math.min(storeys, Math.floor(height / STOREY[0] + 0.25)));
+  const rows = rowsIn(height, storeys);
   const storey = height / rows;
   // a hall, a church: not storeys of rooms; and what is lower than a storey isn't a house
-  return storey > STOREY[1] * 1.5 || storey < LOWEST ? null : { foot, rows, storey };
+  return storey > STOREY[1] * 1.5 || storey < LOWEST ? null : { foot, rows, storey, storeys };
 }
 
 
@@ -239,14 +254,10 @@ function coveredTo(w, cells) {
 // The buildings with windows on their walls: each that `register` ({EGID: [storeys, period, category, class]}) has
 // storeys for gets `window`, `facade` and `facade2` on its corners, which are split where walls meet, as they are
 // at different places in their grids. `grounds` are the squares of ground (readGround), for the ground's height
-// and cover in front of each wall, `kinds` the names of the covers' numbers. `arcadeLines` are the ways under
-// arcades ([[east, north], ...] in m from ORIGIN), `pillars` the survey's pillars beside them ([[x, z], ...], as the
-// buildings have them): where a wall has pillars, its arcade is built (arcades.mjs), and the doors on it (`doors`,
-// source/swissdoors.py's) moved to its back wall; where it has none, the arches are drawn on its ground floor.
-// Returns how many buildings and walls got windows, how many arcades were built, on how many walls arches are drawn
-// and how many doors were moved.
-export function addWindows(buildings, register, { grounds = [], kinds = [], arcadeLines = [], pillars = [], doors = [] } = {}) {
-  const ways = arcadeWays(arcadeLines), { height: groundAt, cover } = groundHeights(grounds);
+// and cover in front of each wall, `kinds` the names of the covers' numbers. `arcades` are those to build (arcades.mjs, readArcades).
+// Returns how many buildings and walls got windows, of the arcades the parts built, how many cellars' doors, and how many corners of the ground were lowered (`lowered`) and triangles of it cut (`cut`) under them.
+export function addWindows(buildings, register, { grounds = [], kinds = [], arcades = readArcades([], [0, 0]) } = {}) {
+  const { height: groundAt, cover } = groundHeights(grounds);
   const street = new Set(STREETS.map((k) => kinds.indexOf(k)).filter((i) => i >= 0));
   const wallsOfBuilding = (b) => {
     const walls = planesOf(b).flatMap((plane) => wallsOf(b, plane));
@@ -255,25 +266,19 @@ export function addWindows(buildings, register, { grounds = [], kinds = [], arca
     return walls;
   };
   const shapes = buildings.map((b) => ({ b, walls: wallsOfBuilding(b) }));
-  // the arcades where the survey has their pillars, and then the buildings' walls as they are after
-  const built = findArcades(shapes, ways, pillars, groundAt, (b, own) => layout(register.get(b.egid), own)?.storey ?? NaN);
-  const rebuilt = buildArcades(buildings, built, groundAt), moved = doorsToArcades(doors, built);
-  for (const s of shapes) if (rebuilt.has(s.b)) s.walls = wallsOfBuilding(s.b);
-  // the back wall of an arcade that was built: the shops' fronts
-  const backOf = (w) => built.some((a) => {
-    if (w.n[0] * a.w.n[0] + w.n[1] * a.w.n[1] < SAME_WAY) return false;
-    const [x, , z] = wallPoint(w, (w.u0 + w.u1) / 2, 0), [u, off] = inWall(a.w, x, z);
-    return Math.abs(off + a.depth) < 0.3 && u > a.w.u0 - 0.5 && u < a.w.u1 + 0.5;
-  });
-  const grid = wallGrid(shapes.flatMap((s) => s.walls));
-  let windowed = 0, walls = 0, underArcades = 0;
-  for (const { b, walls: own } of shapes) {
-    const entry = register.get(b.egid), shape = layout(entry, own);
+  // the arcades, and then the buildings' walls as they are after
+  const { changed, built, doors: cellars } = buildArcades(buildings, arcades);
+  for (const s of shapes) if (changed.has(s.b)) s.after = wallsOfBuilding(s.b);
+  const grid = wallGrid(shapes.flatMap((s) => s.after ?? s.walls));
+  let windowed = 0, walls = 0;
+  for (const { b, walls: whole, after: own = whole } of shapes) {
+    // its storeys by its walls as they were, down to the ground
+    const entry = register.get(b.egid), shape = layout(entry, whole);
     if (!shape) continue;
-    const { foot, rows, storey } = shape, [, period, category, cls] = entry;
+    const { foot } = shape, [, period, category, cls] = entry;
     const style = styleOf(period, cls), look = STYLES[style], shops = SHOPS.has(category);
     // its fronts: the walls that face the same way as its longest, or the other way; the others are its ends,
-    // which have fewer windows, if any (rather too few windows than too many)
+    // which have fewer windows, if any (rather too few windows than too many); but one over an arcade is a front, however narrow the house
     const main = own.reduce((m, w) => (w.u1 - w.u0 > m.u1 - m.u0 ? w : m));
     // a number for the building, the same in every build: its frames' colour and how its rooms span the windows
     const seed = Math.imul(b.egid, 2654435761) >>> 0, variant = seed >>> 29;
@@ -284,29 +289,32 @@ export function addWindows(buildings, register, { grounds = [], kinds = [], arca
       // slope, the street's side of a house whose back goes down a storey or more, whose walls go down into the
       // ground to its foot): its ground floor is the street's
       const ground = groundBefore(w, groundAt);
-      const base = Math.max(w.bottom, Number.isFinite(ground) && ground - foot > LOWER ? ground : foot);
-      if (length < SHORTEST || w.eaves - base < storey * 0.8) continue;
-      const front = Math.abs(w.n[0] * main.n[0] + w.n[1] * main.n[1]) > 0.8, back = backOf(w);
-      if (!front && length < END[0]) continue;
-      // whether the wall comes down to the ground in front of it (not one over an arcade that was built)
-      const reaches = w.bottom - (Number.isFinite(ground) ? ground : foot) < 1.0;
+      // over an arcade they begin at its ceiling: it is one of the register's storeys, and the others share the height that is left. The
+      // shops' fronts under one are one storey, from its floor to its ceiling
+      const { back } = w, ceiling = back ? null : overArcade(w, arcades), over = ceiling !== null;
+      const base = back ? w.bottom + DOWN : over ? ceiling : Math.max(w.bottom, Number.isFinite(ground) && ground - foot > LOWER ? ground : foot);
+      const height = w.eaves - base, rows = back ? 1 : over ? rowsIn(height, shape.storeys - 1) : shape.rows;
+      const storey = back ? height : over ? Math.min(STOREY[1], height / rows) : shape.storey;
+      if (length < (back ? SHOP : SHORTEST) || height < LOWEST || height < storey * 0.8) continue;
+      const front = over || Math.abs(w.n[0] * main.n[0] + w.n[1] * main.n[1]) > 0.8;
+      if (!front && !back && length < END[0]) continue;
+      // whether the wall comes down to the ground in front of it (not one over an arcade)
+      const reaches = !over && w.bottom - (Number.isFinite(ground) ? ground : foot) < 1.0;
       const usable = length - 2 * CORNER;
       let columns = Math.max(1, Math.round(usable / (look.spacing * (front ? 1 : END[1]))));
       // an old house's front on a street with arcades: two to four axes for the usual narrow house (Bauinventar)
-      if (style === 0 && overArcade(w, ways)) columns = Math.max(columns, Math.min(4, Math.round((length - 0.45) / 2.25)));
+      if (style === 0 && over) columns = Math.max(columns, Math.min(4, Math.round((length - 0.45) / 2.25)));
       columns = Math.min(columns, 255);   // as a byte
       const column = usable / columns;
       const top = Math.min(rows, Math.floor((w.eaves - base + FIT) / storey), 255);
-      const covered = coveredTo(w, grid), first = covered > -Infinity ? Math.max(0, Math.ceil((covered - base) / storey - 0.1)) : 0;
+      const covered = back ? -Infinity : coveredTo(w, grid), first = covered > -Infinity ? Math.max(0, Math.ceil((covered - base) / storey - 0.1)) : 0;
       if (first >= top) continue;
       const width = Math.min(look.w, 0.8 * column), high = Math.min(look.h, 0.7 * storey), sill = Math.min(look.sill, storey - high - 0.25);
-      const arcade = first === 0 && reaches && !back && overArcade(w, ways);
       // shops on the ground floor where the building has some, on a side that faces a street (or in an arcade)
       const shop = reaches && (back || (shops && facesStreet(w, cover, street)));
-      if (arcade) underArcades++;
-      windows.push({ w, base, columns, column, top, first,
+      windows.push({ w, base, storey, columns, column, top, first,
         facade: [columns, top, Math.round(255 * width / column), Math.round(255 * high / storey)],
-        facade2: [first, style + (shop ? 8 : 0) + (arcade ? 16 : 0) + 32 * variant, Math.round(255 * Math.max(sill, 0) / storey),
+        facade2: [first, style + (shop ? 8 : 0) + 32 * variant, Math.round(255 * Math.max(sill, 0) / storey),
           ((seed >>> 8) + 37 * k) & 255] });
       walls++;
     }
@@ -326,7 +334,7 @@ export function addWindows(buildings, register, { grounds = [], kinds = [], arca
           position.push(p[3 * c], p[3 * c + 1], p[3 * c + 2]);
           colours.push(colour[4 * c], colour[4 * c + 1], colour[4 * c + 2], colour[4 * c + 3]);
           if (x) {
-            window.push((x.w.along(c) - x.w.u0 - CORNER) / x.column, (p[3 * c + 1] - x.base) / storey);
+            window.push((x.w.along(c) - x.w.u0 - CORNER) / x.column, (p[3 * c + 1] - x.base) / x.storey);
             facade.push(...x.facade);
             facade2.push(...x.facade2);
           } else {
@@ -343,5 +351,6 @@ export function addWindows(buildings, register, { grounds = [], kinds = [], arca
       position: new Float32Array(position), colour: new Uint8Array(colours), index,
       window: new Float32Array(window), facade: new Uint8Array(facade), facade2: new Uint8Array(facade2) });
   }
-  return { buildings: windowed, walls, arcades: underArcades, built: built.length, doors: moved };
+  const ground = groundUnderArcades(grounds, built, cellars, groundAt, kinds.indexOf('Gebaeude'));
+  return { buildings: windowed, walls, arcades: built.length, cellars: cellars.length, ...ground };
 }

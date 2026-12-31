@@ -1,4 +1,24 @@
 {
+ "arcades": {
+  "sources": {
+   "Cadastral survey (the arcades' outlines, the houses, the pillars)": {
+    "url": "https://geofiles.be.ch/geoportal/pub/download/MOPUBE/mopube.gpkg.zip",
+    "licence": "Amtliche Vermessung vereinfacht © Amt für Geoinformation des Kantons Bern. Free use, private and commercial, and reproduction with the source named; whoever gets it is bound by the same terms. https://geofiles.be.ch/internet/geo/geodaten/agi-dv-nutzungsbedingungen-de.pdf (2026-01-20)"
+   },
+   "swissSURFACE3D (the arches' and the floors' heights)": {
+    "url": "https://www.swisstopo.admin.ch/en/height-model-swisssurface3d",
+    "licence": "swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices"
+   },
+   "OpenStreetMap (which of the outlines are arcades)": {
+    "url": "https://download.geofabrik.de/europe/switzerland-latest.osm.pbf",
+    "licence": "© OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright"
+   }
+  },
+  "beside": "2598-1195 to 2601-1196",
+  "squares": {
+   "all": {"parts": 520, "cellars": 348, "openings": 1495, "measured": 996, "floors": 366, "pillars": 1280}
+  }
+ },
  "crossings": {
   "sources": {
    "OpenStreetMap": {

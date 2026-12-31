@@ -44,6 +44,7 @@ import { emptyOutput, whyNotReplace } from './output.mjs';
 import { TileCache, digestOf } from './reuse.mjs';
 import { writeShadows } from './shadows.mjs';
 import { writeTrees } from './trees.mjs';
+import { readArcades } from './arcades.mjs';
 import { addWindows } from './facades.mjs';
 import { readSculptures, standsFor } from './sculptures.mjs';
 
@@ -105,13 +106,11 @@ async function build(tilesDir, out, cache, layers, helpers) {
   const sculptures = readSculptures(join(tilesDir, 'sculptures'), ORIGIN).filter((sc) => inArea(squareOf(sc.middle)));
   for (const sc of sculptures) leafOf(...sc.middle).sculptures.push(sc);
   let replaced = 0;
-  const doors = [];
   for (const [path, name] of [...files('fountains'), ...files('made/furniture'), ...files('made/doors')]) {
     for (const b of readSquare(path, name)) {
       if (gone.has(b.egid)) continue;
       if (path.startsWith(join(tilesDir, 'fountains')) && standsFor(sculptures, b.middle)) replaced++;
       else leafOf(...b.middle).buildings.push(b);
-      if (path.startsWith(join(tilesDir, 'made', 'doors'))) doors.push(b);
     }
   }
   if (sculptures.length) console.log(`sculptures: ${sculptures.map((sc) => sc.name).join(', ')}, for ${replaced} of the survey's fountain parts`);
@@ -154,17 +153,17 @@ async function build(tilesDir, out, cache, layers, helpers) {
   } else console.warn(`no ${tunnelsFile}: no tunnels' mouths (source/swisstunnels.py makes it)`);
   // the windows on their walls, from what the federal register says about each (facades.mjs), once the tunnels
   // have cut what they cut out of them, and their rows from the ground in front of each
-  const register = new Map(), arcades = [], pillars = [];
+  const register = new Map();
   for (const name of readdirSync(join(tilesDir, 'made', 'facades')).filter((f) => f.endsWith('.json'))) {
     const facts = JSON.parse(readFileSync(join(tilesDir, 'made', 'facades', name), 'utf8'));
     for (const [egid, entry] of Object.entries(facts.buildings)) register.set(+egid, entry);
-    arcades.push(...facts.arcades.map((line) => line.map(([e, n]) => [e - ORIGIN[0], n - ORIGIN[1]])));
-    pillars.push(...facts.pillars.map((ring) => ring.map(([e, n]) => [e - ORIGIN[0], -(n - ORIGIN[1])])));
   }
+  // with the arcades and the cellars' doors (source/arcades.py)
+  const arcades = readArcades(JSON.parse(readFileSync(join(tilesDir, 'arcades.json'), 'utf8')), ORIGIN);
   const windowed = addWindows(buildings.filter((b) => !twice.worse.has(b)), register,
-    { grounds, kinds: index.ground.kinds, arcadeLines: arcades, pillars, doors });
-  console.log(`windows: on ${windowed.walls} walls of ${windowed.buildings} buildings; ${windowed.built} arcades built from the survey's pillars, `
-    + `${windowed.doors} doors moved to their back walls, ${windowed.arcades} walls with arches drawn on them`);
+    { grounds, kinds: index.ground.kinds, arcades });
+  console.log(`windows: on ${windowed.walls} walls of ${windowed.buildings} buildings; ${windowed.arcades} houses' parts of arcades and `
+    + `${windowed.cellars} cellars' doors built, ${windowed.lowered} ground corners lowered and ${windowed.cut} triangles cut under them`);
   // the ground kept under the tracks' beds
   console.log(`rails: ${bedsOverGround(grounds, rails)} ground corners lowered under the tracks' beds`);
   for (const g of grounds) finishGround(g, index.ground.kinds, painted(g).crossings, index.ground.materials);
