@@ -1,4 +1,4 @@
-"""Tests of bernmarkings.py's deterministic lane, yield, stop, bike-box and red-surface rules:
+"""Tests of bernmarkings.py's deterministic parking, lane, yield, stop, bike-box and red-surface rules:
 
     nix develop -c python3 -m unittest discover -s source -p '*_test.py'"""
 import importlib.util
@@ -28,6 +28,60 @@ class FakePhoto:
             return np.zeros(len(pts), bool), lit
         red = shapely.contains_xy(self.red_zone, pts[:, 0], pts[:, 1])
         return red, lit
+
+
+@unittest.skipUnless(NEED, 'needs numpy, scipy and shapely')
+class ParkingSpaces(unittest.TestCase):
+    def lines(self, ring, spaces, edge=((-100, -100), (100, -100))):
+        at = np.array([2600000, 1200000])
+        found = bm.space_lines([tuple(p + at) for p in ring], spaces, shapely.LineString(edge + at))
+        return [shapely.get_coordinates(l) - at for l in found]
+
+    def test_square_to_the_street(self):
+        lines = self.lines([(0, 0), (10, 0), (10, 5), (0, 5)], 4)
+        self.assertEqual(len(lines), 3)
+        for line, x in zip(lines, (2.5, 5, 7.5)):
+            np.testing.assert_allclose(sorted(map(tuple, line)), [(x, 0), (x, 5)], atol=1e-6)
+
+    def test_slanted_as_the_ends(self):
+        lines = self.lines([(0, 0), (14, 0), (18, 4), (4, 4)], 4)
+        self.assertEqual(len(lines), 3)
+        for line in lines:
+            u = np.abs(line[1] - line[0])
+            self.assertAlmostEqual(u[0], u[1], places=6)
+
+    def test_none_along_the_street_or_of_unusual_width(self):
+        self.assertEqual(self.lines([(0, 0), (16, 0), (16, 2), (0, 2)], 3), [])
+        self.assertEqual(self.lines([(0, 0), (10, 0), (10, 5), (0, 5)], 7), [])
+        self.assertEqual(self.lines([(0, 0), (10, 0), (10, 5), (0, 5)], 1), [])
+
+    def test_two_rows_back_to_back(self):
+        # one row of six and one of three, and the line between them
+        lines = self.lines([(0, 0), (15, 0), (15, 5), (7.5, 5), (7.5, 10), (0, 10)], 9)
+        between = [l for l in lines if np.ptp(l[:, 0]) < 1e-6]
+        self.assertEqual(len(between), 5 + 2)
+        middle = [l for l in lines if np.allclose(l[:, 1], 5)]
+        self.assertEqual(len(between) + len(middle), len(lines))
+        self.assertAlmostEqual(sum(np.ptp(l[:, 0]) for l in middle), 15, places=6)
+
+    def test_none_where_a_notch_makes_three_rows(self):
+        notched = [(0, 0), (30, 0), (30, 10), (17.5, 10), (17.5, 5), (12.5, 5), (12.5, 10), (0, 10)]
+        self.assertEqual(self.lines(notched, 18), [])
+
+    def test_tapered_row_from_either_end(self):
+        # 3.2 m deep at one end, 5 m at the other
+        row = [(0, 0), (12.5, 0), (12.5, 5), (0, 3.2)]
+        self.assertEqual(len(self.lines(row, 5)), 4)
+        self.assertEqual(len(self.lines([(12.5 - x, y) for x, y in row], 5)), 4)
+
+    def test_none_where_a_half_is_no_row(self):
+        self.assertEqual(self.lines([(0.74, 0), (0.88, 7.83), (8.09, 6.29), (1.65, 7.72), (0.32, 8.91)], 8), [])
+
+    def test_square_pair_backs_onto_the_edge(self):
+        pair = [(0, 0), (5, 0), (5, 5), (0, 5)]
+        north, east = ((-9, 5.2), (9, 5.2)), ((5.2, -9), (5.2, 9))
+        self.assertAlmostEqual(np.ptp(self.lines(pair, 2, north)[0][:, 0]), 0, places=6)
+        self.assertAlmostEqual(np.ptp(self.lines(pair, 2, east)[0][:, 1]), 0, places=6)
 
 
 @unittest.skipUnless(NEED, 'needs numpy, scipy and shapely')

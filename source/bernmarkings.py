@@ -13,8 +13,10 @@ The same rules for every street in the city:
 1. Parking spaces: the city of Bern's register of public parking spaces (Parkplätze öffentlich,
    map.bern.ch) has the outline of each marked area, approximate (most are `Lage: ungenau`). A 10 cm
    line round it (the usual, not measured): white, blue in the blue zone, yellow for spaces kept
-   for some vehicles or people (signal ordinance SSV, art. 79). The register has no lines between
-   the spaces of a row, and they are often not painted, so there are none. The outlines have small
+   for some vehicles or people (signal ordinance SSV, art. 79). The register has only the
+   number of spaces in a row, no lines between them. In rows along the street the photo mostly
+   shows none; between cars side by side it does, so there they are spread evenly between the
+   row's ends (space_lines). The outlines have small
    kinks where they were traced along the kerb; painted lines are straight, so every corner within
    30 cm of a straight line goes. No line runs along the kerb or a wall: a side within 50 cm of a
    sidewalk's or island's edge, or of where the paved ground ends, over most of its length is left out. Painted on the street and on other paved
@@ -77,7 +79,7 @@ from pathlib import Path
 import numpy as np
 import shapely
 from scipy import ndimage
-from shapely.ops import substring
+from shapely.ops import split, substring
 
 from street_paint import PAVED, read_crossings
 from ground_walls import surveyed
@@ -90,6 +92,12 @@ from swisscrossings import LEVELS, MARGIN, PHOTO, ROADS, PX, read_highways
 PARKING_LINE = 0.10   # m, the usual width
 KERB = 0.5            # m: a parking space's side this close to a sidewalk's or the paved ground's edge runs along it
 STRAIGHT = 0.3        # m: a corner of a parking space this close to a straight line isn't painted
+SPACE_WIDTH = 2.1, 3.7   # m, of a space beside others, square to its lines (nearly all 2.3 to 2.6; for the disabled 3.5)
+SPACE_LENGTH = 3.8, 7.0  # m, of the line between two spaces
+SPACE_USUAL = 5.0     # m, that length in most of the register's rows
+SPACE_CLEAR = 0.25    # m: lengths this alike don't tell which way round two spaces are
+DOUBLE_ROW, DOUBLE_DEEP = 7.4, 11.0   # m: an area this deep is two rows back to back
+END_DEPTH = 0.5       # of a row's depth, what a side of its outline goes over at least to be one of its ends
 LANE_LINE = 0.12      # m, an estimate
 BIKE_LINE = .15       # m, normalie 2.10.10
 BUS_LINE = .20        # m, normalie 2.10.9
@@ -218,7 +226,7 @@ class SquarePhoto:
 
 def city_parking(box):
     """The city of Bern's public parking spaces in an LV95 box, as (colour, [ring of (east, north),
-    ...]): the outlines of the marked areas."""
+    ...], number of spaces): the outlines of the marked areas."""
     for layer, colour in PARKING.items():
         url = ('https://map.bern.ch/arcgis/rest/services/Geoportal/Parkplaetze_oeffentlich/MapServer/'
                f'{layer}/query?geometry={box[0]},{box[1]},{box[2]},{box[3]}&geometryType=esriGeometryEnvelope'
@@ -230,7 +238,7 @@ def city_parking(box):
             sys.exit(f'the parking register did not give all its areas in {box} (layer {layer}): '
                      'city_parking would have to ask for the box in parts')
         for f in answer['features']:
-            yield colour, [[tuple(p[:2]) for p in ring] for ring in f['geometry']['rings']]
+            yield colour, [[tuple(p[:2]) for p in ring] for ring in f['geometry']['rings']], f['attributes']['Anzahl_parkfelder'] or 0
 
 
 def straight(ring, tolerance):
@@ -250,12 +258,84 @@ def straight(ring, tolerance):
 
 # ---- parking spaces (rule 1) ---------------------------------------------------------------------
 
+def _between(ring, spaces):
+    """space_lines() for one row, lying along x."""
+    if spaces < 2 or len(ring) < 4 or not (row := shapely.Polygon(ring)).is_valid:
+        return []
+    at = shapely.get_coordinates(row)
+    depth, middle = row.area / np.ptp(at[:, 0]), (at[:, 1].min() + at[:, 1].max()) / 2
+    # the row's two ends, as (where at mid-depth, slant)
+    ends = []
+    for a, (u, v) in zip(at, np.diff(at, axis=0)):
+        if abs(v) >= END_DEPTH * depth:
+            ends.append((a[0] + u / v * (middle - a[1]), u / v))
+    if len(ends) != 2:
+        return []
+    (start, slant), (stop, other) = sorted(ends)
+    width = (stop - start) / spaces * math.cos(math.atan((slant + other) / 2))
+    if not SPACE_WIDTH[0] <= width <= SPACE_WIDTH[1]:
+        return []
+    lines = []
+    for k in range(1, spaces):
+        foot, s = start + (stop - start) * k / spaces, slant + (other - slant) * k / spaces
+        reach = [(foot + s * v, middle + v) for v in (-2 * depth, 2 * depth)]
+        lines.append(shapely.intersection(shapely.LineString(reach), row))
+    # the middle one of their lengths, as a row can taper
+    usual = SPACE_LENGTH[0] <= np.median(shapely.length(lines)) <= SPACE_LENGTH[1]
+    return lines if usual and all(l.geom_type == 'LineString' for l in lines) else []
+
+
+def _back_to_back(row, spaces):
+    """space_lines() for two rows along x with a line between them, along the middle of the area (y = 0)."""
+    middle = shapely.LineString([(-1000, 0), (1000, 0)])
+    # the two largest parts: where one row reaches further than the other, the middle can leave slivers
+    *rest, one, two = sorted(split(row, middle).geoms, key=shapely.area)
+    if any(r.area >= SPACE_WIDTH[0] * SPACE_LENGTH[0] for r in rest):   # room for a space: more than two rows
+        return []
+    rows = one, two
+    first = round(spaces * rows[0].area / (rows[0].area + rows[1].area))
+    found = [_between(straight(r.exterior.coords, STRAIGHT), n) for r, n in zip(rows, (first, spaces - first))]
+    # in pieces where it runs along the outline or meets a step in it; a bit past the shorter row's end isn't between two
+    pieces = [g for g in shapely.get_parts(shapely.intersection(middle, row)) if g.length > SPACE_WIDTH[0]]
+    return found[0] + found[1] + pieces if all(found) else []
+
+
+def space_lines(ring, spaces, edges):
+    """The lines between the cars of an area (its outline, straight()'s) whose `spaces` are side by side, square to
+    the row or slanted: evenly spaced from one end of the row to the other and turning from the one's direction to the
+    other's; with two rows back to back, also the line between them. None where the outline and the number don't
+    give usual spaces, as in a row along the street. `edges`: of the paved ground."""
+    if not (area := shapely.Polygon(ring)).is_valid:
+        return []
+    corners = shapely.get_coordinates(shapely.minimum_rotated_rectangle(area))
+    centre = corners[:4].mean(0)
+    size = np.linalg.norm(np.diff(corners[:3], axis=0), axis=1)
+    ways = []   # with the row along either side of the area, as a few spaces can be deeper than they are wide together
+    for k, depth in enumerate(size[::-1]):
+        x, y = (corners[k + 1] - corners[k]) / size[k]
+        axes = np.array([(x, y), (-y, x)])
+        turned = (np.asarray(ring) - centre) @ axes.T
+        lines = (_between(turned, spaces) if depth < DOUBLE_ROW
+                 else _back_to_back(shapely.Polygon(turned), spaces) if depth < DOUBLE_DEEP else [])
+        if lines:
+            back = shapely.distance(shapely.points([(0, -depth / 2), (0, depth / 2)] @ axes + centre), edges).min()
+            ways.append((abs(lines[0].length - SPACE_USUAL), back,
+                         [shapely.transform(l, lambda p: p @ axes + centre) for l in lines]))
+    if not ways:
+        return []
+    # where both give usual spaces, the one with their length nearer the usual, or where that hardly tells, with its
+    # back nearer the edge of the paved ground
+    alike = abs(ways[0][0] - ways[-1][0]) < SPACE_CLEAR
+    return min(ways, key=lambda w: w[1 if alike else 0])[2]
+
+
 def parking_lines(areas, kerbs, room):
-    """The lines round the parking areas (colour, ring), as [(paint, polygon)]: each side a band,
-    but the sides along the kerb or a wall (`kerbs`, the edges of the sidewalks, the islands and all paved
-    ground), cut to the paved ground (`room`)."""
-    out = []
-    for colour, ring in areas:
+    """The lines round the parking areas (colour, ring, number of spaces) and between their spaces, as
+    [(paint, polygon)]: each a band, but for the sides along the kerb or a wall (`kerbs`, the edges of the
+    sidewalks, the islands and all paved ground), cut to the paved ground (`room`)."""
+    out, edges = [], shapely.boundary(room)
+    shapely.prepare(edges)
+    for colour, ring, spaces in areas:
         ring = straight(ring, STRAIGHT)
         if len(ring) < 3:
             continue
@@ -266,6 +346,8 @@ def parking_lines(areas, kerbs, room):
             if np.count_nonzero(shapely.dwithin(samples, kerbs, KERB)) >= 8:
                 continue
             sides.append(side)
+        # not the stubs left where the survey has most of a line off the paved ground
+        sides += [l for l in space_lines(ring, spaces, edges) if shapely.intersection(l, room).length > l.length / 2]
         if sides:
             band = shapely.buffer(shapely.union_all(sides), PARKING_LINE / 2, cap_style='square', join_style='mitre')
             if not (painted := shapely.intersection(band, room)).is_empty:
@@ -1144,7 +1226,7 @@ def build_square(square, roads, platforms, approaches=()):
     kerbs = shapely.union(shapely.boundary(walk), shapely.boundary(paved))
     for g in (room, paved, kerbs):
         shapely.prepare(g)
-    areas = [(colour, ring) for colour, rings in city_parking(reach) for ring in rings
+    areas = [(colour, ring, spaces) for colour, rings, spaces in city_parking(reach) for ring in rings
              if box.contains(shapely.Polygon(ring).representative_point())]
     crossings = [s for de in (-1, 0, 1) for dn in (-1, 0, 1) for s in read_crossings(f'{e + de}-{n + dn}')]
     stripes = shapely.union_all(crossings)
