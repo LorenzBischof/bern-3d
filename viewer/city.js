@@ -184,24 +184,42 @@ function outdoorAmbient(shader) {
 // corners' (white there). The zebra crossings' stripes are painted here, from where a corner is in
 // their rhythm (build/ground.mjs, crossingPhases, in the colour's alpha): the paint's share of each
 // pixel, so that from afar a crossing fades evenly into its mean colour instead of into dots.
+// The lines of the other markings too (LINES there), so that every square of the city shows them the same: the thin and the wider ones fade
+// away while a pixel grows over LINES_GO, as beyond they would be dots, and a crossing's stripes into their mean over STRIPES_GO. By 0.5 m,
+// where the squares without them take over (PAINT_FAR there), nothing is left to see go. The pixels are the page's
+// and by the distance, as those the squares are chosen by, not the screen's own.
 const PAINT = '#e8c23a';   // COVER.Fussgaengerstreifen in build/ground.mjs
+const LINE_PAINTS = ['#ecebe6', '#3c6fc0', PAINT, '#b6544e'];   // the COVER of LINES there, in its order
+const LINES_GO = [[0.25, 0.5], [0.5, 2]], STRIPES_GO = [0.3, 0.5];   // m
+const go = ([from, to]) => `smoothstep(${from.toFixed(2)}, ${to.toFixed(2)}, cityPixel)`;
+const pixelAt = { value: 0 };   // the size of a pixel 1 m away, in m
 function groundMaterial(reveal, extend, map = null) {
   const material = new THREE.MeshLambertMaterial({ vertexColors: true, map });
   material.customProgramCacheKey = () => 'city-ground';
   material.onBeforeCompile = (shader) => {
     dissolveIn(shader, reveal);
     shader.uniforms.cityPaint = { value: new THREE.Color(PAINT) };
+    shader.uniforms.cityPixelAt = pixelAt;
+    shader.uniforms.cityLines = { value: LINE_PAINTS.map((c) => new THREE.Color(c)) };
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
-        uniform vec3 cityPaint;
+        uniform vec3 cityPaint, cityLines[4];
+        uniform float cityPixelAt;
         // the paint's share of [0, x] in the rhythm: a stripe on [0, 0.5) of each period
         float cityStripes(float x) { return floor(x) * 0.5 + min(fract(x), 0.5); }`)
       .replace('#include <color_fragment>', `
         vec3 cityCover = sRGBTransferEOTF(vec4(vColor.rgb, 1.0)).rgb;
         float cityRhythm = vColor.a * 255.0;
         if (cityRhythm > 0.5 && cityRhythm < 253.5) {
-          float s = (cityRhythm - 1.0) / 252.0, w = max(fwidth(s), 1e-3);
-          cityCover = mix(cityCover, cityPaint, (cityStripes(s + 0.5 * w) - cityStripes(s - 0.5 * w)) / w);
+          float cityPixel = distance(vCityWorld, cameraPosition) * cityPixelAt;
+          if (cityRhythm > 245.5) {
+            int line = int(cityRhythm - 245.5);
+            cityCover = mix(cityLines[line & 3], cityCover, line < 4 ? ${go(LINES_GO[0])} : ${go(LINES_GO[1])});
+          } else {
+            float s = (cityRhythm - 1.0) / 244.0, w = max(fwidth(s), 1e-3);
+            float share = (cityStripes(s + 0.5 * w) - cityStripes(s - 0.5 * w)) / w;
+            cityCover = mix(cityCover, cityPaint, mix(share, 0.5, ${go(STRIPES_GO)}));
+          }
         }
         diffuseColor.rgb *= cityCover;`);
     outdoorsLit(shader);
@@ -430,6 +448,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
     seen.copy(camera.matrixWorld);
     seenProjection.copy(camera.projectionMatrix);
     seenSize.copy(size);
+    pixelAt.value = 2 / (camera.projectionMatrix.elements[5] * size.y) * renderer.getPixelRatio();
     return true;
   };
   // a mesh with each material, for a page that calls renderer.compileAsync on its scene before the
