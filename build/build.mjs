@@ -32,7 +32,7 @@ import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
 import { CLEAN, barrierPieces, readSquare, structure, structurePieces } from './buildings.mjs';
-import { COARSEST, LEAF, cityTile, errorOf, landTile, previewTile, standInTile } from './content.mjs';
+import { COARSEST, LEAF, SHAPE, cityTile, errorOf, landTile, previewTile, standInTile } from './content.mjs';
 import { PAINTED, SKIRT, checkCrossings, coverIndex, finishGround, paintedAreas, readGround } from './ground.mjs';
 import { LAND_LEAF, OVERVIEW, OVERVIEW_ERROR, PREVIEW, PREVIEW_ERROR, readRegion } from './land.mjs';
 import { WATER_KINDS, prepareWater } from './water.mjs';
@@ -82,7 +82,7 @@ async function build(tilesDir, out, cache, layers, helpers) {
     return existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.bin') && selected(f)).sort().map((f) => [join(dir, f), f.slice(0, -4)]) : [];
   };
   // the structures of each size of square, cut into its squares: {"i,j": [piece, ...]}, the
-  // leaves' cleaned to within CLEAN, the larger squares' to within their error
+  // leaves' cleaned to within CLEAN, the larger squares' to within SHAPE, as the buildings
   const structures = files('made/structures').flatMap(([path, name]) => readSquare(path, name, structure));
   // what a building and a structure both draw is kept where it has more detail (duplicates.mjs)
   const buildings = files('made/buildings').flatMap(([path, name]) => readSquare(path, name));
@@ -137,7 +137,7 @@ async function build(tilesDir, out, cache, layers, helpers) {
     if (!levels.has(size)) {
       const level = new Map();
       for (const s of structures) {
-        const err = size === LEAF ? CLEAN : size === PREVIEW ? PREVIEW_ERROR : size === OVERVIEW ? OVERVIEW_ERROR : errorOf(size);
+        const err = size === LEAF ? CLEAN : size === PREVIEW ? PREVIEW_ERROR : size === OVERVIEW ? OVERVIEW_ERROR : SHAPE[size];
         for (const [square, piece] of structurePieces(s, err, size)) {
           if (!level.has(square)) level.set(square, []);
           level.get(square).push(piece);
