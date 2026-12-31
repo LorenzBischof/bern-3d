@@ -16,8 +16,8 @@ The same rules for every street in the city:
    for some vehicles or people (signal ordinance SSV, art. 79). The register has no lines between
    the spaces of a row, and they are often not painted, so there are none. The outlines have small
    kinks where they were traced along the kerb; painted lines are straight, so every corner within
-   30 cm of a straight line goes. No line runs along the kerb: a side within 50 cm of a sidewalk's
-   or island's edge over most of its length is left out. Painted on the street and on other paved
+   30 cm of a straight line goes. No line runs along the kerb or a wall: a side within 50 cm of a
+   sidewalk's or island's edge, or of where the paved ground ends, over most of its length is left out. Painted on the street and on other paved
    ground (car parks, squares: the survey's `uebrige_befestigte`).
 2. Lanes: OpenStreetMap's lane count (`lanes`), bike lanes (`cycleway*=lane`; on a one-way road a
    plain `cycleway=lane` is on the right), bus lanes (`bus:lanes*`, `psv:lanes*`, `highway=busway`)
@@ -80,6 +80,7 @@ from scipy import ndimage
 from shapely.ops import substring
 
 from street_paint import PAVED, read_crossings
+from ground_walls import surveyed
 from survey import SOURCE as SURVEY, objects as survey_objects
 from swissbuildings import PHOTO as SQUARE_PHOTO, PHOTO_SIZE as SQUARE_PHOTO_SIZE
 from swissdata import TILES, fetch, read_index, read_png, squares_asked, to_lv95, union, write_index, write_rows
@@ -87,7 +88,7 @@ from transit_gtfs import SOURCE as TIMETABLE, download, table
 from swisscrossings import LEVELS, MARGIN, PHOTO, ROADS, PX, read_highways
 
 PARKING_LINE = 0.10   # m, the usual width
-KERB = 0.5            # m: a parking space's side this close to a sidewalk's edge runs along the kerb
+KERB = 0.5            # m: a parking space's side this close to a sidewalk's or the paved ground's edge runs along it
 STRAIGHT = 0.3        # m: a corner of a parking space this close to a straight line isn't painted
 LANE_LINE = 0.12      # m, an estimate
 BIKE_LINE = .15       # m, normalie 2.10.10
@@ -251,8 +252,8 @@ def straight(ring, tolerance):
 
 def parking_lines(areas, kerbs, room):
     """The lines round the parking areas (colour, ring), as [(paint, polygon)]: each side a band,
-    but the sides along the kerb (`kerbs`, the sidewalks' and islands' edges), cut to the paved
-    ground (`room`)."""
+    but the sides along the kerb or a wall (`kerbs`, the edges of the sidewalks, the islands and all paved
+    ground), cut to the paved ground (`room`)."""
     out = []
     for colour, ring in areas:
         ring = straight(ring, STRAIGHT)
@@ -1137,8 +1138,10 @@ def build_square(square, roads, platforms, approaches=()):
     survey = list(survey_objects(reach, 'LCSF'))
     walk = union([r for k, r in survey if k in ('Trottoir', 'Verkehrsinsel')])
     room = shapely.difference(union([r for k, r in survey if k == 'Strasse_Weg']), walk)
-    paved = shapely.difference(union([r for k, r in survey if k in PAVED]), walk)
-    kerbs = shapely.boundary(walk)
+    # the survey's paved ground goes on under a wall
+    walls = shapely.union_all([wall for wall, _ in surveyed(survey_objects(reach, 'SOSF'), survey_objects(reach, 'SOLI'))])
+    paved = shapely.difference(union([r for k, r in survey if k in PAVED]), shapely.union(walk, walls))
+    kerbs = shapely.union(shapely.boundary(walk), shapely.boundary(paved))
     for g in (room, paved, kerbs):
         shapely.prepare(g)
     areas = [(colour, ring) for colour, rings in city_parking(reach) for ring in rings
