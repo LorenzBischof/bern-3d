@@ -43,6 +43,14 @@ const check = (name, ok, detail = '') => {
 };
 const stats = () => page('JSON.stringify(bern3d.city.tiles.stats)').catch((e) => e.message);
 
+// a texture that isn't there or doesn't fit its shader leaves things out with nothing but this
+const drawn = `new Promise((done) => {
+  const gl = bern3d.renderer.getContext();
+  while (gl.getError());
+  bern3d.invalidate();
+  requestAnimationFrame(() => requestAnimationFrame(() => done(gl.getError())));
+})`;
+
 // midday, when the trams and buses run, over the old town
 await send('Page.navigate', { url: `${url}?unrelated=1#time=12:00&other=1` });
 check('the page starts', await until('window.bern3d', 60000), errors.join('; '));
@@ -92,6 +100,7 @@ await drawAgain();
 check('only area builds show the preview notice', await page(
   `!document.getElementById('preview').hidden === !!bern3d.city.tiles.root.extras?.area`));
 check('but no shadows in the rain', await page('!bern3d.city.sunShadows.shown'));
+check('and all is drawn', await page(drawn) === 0);
 const frame = await page('bern3d.renderer.info.render.frame');
 check('the rain keeps drawing', await until(`bern3d.renderer.info.render.frame > ${frame + 2}`, gpu ? 5000 : 60000));
 
@@ -142,13 +151,6 @@ const before = await page('bern3d.renderer.info.render.frame');
 await drawAgain();
 check('the buildings throw shadows in the sun', shadows && await until(`bern3d.renderer.info.render.frame > ${before}`));
 check('without the vehicles', await page('bern3d.transit === null'));
-// a texture that isn't there or doesn't fit its shader leaves things out with nothing but this
-const drawn = `new Promise((done) => {
-  const gl = bern3d.renderer.getContext();
-  while (gl.getError());
-  bern3d.invalidate();
-  requestAnimationFrame(() => requestAnimationFrame(() => done(gl.getError())));
-})`;
 check('all is drawn from high up', await page(drawn) === 0);
 const again = await copyLink();
 check('and is copied as it was', again === `${url}#${view}&${rest}`, again);
