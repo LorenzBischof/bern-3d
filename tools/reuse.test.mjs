@@ -147,18 +147,6 @@ test('a change to a module that content.mjs imports makes every tile again, to a
   assert.equal(cache.hits, 0);
 });
 
-test('processes that share the tiles make each once', (t) => {
-  const f = fixture(t), keys = Array.from({ length: 20 }, (_, i) => ['k', i]), made = [];
-  for (const k of [0, 1]) {
-    const cache = f.cache(), out = f.out();
-    cache.share = [k, 2];
-    for (const key of keys) cache.tile(key, out, () => (made.push(key[1]), glb(`tile ${key[1]}`)));
-  }
-  assert.ok(made.length === 20 && new Set(made).size === 20);
-  const cache = f.cache(), out = f.out();
-  for (const key of keys) assert.ok(existsSync(join(out, cache.tile(key, out, never).name)));
-});
-
 test('--no-cache, and a cache that cannot be written, make every tile', (t) => {
   const f = fixture(t), out = f.out();
   f.cache().tile(['k'], out, () => glb('cached'));

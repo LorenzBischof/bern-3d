@@ -272,12 +272,11 @@ jobs:
         run: nix develop .#viewer -c node -p 'require("node:path").dirname(process.execPath)' | tail -1 >> "$GITHUB_PATH"
       - if: steps.built.outputs.cache-hit != 'true'
         id: tiles
-        run: node build/build.mjs tiles public --cache-only-used --jobs=2   # 5 GB each, of 16
+        run: node build/build.mjs tiles public --cache-only-used --jobs=4
       # a stopped build's processes can outlive its step, and would write while the cache is packed
       - if: always() && steps.tiles.outcome != 'skipped'
         run: |
           if pkill -KILL -f build/build.mjs; then sleep 1; fi
-          rm -rf .tile-cache/helper-*
       # also when a newer push stopped the build, or it failed, so that the next run goes on from there: then under
       # a key that no build takes for a whole one
       - if: always() && steps.tiles.outcome != 'skipped'

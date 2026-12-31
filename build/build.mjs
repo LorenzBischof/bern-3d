@@ -26,8 +26,7 @@
 //
 // The tileset's frame is LV95 with z up and its origin at ORIGIN (the grid's own, in Bern); the
 // glTF content is y up, as 3D Tiles has it: x east, y up (height above the sea), z south.
-import { spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
@@ -37,11 +36,12 @@ import { PAINTED, SKIRT, checkCrossings, coverIndex, finishGround, paintedAreas,
 import { LAND_LEAF, OVERVIEW, OVERVIEW_ERROR, PREVIEW, PREVIEW_ERROR, readRegion } from './land.mjs';
 import { WATER_KINDS, prepareWater } from './water.mjs';
 import { prepareBridges } from './bridges.mjs';
-import { GRID, ORIGIN } from './grid.mjs';
+import { GRID, ORIGIN, inSquares, squareOf } from './grid.mjs';
 import { cutSolids, parkTunnels, prepareTunnels, railsInTubes, transitInTubes } from './tunnels.mjs';
 import { drawnTwice } from './duplicates.mjs';
 import { bedsOverDecks, bedsOverGround, readRails } from './rails.mjs';
 import { emptyOutput, whyNotReplace } from './output.mjs';
+import { TilePool } from './pool.mjs';
 import { TileCache, digestOf } from './reuse.mjs';
 import { writeShadows } from './shadows.mjs';
 import { writeTrees } from './trees.mjs';
@@ -55,17 +55,15 @@ const LAND_COARSEST = 64000;
 // rest), for a quick build to develop with (docs/local-preview.md). The land round them, the
 // tracks, vehicles and lamps stay whole; the land stands in for the city's other squares.
 const AREA = process.argv.find((a) => a.startsWith('--area='))?.slice(7).split(',');
-// --jobs=N: N processes make the tiles, each 5 GB; --share=K/N is what a helper is started with
+// --jobs=N: N worker threads make the tiles (pool.mjs), but for the previews
 const option = (name) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
-const JOBS = Number(option('jobs') ?? 1), SHARE = option('share');
+const JOBS = Number(option('jobs') ?? 1);
 // a square's file (E-N.bin) or name, if the build takes it
 const inArea = (file) => !AREA || AREA.includes(file.replace(/\.\w+$/, ''));
-// the square of 1 km (E-N) a point is in, in m from ORIGIN
-const squareOf = ([x, y]) => `${Math.floor((x + ORIGIN[0]) / 1000)}-${Math.floor((y + ORIGIN[1]) / 1000)}`;
 
 // The site's data from `tilesDir` into `out`; `layers` is tiles/made/index.json. Returns how many
 // tiles, triangles and bytes there are by size and layer.
-async function build(tilesDir, out, cache, layers, helpers) {
+async function build(tilesDir, out, cache, layers) {
   await Promise.all([MeshoptSimplifier.ready, MeshoptEncoder.ready]);
   // what is in the repository, and what source/make.py makes
   const index = { ...JSON.parse(readFileSync(join(tilesDir, 'index.json'), 'utf8')), ...layers };
@@ -210,8 +208,8 @@ async function build(tilesDir, out, cache, layers, helpers) {
       parts.get(g).push(t);
     }
   }
-  if (!SHARE) emptyOutput(out);
-  let stats = {};
+  emptyOutput(out);
+  const stats = {};
   const count = (size, layer, triangles, bytes) => {
     const s = stats[`${size} m, ${layer}`] ??= { tiles: 0, triangles: 0, bytes: 0 };
     s.tiles++;
@@ -223,7 +221,7 @@ async function build(tilesDir, out, cache, layers, helpers) {
   // the cover at a point, for the stand-ins' colours and the trees' footing
   const cover = coverIndex(files('made/ground'));
   const citySquares = new Set(files('made/ground').map(([, name]) => name));
-  const inCity = (e, n) => citySquares.has(`${Math.floor((e + ORIGIN[0]) / 1000)}-${Math.floor((n + ORIGIN[1]) / 1000)}`);
+  const inCity = inSquares(citySquares);
   // what the land's tiles are made from, for their keys (reuse.mjs)
   const landKey = [region.step, region.box, digestOf(region.z), [...citySquares].sort()];
   const parts = (layer) => [...layer].map(([g, list]) => [digestOf(g), list]);
@@ -242,14 +240,35 @@ async function build(tilesDir, out, cache, layers, helpers) {
     }
     return keys;
   };
+  const show = (node, size, content) => {
+    if (!content) return;
+    node.content = { uri: content.name };
+    count(size, content.layer, content.triangles, content.bytes);
+  };
+  // with --jobs, started once a tile isn't in the cache
+  let started = null;
+  const pool = () => started ??= new TilePool(JOBS, { regionDir: join(tilesDir, 'region'), squares: [...citySquares] });
+  // the tiles of a square of COARSEST m that aren't in the cache, to be made together, and those being made
+  let missing = [];
+  const making = [];
+  const makeMissing = async () => {
+    if (!missing.length) return;
+    const batch = missing;
+    missing = [];
+    await pool().room();
+    making.push(pool().make('city', batch.map((m) => m.inputs)).then((tiles) => tiles.forEach((made, k) => {
+      const { key, node, inputs } = batch[k];
+      show(node, inputs.size, cache.keep(key, made, out));
+    })));
+  };
   // A square of `size` m whose south-west corner is (i, j) squares of that size from GRID: its
   // tile, or null if there is nothing in it.
-  const tile = (size, i, j) => {
+  const tile = async (size, i, j) => {
     let children = [], buildings, ground, water, sculptures;
     if (size === LEAF) ({ buildings, ground, water, sculptures } = leaves.get(`${i},${j}`) ?? { buildings: [], ground: new Map(), water: new Map(), sculptures: [] });
     else {
       for (const [di, dj] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
-        const child = tile(size / 2, 2 * i + di, 2 * j + dj);
+        const child = await tile(size / 2, 2 * i + di, 2 * j + dj);
         if (child) children.push(child);
       }
       buildings = children.flatMap((c) => c.buildings);
@@ -265,12 +284,15 @@ async function build(tilesDir, out, cache, layers, helpers) {
     if (!buildings.length && !ground.size && !water.size && !pieces.length && !sculptures.length && !children.length) return null;
     const error = errorOf(size);
     // the content: made from what is in the square, or the stand-in from the land's heights
-    const key = size <= COARSEST
+    const madeFrom = size <= COARSEST
       ? ['city', size, i, j, buildings.map(digestOf), parts(ground), parts(water), pieces.map(digestOf), sculptures.map((sc) => digestOf(sc.file))]
       : size === PREVIEW || size === OVERVIEW
         ? ['preview', size, i, j, buildings.map(digestOf), parts(water), pieces.map(digestOf), landKey, index.ground.kinds, index.ground.materials, coverKey(size, i, j)]
         : ['stand-in', size, i, j, landKey];
-    const content = cache.tile(key, out, () => (size <= COARSEST ? cityTile({ size, buildings, ground, water, pieces, sculptures })
+    const inputs = { size, buildings, ground, water, pieces, sculptures };
+    const toWorker = JOBS > 1 && size <= COARSEST;
+    const key = toWorker && cache.key(madeFrom);
+    const content = toWorker ? cache.find(key, out) : cache.tile(madeFrom, out, () => (size <= COARSEST ? cityTile(inputs)
       : size === PREVIEW || size === OVERVIEW ? previewTile({ size, i, j, buildings, water, pieces, region, cover, layer: index.ground, inCity })
         : standInTile({ size, i, j, region, inCity })));
     // the box round what is drawn here and in the squares below
@@ -302,11 +324,11 @@ async function build(tilesDir, out, cache, layers, helpers) {
       boundingVolume: { box: [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2,
         (max[0] - min[0]) / 2, 0, 0, 0, (max[1] - min[1]) / 2, 0, 0, 0, (max[2] - min[2]) / 2] },
       geometricError: error,
+      content: undefined,   // keeps its place in the file when it comes later
     };
-    if (content) {
-      node.content = { uri: content.name };
-      count(size, content.layer, content.triangles, content.bytes);
-    }
+    if (toWorker && content === undefined) missing.push({ key, node, inputs });
+    else show(node, size, content);
+    if (size === COARSEST) await makeMissing();
     if (children.length) node.children = children.map((c) => c.node);
     return { node, buildings, ground, water, sculptures, min, max };
   };
@@ -322,11 +344,19 @@ async function build(tilesDir, out, cache, layers, helpers) {
 
   // the land round it: squares from LAND_LEAF up to LAND_COARSEST, each with its own error, the
   // smallest with every point of the data; larger squares hold nothing
-  const land = (size, i, j) => {
+  const land = async (size, i, j) => {
     const e = GRID[0] - ORIGIN[0] + i * size, n = GRID[1] - ORIGIN[1] + j * size;
     if (e >= region.box[2] || n >= region.box[3] || e + size <= region.box[0] || n + size <= region.box[1]) return null;
-    const children = size > LAND_LEAF ? [[0, 0], [1, 0], [0, 1], [1, 1]].map(([di, dj]) => land(size / 2, 2 * i + di, 2 * j + dj)).filter(Boolean) : [];
-    const made = size > LAND_COARSEST ? null : cache.tile(['land', size, i, j, landKey], out, () => landTile({ size, e, n, region, inCity }));
+    const below = size > LAND_LEAF ? [[0, 0], [1, 0], [0, 1], [1, 1]].map(([di, dj]) => land(size / 2, 2 * i + di, 2 * j + dj)) : [];
+    let made = null;
+    if (size <= LAND_COARSEST) {
+      const key = cache.key(['land', size, i, j, landKey]);
+      made = cache.find(key, out);
+      if (made === undefined) {
+        made = cache.keep(key, JOBS > 1 ? (await pool().make('land', [{ size, e, n }]))[0] : landTile({ size, e, n, region, inCity }), out);
+      }
+    }
+    const children = (await Promise.all(below)).filter(Boolean);
     if (!made && !children.length) return null;
     const min = [e, n, Infinity], max = [e + size, n + size, -Infinity];
     if (made) {
@@ -337,14 +367,11 @@ async function build(tilesDir, out, cache, layers, helpers) {
       min[2] = Math.min(min[2], c.min);
       max[2] = Math.max(max[2], c.max);
     }
-    const below = Math.max(0, ...children.map((c) => c.error));
-    const error = size > LAND_COARSEST ? size : Math.max(made?.error ?? 0, below * 1.01);
+    const least = Math.max(0, ...children.map((c) => c.error)) * 1.01;
+    const error = size > LAND_COARSEST ? size : Math.max(made?.error ?? 0, least);
     const node = { boundingVolume: { box: [e + size / 2, n + size / 2, (min[2] + max[2]) / 2, size / 2, 0, 0, 0, size / 2, 0, 0, 0, (max[2] - min[2]) / 2] },
       geometricError: error };
-    if (made) {
-      node.content = { uri: made.name };
-      count(size, 'land', made.triangles, made.bytes);
-    }
+    show(node, size, made);
     if (children.length) node.children = children.map((c) => c.node);
     return { node, error, min: min[2], max: max[2] };
   };
@@ -355,17 +382,11 @@ async function build(tilesDir, out, cache, layers, helpers) {
     li = li.map((v) => Math.floor(v / 2));
     lj = lj.map((v) => Math.floor(v / 2));
   }
-  // with helpers each makes its share first, and then all are taken from the cache (reuse.mjs)
-  if (cache.share) {
-    tile(size, lo[0], lo[1]);
-    land(lsize, li[0], li[1]);
-    if (SHARE) return null;
-    await helpers;
-    cache.share = null;
-    stats = {};
-    cache.hits = -cache.made;   // these are found there now
-  }
-  const roots = [tile(size, lo[0], lo[1]).node, land(lsize, li[0], li[1]).node];
+  // the land first, as its tiles take next to nothing to send
+  const [landRoot, cityRoot] = await Promise.all([land(lsize, li[0], li[1]), tile(size, lo[0], lo[1])]);
+  await Promise.all(making);
+  await started?.close();
+  const roots = [cityRoot.node, landRoot.node];
   // the root holds the city and the land round it, side by side
   const box = (r) => { const b = r.boundingVolume.box; return [b[0] - b[3], b[1] - b[7], b[2] - b[11], b[0] + b[3], b[1] + b[7], b[2] + b[11]]; };
   const all = roots.map(box), lo3 = [0, 1, 2].map((k) => Math.min(...all.map((b) => b[k]))), hi3 = [3, 4, 5].map((k) => Math.max(...all.map((b) => b[k])));
@@ -404,14 +425,14 @@ async function build(tilesDir, out, cache, layers, helpers) {
 }
 
 const args = process.argv.slice(2), [tilesDir, out] = args.filter((a) => !a.startsWith('--'));
-const unknown = args.filter((a) => a.startsWith('--') && !/^--(no-cache|cache-only-used|area=.+|jobs=[1-9]|share=\d\/\d)$/.test(a));
+const unknown = args.filter((a) => a.startsWith('--') && !/^--(no-cache|cache-only-used|area=.+|jobs=[1-9])$/.test(a));
 if (!out || unknown.length) {
   if (unknown.length) console.error(`unknown: ${unknown.join(' ')}`);
   console.error('usage: build.mjs TILES_DIR OUT [--no-cache | --cache-only-used] [--area=E-N,...] [--jobs=N]\n'
     + 'OUT is replaced: it has to be new, empty or an earlier build, and outside TILES_DIR.');
   process.exit(2);
 }
-const refused = SHARE ? null : whyNotReplace(out, tilesDir);
+const refused = whyNotReplace(out, tilesDir);
 if (refused) {
   console.error(`${refused}. OUT is deleted and made again: give a new or empty folder, or an earlier build.`);
   process.exit(2);
@@ -448,25 +469,9 @@ if (AREA) {
   console.log(`area: ${AREA.length} of the city's squares of 1 km, the land round them from its coarse heights; not a site to publish`);
 }
 const cache = new TileCache(args);
-// the others' output goes unread: what one of them fails to make is made here, and says why
-let helpers = null;
-if (SHARE) cache.share = SHARE.split('/').map(Number);
-else if (JOBS > 1 && cache.dir) {
-  cache.share = [0, JOBS];
-  helpers = Promise.all(Array.from({ length: JOBS - 1 }, (_, k) => new Promise((done) => {
-    const folder = mkdtempSync(join(cache.dir, 'helper-'));   // for its output, of which only what is in the cache is wanted
-    spawn(process.execPath, [process.argv[1], tilesDir, folder, ...args.filter((a) => a.startsWith('--')), `--share=${k + 1}/${JOBS}`], { stdio: 'ignore' })
-      .on('error', done).on('close', (code, signal) => {
-        if (code !== 0) console.warn(`helper ${k + 1} failed (${signal ?? code}): its tiles are made here`);
-        rmSync(folder, { recursive: true, force: true });
-        done();
-      });
-  })));
-}
-const stats = await build(tilesDir, out, cache, layers, helpers);
-if (SHARE) process.exit();
+const stats = await build(tilesDir, out, cache, layers);
 if (cache.dir) {
-  console.log(`${'tiles'.padStart(30)}: ${cache.hits} from ${cache.dir}${helpers ? ' or made by the helpers' : ''}, ${cache.made} made`);
+  console.log(`${'tiles'.padStart(30)}: ${cache.hits} from ${cache.dir}, ${cache.made} made`);
   cache.prune();
 }
 for (const [what, s] of Object.entries(stats).sort((a, b) => parseInt(a[0]) - parseInt(b[0]))) {
