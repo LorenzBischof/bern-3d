@@ -1,0 +1,44 @@
+# Temporary, never to be merged: hands over the downloads kept in main's caches as artifacts
+name: restore downloads
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/bern-3d/downloads/swisssurface3d*.npy
+          key: scan-none
+          restore-keys: scan-
+      # the paths as pages.yml has them, as a cache is only found by the same ones
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/bern-3d/downloads/*
+            !~/.cache/bern-3d/downloads/*.las.zip
+            !~/.cache/bern-3d/downloads/swisssurface3d*.npy
+            !~/.cache/bern-3d/downloads/gtfs_fp*.zip
+            ~/.cache/bern-3d/osm/geofabrik-bern.osm.pbf
+          key: downloads-none
+          restore-keys: downloads-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/bern-3d/downloads/gtfs_fp*.zip
+          key: timetable-none
+          restore-keys: timetable-
+      - run: |
+          cd ~/.cache/bern-3d
+          find . -type f | wc -l
+          du -sh .
+          find downloads osm -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          tar --zstd -cf "$GITHUB_WORKSPACE/bern-3d-cache.tar.zst" SHA256SUMS downloads osm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bern-3d-cache
+          path: bern-3d-cache.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
