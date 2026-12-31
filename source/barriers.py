@@ -12,6 +12,8 @@ from collections import Counter, defaultdict
 
 import numpy as np
 import shapely
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 import bridges
@@ -27,6 +29,10 @@ from swissdata import MADE, TILES, write_index
 from under_bridges import area
 
 MIN_LENGTH = 0.5
+LEVEL = 3.0      # m: a bridge's deck, its parapets and its girders are this near in height; what is further off is an arch or a roof
+HOUSE = 14        # m: a surface that doesn't reach further isn't a bridge's deck but a roof on it, or a part of a parapet
+RAILED = 2.5     # m from a barrier mapped on a bridge to the model's railing or parapet that it is: the Kornhausbrücke's is mapped 2.2 m inside it
+ON_DECK = 0.5    # m over the ground, from which it is on the bridge and not beside it
 ON_RAILING = 0.8, 1.0   # m in plan and height between a mapped fence and the bridge railing (bridges.py) that it is
 # Width and fallback height in metres. Thin fences are drawn as posts and two rails.
 SIZES = {'wall': (0.25, 1.0), 'retaining_wall': (0.25, 0.8), 'fence': (0.07, 1.1), 'hedge': (0.75, 1.6)}
@@ -168,6 +174,22 @@ def box_of(ground):
     return (*squares.min(0), *(squares.max(0) + 1000))
 
 
+def lengths(triangles, flat):
+    """How far the surface goes on in plan that each of the `flat` triangles is part of, m; 0 for the others."""
+    out = np.zeros(len(triangles))
+    if not flat.any():
+        return out
+    corners = triangles[flat].reshape(-1, 3)
+    _, ids = np.unique(np.round(corners * 1000).astype(np.int64), axis=0, return_inverse=True)
+    a, b, c = ids.reshape(-1, 3).T
+    count, part = connected_components(coo_matrix((np.ones(2 * len(a)), (np.r_[a, a], np.r_[b, c])), (ids.max() + 1,) * 2), directed=False)
+    low, high = np.full((count, 2), np.inf), np.full((count, 2), -np.inf)
+    np.minimum.at(low, part[ids], corners[:, :2])
+    np.maximum.at(high, part[ids], corners[:, :2])
+    out[flat] = np.hypot(*(high - low).T)[part[a]]
+    return out
+
+
 class Surfaces:
     """Plan index of the drawn triangles. Elevations decide which overlapping shapes are relevant."""
 
@@ -181,11 +203,13 @@ class Surfaces:
         self.normals = normals[keep]
         self.flat = self.normals[:, 2] > 0.5 * norm[keep]
         self.steep = steep[keep]
+        self.long = lengths(self.triangles, self.flat)
         self.plan = shapely.convex_hull(shapely.multipoints(self.triangles[:, :, :2]))
         self.tree = shapely.STRtree(self.plan)
 
-    def deck(self, pts, ground, marked):
-        """Seat mapped bridge barriers on a deck, interpolating its actual surface up to its edge."""
+    def deck(self, pts, ground, marked, most=math.inf):
+        """Seat barriers on a deck, interpolating its actual surface up to its edge: those `marked` as on a bridge on what
+        reaches furthest there, which is the deck, not an arch under it or the roof of a house on it, and no higher than `most`."""
         points = shapely.points(pts)
         samples, ids = self.tree.query(points, 'dwithin', 0.65)
         use = self.flat[ids]
@@ -196,15 +220,27 @@ class Surfaces:
         z = origin[:, 2] - np.sum((closest - origin[:, :2]) * normal[:, :2], axis=1) / normal[:, 2]
         # A barrier at street level under an overpass sees only decks meeting that level.
         same = (z >= ground[samples] - 0.15) & (marked | (z <= ground[samples] + 0.45))
+        same &= z <= most
+        if marked:
+            order = np.flatnonzero(same)[np.argsort(self.long[ids[same]], kind='stable')]
+            level = np.full(len(pts), np.nan)
+            level[samples[order]] = z[order]   # the longest comes last
+            same &= np.abs(z - level[samples]) <= LEVEL
         lowest = np.full(len(pts), np.inf)
         np.minimum.at(lowest, samples[same], z[same])
         return np.where(np.isfinite(lowest), np.maximum(lowest, ground), ground)
 
-    def overlaps(self, geom, base, top, distance):
+    def highest(self, pts, ground):
+        """How high a barrier marked as on a bridge can stand: where only the roof of a house is under a part of it, not on that."""
+        at, ids = self.tree.query(shapely.points(pts), 'dwithin', 0.65)
+        on = np.unique(at[self.long[ids] > HOUSE])
+        return self.deck(pts[on], ground[on], True).max() + LEVEL if len(on) else math.inf
+
+    def overlaps(self, geom, base, top, distance, over=0.25):
         near = self.tree.query(geom, 'dwithin', distance)
         z = self.triangles[near, :, 2]
-        # A parapet overlaps the height above its deck. The deck itself and a wall below don't.
-        hit = self.steep[near] & (z.max(1) > base + 0.25) & (z.min(1) < top - 0.08)
+        # A parapet overlaps the height `over` its deck. The deck itself and a wall below don't.
+        hit = self.steep[near] & (z.max(1) > base + over) & (z.min(1) < top - 0.08)
         return [shape.buffer(distance) for shape in self.plan[near[hit]]]
 
 
@@ -334,8 +370,9 @@ def main():
             raise ValueError(f'no ground at {pts[missing][0]}')
         return z
 
-    def blockers(shape, base, top):
-        return model_walls.overlaps(shape, base, top, 0.18) + decks.overlaps(shape, base, top, 0.28)
+    def blockers(shape, base, top, on_bridge=False):
+        # not the side of a sloping deck, from as far as RAILED
+        return model_walls.overlaps(shape, base, top, 0.18) + decks.overlaps(shape, base, top, *((RAILED, 0.5) if on_bridge else (0.28,)))
 
     def add(kind, at, faces):
         square = math.floor(at.x / 1000), math.floor(at.y / 1000)
@@ -406,12 +443,15 @@ def main():
         width, top = metres(tags.get('width'), width), metres(tags.get('height'), measured.get(mapped_key(line), default))
         mapped_bridge = tags.get('bridge', 'no') != 'no' or bool(re.fullmatch(r'\+?0*[1-9][0-9]*', tags.get('layer', '')))
 
-        marked = mapped_bridge
+        marked, most = mapped_bridge, math.inf
+        if marked:
+            along = shapely.get_coordinates(shapely.segmentize(line.intersection(coverage), 2))
+            most = decks.highest(along, heights(along)) if len(along) else most
 
         def seat(pts):
             z = heights(pts)
             if kind in ('fence', 'wall') and tags.get('tunnel', 'no') == 'no':
-                z = decks.deck(pts, z, marked)
+                z = decks.deck(pts, z, marked, most)
             return z
 
         overlap = step_overlap(line) if kind == 'retaining_wall' else []
@@ -420,7 +460,7 @@ def main():
                 at = part.representative_point()
                 xy = np.array([[at.x, at.y]])
                 base = seat(xy)[0]
-                masks = overlap + blockers(part, base, base + top)
+                masks = overlap + blockers(part, base, base + top, marked and base > heights(xy)[0] + ON_DECK)
                 if kind in ('wall', 'retaining_wall'):
                     masks.extend(retained[i].buffer(0.65) for i in survey_index.query(part, 'dwithin', 0.65)
                                  if reaches(i, xy[0], base))
@@ -443,12 +483,12 @@ def main():
                           and np.max(np.abs(np.diff(rise))) < 0.9)
             middle = (xy[:-1] + xy[1:]) / 2
             bases = seat(middle)
-            terrain = heights(middle) if kind in ('wall', 'retaining_wall') else bases
+            terrain = heights(middle)
             cuts = list(overlap)
             for a, b, base, grade in zip(xy, xy[1:], bases, terrain):
                 segment = shapely.LineString([a, b])
                 limit = footprint(segment, 1.5)
-                cuts.extend(mask.intersection(limit) for mask in blockers(segment, base, base + top))
+                cuts.extend(mask.intersection(limit) for mask in blockers(segment, base, base + top, marked and base > grade + ON_DECK))
                 if kind in ('fence', 'wall'):
                     cuts.extend(mask.intersection(limit) for mask in railings.along(segment, base, base + top))
                 if kind in ('wall', 'retaining_wall'):
