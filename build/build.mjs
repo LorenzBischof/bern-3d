@@ -16,7 +16,8 @@
 // ones. With the city's own content they would be several MB a tile, and from afar draw more
 // triangles than the finer ones they stand for. The squares of
 // PREVIEW m are a stand-in with the city's look, as a progressive picture's first pass: the
-// ground's colours on a grid, the buildings simplified (SHAPE) and the bridges to within PREVIEW_ERROR,
+// ground's colours on a grid, the houses without their chimneys and dormers (HOUSE), what else is in their
+// format simplified (SHAPE) and the bridges to within PREVIEW_ERROR,
 // some 0.4 MB a square against 0.5 MB for one of 1 km, so that the city shows while those load
 // (more in previewPart). With the viewer's error target of a pixel, a coarse
 // square is drawn where it differs from the leaves by less than a pixel, and nearer only while its finer
@@ -86,6 +87,7 @@ async function build(tilesDir, out, cache, layers, helpers) {
   const structures = files('made/structures').flatMap(([path, name]) => readSquare(path, name, structure));
   // what a building and a structure both draw is kept where it has more detail (duplicates.mjs)
   const buildings = files('made/buildings').flatMap(([path, name]) => readSquare(path, name));
+  for (const b of buildings) b.house = true;   // simplified further than the rest from afar (content.mjs)
   // the railway tracks (source/swissrails.py), for the tunnels' openings, what is under them and viewer/rails.js
   const railsFile = join(tilesDir, 'made', 'rails.bin'), rails = readRails(readFileSync(railsFile), ORIGIN);
   console.log(`rails: ${bedsOverDecks(structures, rails)} corners of decks lowered under a funicular's bed`);
