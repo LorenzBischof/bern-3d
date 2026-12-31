@@ -17,7 +17,7 @@
 // Ground triangles tucked under a deck near its height are flagged (`g.underDeck`) so the build
 // keeps street-side vertex normals flat across the abutment seam.
 
-const APPROACH_COVERS = ['Strasse_Weg', 'Trottoir', 'Verkehrsinsel', 'Bahn', 'uebrige_befestigte', 'Fussgaengerstreifen',
+const APPROACH_COVERS = ['Strasse_Weg', 'Trottoir', 'Verkehrsinsel', 'Bahn', 'Bahnsteig', 'uebrige_befestigte', 'Fussgaengerstreifen',
   'Markierung_weiss', 'Markierung_blau', 'Markierung_gelb', 'Markierung_rot'];
 const WATER_COVERS = ['Gewaesser_fliessendes', 'Gewaesser_stehendes', 'Wasserbecken'];
 

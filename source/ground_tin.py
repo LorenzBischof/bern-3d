@@ -29,7 +29,10 @@ anything between, by how the cells happen to lie, and a wall drawn from it has a
 survey gives such a wall two breaklines, its foot and its top. Here the foot is the sidewalk and
 the top comes from the ground behind, which the wall doesn't blur: taken BEHIND the edge and carried
 back to it at the slope the ground has there (behind_profile). Level ground behind makes an upright wall, a
-bank rising evenly from the sidewalk none."""
+bank rising evenly from the sidewalk none.
+
+A railway platform (platforms.py) is built as a sidewalk too, but with a surface of its own height instead of one over a
+kerb: beside it the track's bed is carried up to its edge as the ground behind a sidewalk is."""
 import math
 
 import numpy as np
@@ -75,7 +78,7 @@ class Tin:
     sidewalk (`walk_heights`, m above the sea), `triangles` (n x 3, counter-clockwise in east,
     north) and `walk` (a sidewalk's triangle)."""
 
-    def __init__(self, alti, areas, box, street, reach, outlines, own=None):
+    def __init__(self, alti, areas, box, street, reach, outlines, own=None, platforms=None):
         """`alti`: the terrain (swissdata.Grid, smoothed); `areas`: {kind: [polygon of rings in
         LV95]} of the land cover; `box`: (e0, n0, e1, n1), what is triangulated; `street`: the
         ground_streets.Planes of the streets; `reach`: a larger box that the data covers, from
@@ -83,13 +86,19 @@ class Tin:
         meet; `outlines`: more polygons (shapely) whose edges are to be edges of the triangles
         too, such as the other kinds of cover, so that each triangle has one; `own`: the heights (LV95 points
         -> m, NaN where it has none; `made_from` tells it from another) of a ground known better than all of these, a photo scan's own
-        (sculptures.py), which wins over them."""
-        self.alti, self.street, self.own = alti, street, own
+        (sculptures.py), which wins over them; `platforms`: the railway platforms (platforms.Raised), or None."""
+        self.alti, self.street, self.own, self.platforms = alti, street, own, platforms
         self.origin = np.array(box[:2], float)
         self.box = box
         square, wide = shapely.box(*box), shapely.box(*reach)
         cut = {kind: areas_only(shapely.intersection(union(polys), wide)) for kind, polys in areas.items()}
         wide_streets, wide_walks = cut.get('street', shapely.Polygon()), cut.get('sidewalk', shapely.Polygon())
+        if platforms:
+            # a sidewalk beside a platform is the ground there, unless a street's kerb is near: as one area with it the
+            # platform would have no edge
+            clear = lambda area: shapely.buffer(area, BEHIND + 1.1)
+            wide_walks = shapely.difference(wide_walks, shapely.difference(clear(platforms.area), clear(wide_streets)))
+            wide_walks = areas_only(shapely.union_all([wide_walks, platforms.area], grid_size=SNAP))
         self.walk_area, self.street_area = wide_walks, shapely.buffer(wide_streets, 0.02)
         streets, walks = areas_only(shapely.intersection(wide_streets, square)), areas_only(shapely.intersection(wide_walks, square))
         shapely.prepare(self.walk_area)
@@ -135,7 +144,7 @@ class Tin:
         # most of the time goes into what follows, so it is kept by all it is made from
         made_from = [box, points, sorted(segments), samples, sample_heights, sample_walk, tolerance, alti.z, street.z, street.mask,
                      (alti.e0, alti.n0, alti.w, alti.step), self.walk_area, self.street_area, self.kerb, self.kerb_height, self.edge,
-                     self.edge_heights, *(own.made_from if own else ())]
+                     self.edge_heights, *(own.made_from if own else ()), *(platforms.made_from if platforms else ())]
         kept = ground_cache.kept('ground_tin.py', 'Tin', made_from, lambda: self.triangulate(points, segments, samples, sample_heights, sample_walk, tolerance))
         self.points, self.ground, self.walk_heights, self.triangles, self.walk = (
             kept[k] for k in ('points', 'ground', 'walk_heights', 'triangles', 'walk'))
@@ -246,7 +255,7 @@ class Tin:
         near, nor where the sidewalk itself takes the terrain."""
         edge, heights = [np.zeros((0, 2))], [np.zeros((0, 2))]
         lines = shapely.line_merge(shapely.difference(shapely.boundary(self.walk_area), self.street_area))
-        for line in shapely.get_parts(lines) if self.kerb_tree is not None else ():
+        for line in shapely.get_parts(lines) if self.kerb_tree is not None or self.platforms else ():
             if line.length < 0.5:
                 continue
             along = np.linspace(0, line.length, math.ceil(line.length / 0.25) + 1)
@@ -260,7 +269,10 @@ class Tin:
             slope = np.where(paved[1], 0, self.alti.at_many(far) - top)
             rise = top - foot
             step = np.sign(rise) * np.clip(np.sign(rise) * (rise - BEHIND * slope), 0, np.abs(rise))
-            known = ~paved[0] & (self.kerb_tree.query(xy)[0] <= REACH)
+            known = np.zeros(len(xy), bool) if self.kerb_tree is None else self.kerb_tree.query(xy)[0] <= REACH
+            if self.platforms:
+                known |= np.isfinite(self.platforms.heights(xy))
+            known &= ~paved[0]
             smooth = lambda v: gaussian_filter1d(v, KERB_SMOOTH / along[1], axis=0, mode='nearest')
             weight = smooth(known.astype(float))
             over = smooth(np.column_stack((step, rise)) * known[:, None]) / np.maximum(weight, 1e-6)[:, None]
@@ -361,12 +373,15 @@ class Tin:
         return np.where(np.isnan(better), heights, better)
 
     def footway(self, points):
-        """A sidewalk's height at each point: from the nearest kerb within REACH, else the terrain."""
+        """A sidewalk's height at each point: from the nearest kerb within REACH, else the terrain; a platform's own."""
         d, q = (self.kerb_tree.query(points) if self.kerb_tree is not None
                 else (np.full(len(points), np.inf), np.zeros(len(points), int)))
         h = self.kerb_height[q] + KERB + CROSS_FALL * d if len(self.kerb) else np.zeros(len(points))
         far = d > REACH
         h[far] = self.alti.at_many(points[far])
+        if self.platforms:
+            raised = self.platforms.heights(points)
+            h = np.where(np.isnan(raised), h, raised)
         return self.own_where_known(points, h)
 
     def ccw(self, simplices):

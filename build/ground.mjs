@@ -18,6 +18,7 @@ export const COVER = {
   Fussgaengerstreifen: '#e8c23a',   // by hand: the photo's paint (#cdc999, the median of its lit pixels) reads as white
   Markierung_weiss: '#ecebe6', Markierung_blau: '#3c6fc0', Markierung_gelb: '#e8c23a', Markierung_rot: '#b6544e',   // by hand: the paint's colours (SSV art. 79, RAL 3020)
   Bahn: '#817f7b', uebrige_befestigte: '#908f8a',
+  Bahnsteig: '#979693',   // as asphalt off the streets
   Gartenanlage: '#6a7655', uebrige_humusierte: '#6e7959', Acker_Wiese_Weide: '#63754e',
   Reben: '#6a7655', uebrige_Intensivkultur: '#6a7655', Hoch_Flachmoor: '#6e7959', Schilfguertel: '#8c8572',   // by hand: as gardens
   geschlossener_Wald: '#646a50', uebrige_bestockte: '#647250',
