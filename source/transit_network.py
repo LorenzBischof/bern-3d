@@ -113,7 +113,7 @@ def main():
     n, w, k, t = write(FILE, nodes, ways, routes, kerb_lines(squares), tram_lines(squares, placed, ways))
     data = FILE.read_bytes()
     print(f'{FILE}: {n} nodes, {w} ways, {k} kerbs, {t} surveyed tracks, {len(data) / 2**20:.1f} MB', file=sys.stderr)
-    write_index('transit-network', {'all': {'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}}, {'sources': SOURCES}, replace=True)
+    write_index('transit-network', {'all': {'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}}, {'sources': SOURCES}, replace=True, folder=MADE)
 
 
 if __name__ == '__main__':

@@ -106,7 +106,7 @@ def main():
     print(f'{args.out}: {len(data) / 2**20:.2f} MB', file=sys.stderr)
     write_index('rails', {'all': {'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'tracks': len(lines)}},
                 {'sources': {'OpenStreetMap (tracks)': {'url': OSM_URL, 'licence': '© OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright'},
-                             'heights': 'the city\'s ground and structures (tiles/made/ground, tiles/made/structures)'}}, replace=True)
+                             'heights': 'the city\'s ground and structures (tiles/made/ground, tiles/made/structures)'}}, replace=True, folder=MADE)
 
 
 def measure(pts, seen, firsts, ground):

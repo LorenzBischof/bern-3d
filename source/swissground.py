@@ -435,7 +435,7 @@ def main():
     ground_cache.prune(ground_cache.KEEP_BYTES / parts)   # each part has a cache of its own (.github/workflows/pages.yml)
     same = sum(entry == last.get(name) for name, entry in done.items())
     print(f'{same} of {len(chosen)} squares unchanged', file=sys.stderr)
-    write_index('ground', done, {'sources': SOURCES, 'kinds': KINDS, 'materials': MATERIALS}, replace=whole)
+    write_index('ground', done, {'sources': SOURCES, 'kinds': KINDS, 'materials': MATERIALS}, replace=whole, folder=MADE)
 
 
 if __name__ == '__main__':

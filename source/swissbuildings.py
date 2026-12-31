@@ -230,7 +230,7 @@ def main():
     elif unknown:
         print(f"::warning::{unknown} roofs aren't in source/roofs.txt and have no colour: run source/swissbuildings.py "
               'with --photo and commit it', file=sys.stderr)
-    write_index('buildings', tiles, {'sources': SOURCES}, replace=whole)
+    write_index('buildings', tiles, {'sources': SOURCES}, replace=whole, folder=MADE)
 
 if __name__ == '__main__':
     main()

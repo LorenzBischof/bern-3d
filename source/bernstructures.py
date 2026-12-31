@@ -348,7 +348,7 @@ def main():
         tiles[name] = {'structures': len(items), 'triangles': triangles, 'bytes': len(data),
                        'sha256': hashlib.sha256(data).hexdigest(), 'sources': sources}
         print(f'{name}: {len(items)} structures, {triangles} triangles, {len(data) // 1024} KB', file=sys.stderr)
-    write_index('structures', tiles, {'sources': SOURCES}, replace=True)
+    write_index('structures', tiles, {'sources': SOURCES}, replace=True, folder=MADE)
 
 
 if __name__ == '__main__':

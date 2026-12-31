@@ -233,7 +233,6 @@ def union(polys):
 TILES = Path(__file__).resolve().parent.parent / 'tiles'
 # what source/make.py makes, which isn't in the repository, with an index of its own
 MADE = TILES / 'made'
-MADE_LAYERS = {'buildings', 'ground', 'structures', 'rails', 'furniture', 'lamps', 'signals', 'masts', 'doors', 'transit-network', 'transit', 'facades', 'barriers'}
 
 
 def check_made(layer):
@@ -258,15 +257,15 @@ def write_rows(path, rows):
 
 
 @locked('index')
-def write_index(layer, squares, about, replace):
-    """Put a layer's squares ({'E-N': {...}}) into tiles/index.json (or tiles/made/index.json), with what is to be known
-    about the layer as a whole (`about`: its sources...); a square given as None goes, and with `replace` all
-    others. One square to a line, so that a diff names the squares that changed. A layer in the repository that is
-    made whole says which squares BESIDE the municipality it was made for (area_test.py compares them)."""
-    path = (MADE if layer in MADE_LAYERS else TILES) / 'index.json'
+def write_index(layer, squares, about, replace, folder=TILES):
+    """Put a layer's squares ({'E-N': {...}}) into the index.json of the folder (TILES, or MADE for what source/make.py
+    makes), with what is to be known about the layer as a whole (`about`: its sources...); a square given as None goes,
+    and with `replace` all others. One square to a line, so that a diff names the squares that changed. A layer in the
+    repository that is made whole says which squares BESIDE the municipality it was made for (area_test.py compares them)."""
+    path = folder / 'index.json'
     index = json.loads(path.read_text()) if path.exists() else {}
     old = {} if replace else index.get(layer, {}).get('squares', {})
-    if layer not in MADE_LAYERS and (beside := MADE_FOR if replace else index.get(layer, {}).get('beside')):
+    if folder == TILES and (beside := MADE_FOR if replace else index.get(layer, {}).get('beside')):
         about = {**about, 'beside': beside}
     index[layer] = {**about, 'squares': {k: v for k, v in (old | squares).items() if v is not None}}
     out = []

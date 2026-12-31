@@ -257,7 +257,7 @@ def main():
     data = packed(bars)
     (MADE / 'masts.bin').write_bytes(data)
     write_index('masts', {'all': {'bars': len(bars.rows), 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}},
-                {'sources': read_index()['mast-places']['sources']}, replace=True)
+                {'sources': read_index()['mast-places']['sources']}, replace=True, folder=MADE)
     print(f'tiles/made/masts.bin: {len(bars.rows)} bars, {len(data) // 1024} KB; {dict(count)}', file=sys.stderr)
 
 
