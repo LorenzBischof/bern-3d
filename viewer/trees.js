@@ -56,11 +56,13 @@ const DEPTH_FROM = 10, DEPTH_TO = 16, DEPTH_TALL = 20;
 // the screen's own pixels a tree is high over which it goes over from three blended views to one. With one it jumps
 // to the next view as the camera turns or tilts, so not before that is too small to see.
 const SINGLE_FROM = 10, SINGLE_TO = 6;
-const LEFT_OUT = 0.5;      // a view of less than this share of the main one's weight isn't read, from LEAN_TO tree heights on
-const LEAN_FROM = 20, LEAN_TO = 40;
+const LEFT_OUT = 0.5;      // a view of less than this share of the main one's weight isn't read, once a tree is small
+const LEAN_FROM = 30, LEAN_TO = 15;   // the screen's own pixels a tree is high over which they go
 const TENT = 0.8;          // the share of the crown's depth from its middle to its front that the tent bulges
-const TENT_FROM = 24, TENT_TO = 34;   // tree heights over which it flattens: beyond, two triangles do, as most trees are there
-const SPLIT_REACH = TENT_TO * DEPTH_TALL;   // m within which a file is split into its sub-chunks, or as far as its 3D models reach
+// The screen's own pixels a tree (as DEPTH_TALL m high at most) is high over which it flattens: beyond, two triangles do, as most
+// trees are there. Crowns that overlap cover each other differently then, which shows on larger ones.
+const TENT_FROM = 16, TENT_TO = 10;
+const SPLIT_REACH = 34 * DEPTH_TALL;   // m within which a file is split into its sub-chunks, or as far as its 3D models reach
 const FRONT = 0.5;         // crown radii in front of the crown's middle at which the flattened tent lies, about where its leaves are seen
 const SUB_SIZE = 500;      // m, spatial sub-chunks for close 2 km files (culling, Early-Z order & tight near tier)
 const SUB_CACHE = 8;       // max split 2 km files kept in GPU memory (bounded LRU)
@@ -271,10 +273,10 @@ ${isNear ? `
         vec2 most = w.y >= w.x && w.y >= w.z ? f1 : w.z >= w.x && w.z >= w.y ? f2 : f0;
 ${isFar ? '' : `
         // treeThin is where THIN_CROWN m are THIN_PX pixels
-        float high = treeSize.y * treeThin * ${(THIN_PX / THIN_CROWN).toFixed(4)} / baseDist;
+        float pixels = treeThin * ${(THIN_PX / THIN_CROWN).toFixed(4)} / baseDist;   // a metre there
+        float high = treeSize.y * pixels;
         float single = 1.0 - smoothstep(${SINGLE_TO.toFixed(1)}, ${SINGLE_FROM.toFixed(1)}, high);
-        float distH = baseDist / min(treeSize.y, ${DEPTH_TALL.toFixed(1)});
-        float leftOut = ${LEFT_OUT.toFixed(2)} * smoothstep(${LEAN_FROM.toFixed(1)}, ${LEAN_TO.toFixed(1)}, distH);
+        float leftOut = ${LEFT_OUT.toFixed(2)} * (1.0 - smoothstep(${LEAN_TO.toFixed(1)}, ${LEAN_FROM.toFixed(1)}, high));
         // views that weigh little beside the main one are left out, which spares reading them, and the others fade in from 0
         if (single > 0.999) {
           f0 = most; w = vec3(1.0, 0.0, 0.0);
@@ -282,9 +284,9 @@ ${isFar ? '' : `
           w = max(w - mix(leftOut, 1.0, single) * max(w.x, max(w.y, w.z)), 0.0);
           w /= w.x + w.y + w.z;
         }
-        float flattened = smoothstep(${TENT_FROM.toFixed(1)}, ${TENT_TO.toFixed(1)}, distH);`}
+        float flattened = 1.0 - smoothstep(${TENT_TO.toFixed(1)}, ${TENT_FROM.toFixed(1)}, min(treeSize.y, ${DEPTH_TALL.toFixed(1)}) * pixels);`}
 ${isNear ? `
-        float depthBlend = smoothstep(${DEPTH_FROM.toFixed(1)}, ${DEPTH_TO.toFixed(1)}, distH);` : ''}
+        float depthBlend = smoothstep(${DEPTH_FROM.toFixed(1)}, ${DEPTH_TO.toFixed(1)}, baseDist / min(treeSize.y, ${DEPTH_TALL.toFixed(1)}));` : ''}
         vTreeF2T = vec4(${isFar ? 'most' : 'f2'}, co, si);
 ${isFar ? '' : `
         vTreeF01 = vec4(f0, f1);
@@ -571,6 +573,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
   };
   let modelReach = MODEL_REACH;
   const thin = { value: 1 }, pixels = new THREE.Vector2();
+  let reach = 1;   // how many times farther than usual trees are drawn with less (setReduced)
   const context = (stage) => ({ reveal: stage.reveal, thin, extend, shade });
 
   const closeBitmap = (tex) => {
@@ -1010,7 +1013,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
   // frame while the models' reach still changes. True while it does.
   function fill(camera) {
     projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-    const from = THIN_CROWN / THIN_PX * camera.projectionMatrix.elements[5] * Math.max(renderer.getDrawingBufferSize(pixels).y, 1) / 2;
+    const from = reach * THIN_CROWN / THIN_PX * camera.projectionMatrix.elements[5] * Math.max(renderer.getDrawingBufferSize(pixels).y, 1) / 2;
     if (from !== thin.value) {
       thin.value = from;
       stale = true;
@@ -1044,7 +1047,9 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       // Close 2 km files split into 500 m sub-chunks (for frustum culling, front-to-back Early-Z
       // order and keeping gl_FragDepth 'near' tight); distant files stay 1 merged 'far' draw.
       let minChunkD = Infinity, preSplit = false;
-      const singleFrom = from * THIN_PX / THIN_CROWN / SINGLE_TO;   // tree heights from which every tree shows one view
+      const heightsAt = (px) => from * THIN_PX / THIN_CROWN / px;   // tree heights from which every tree is so few pixels high
+      const singleFrom = heightsAt(SINGLE_TO), flatFrom = heightsAt(TENT_TO);
+      const indexAt = (away, highest) => (away > flatFrom * Math.min(highest, DEPTH_TALL) ? flatIndex : quad.index);
       for (let c = 0; c < chunks.length; c++) {
         const chunk = chunks[c];
         const d = Math.max(chunk.box.distanceToPoint(eye), 1);
@@ -1060,7 +1065,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
             const sd = Math.max(sub.box.distanceToPoint(eye), 1);
             const mode = sd <= sub.depthAlone ? 0 : sd <= Math.max(singleFrom * sub.maxHeight, modelReach * sub.maxHeight + slack) ? 1 : 2;
             sub.mesh.material = chunk.materials[mode];
-            sub.mesh.geometry.index = sd > TENT_TO * Math.min(sub.maxHeight, DEPTH_TALL) ? flatIndex : quad.index;
+            sub.mesh.geometry.index = indexAt(sd, sub.maxHeight);
             // Front-to-back in 200 m bands after ground/buildings/3D models so Early-Z culls occluded canopy
             sub.mesh.renderOrder = 0.1 + 0.01 * Math.min(Math.floor(sd / 200), 20);
             sub.mesh.visible = shown;
@@ -1075,6 +1080,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
             preSplit = true;
           }
           chunk.mesh.material = chunk.materials[d <= singleFrom * chunk.maxHeight ? 1 : 2];
+          chunk.mesh.geometry.index = indexAt(d, chunk.maxHeight);
           const { none } = thinning(d / from);
           chunk.mesh.renderOrder = 0.4 + 0.05 * Math.min(Math.floor(d / 1500), 7);
           const count = none >= 1 ? chunk.n : chunk.bandEnd[Math.min(RANK_BANDS - 1, Math.floor(Math.sqrt(none) * RANK_BANDS))];
@@ -1287,6 +1293,11 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
         busy = true;
       }
       return busy;
+    },
+    // whether distant trees are drawn with less, as usual, or as those nearer (tools/zoom-changes.mjs compares the two)
+    setReduced(reduced) {
+      reach = reduced ? 1 : 1e6;
+      invalidate?.();
     },
     // how far the 3D models reach, in tree heights, at once (for comparing the levels)
     setModelReach(far) {
