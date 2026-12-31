@@ -12,8 +12,8 @@ Papiermuehlestrasse. Not what holds it, nor how high it is. That is told from wh
   that is held; where none is (on a square) the lamp stands where it is. It goes over a median narrower than
   MEDIAN;
 - less far inside, it is the head of a mast that stands at the edge, so the lamp is moved there;
-- in a building it lights an arcade or a passage, which the city's buildings don't have, and is left out, but
-  for one less than AT_WALL inside, which is on the wall;
+- in a building it lights an arcade or a passage from a ceiling nobody measured, and is left out, but for
+  one less than AT_WALL inside, which is on the wall;
 - in an underpass it is on what goes through (`below`), and is left out where only the street on top is drawn.
 
 On a street's bridge (`on_deck`) the survey's land cover is that of what lies below, so there the bridge's outline

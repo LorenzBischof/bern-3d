@@ -323,10 +323,10 @@ const ease = (m, s) => Math.min(1, Math.max(0, (s + m.front) / Math.min(FRONT, m
 
 // The point a share `t` of the way from a to b, {e, n, h, s, l} or [east, north, up, ...].
 const between = (a, b, t) => ({ e: a.e + (b.e - a.e) * t, n: a.n + (b.n - a.n) * t, h: a.h + (b.h - a.h) * t, s: a.s + (b.s - a.s) * t, l: a.l + (b.l - a.l) * t });
-const betweenArrays = (a, b, t) => a.map((v, k) => v + (b[k] - v) * t);
+export const betweenArrays = (a, b, t) => a.map((v, k) => v + (b[k] - v) * t);
 
 // Clip a polygon to the side of a line or plane where f(point) >= 0, the new corners on it from `mix`.
-function clip(poly, f, mix = between) {
+export function clip(poly, f, mix = between) {
   const out = [];
   for (let i = 0; i < poly.length; i++) {
     const a = poly[i], b = poly[(i + 1) % poly.length], fa = f(a), fb = f(b);

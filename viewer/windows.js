@@ -7,7 +7,7 @@
 // houses with a cross in it; the pane, which mirrors the sky above the horizon and the ground below it, more at a
 // slant; for some a blind let down part of the way; a stone sill below the old houses' windows. At night some of
 // the rooms behind are lit, more in the evening than after midnight, some of them across two windows; the shops on
-// the ground floor until they close, and over an arcade its arches instead of windows.
+// the ground floor until they close.
 //
 // From afar, where a window is a few pixels, what is in a pixel is worked out as its share of window and pane (as
 // the crossings' stripes in city.js are), so that the windows fade into the wall's mean colour rather than into a
@@ -105,7 +105,7 @@ export function drawWindows(shader) {
         float wall = floor(vFacade2.w + 0.5);
         float half_ = 0.5 * vFacade.z / 255.0, high = vFacade.w / 255.0, sill = vFacade2.z / 255.0;
         vec2 cell = floor(g);
-        bool ground = cell.y < 0.5, shop = mod(floor(kind / 8.0), 2.0) > 0.5 && ground, arch = kind > 15.5 && ground;
+        bool ground = cell.y < 0.5, shop = mod(floor(kind / 8.0), 2.0) > 0.5 && ground;
         if (shop) { half_ = 0.42; high = 0.66; sill = 0.1; }
         float inGrid = windowWithin(g.x, 0.0, columns, w.x) * windowWithin(g.y, first, rows, w.y);
         vec3 wallColour = diffuseColor.rgb, frameColour = windowFrames[int(variant)];
@@ -161,7 +161,7 @@ export function drawWindows(shader) {
           near = mix(near, mix(vec3(GLASS), windowBlind * mix(1.0, 0.7, topShade), inBlind), hole * back * glass);
           near = mix(near, mix(vec3(GLASS), frameColour, BAR_SHADE), hole * back * glass * bars);
           // a stone sill under the old houses' windows, and its shade on the wall below
-          if (style < 1.5 && !shop && !arch) {
+          if (style < 1.5 && !shop) {
             float stone = windowBox(m - vec2(0.0, -h.y - 0.04), vec2(h.x + 0.06, 0.04), aa);
             float under = windowBox(m - vec2(0.0, -h.y - 0.16), vec2(h.x + 0.04, 0.08), aa) * (1.0 - stone);
             near = mix(near, windowSill, stone * (1.0 - hole));
@@ -199,24 +199,7 @@ export function drawWindows(shader) {
             * mix(windowRoom, windowRoomCool * 0.65, cool * (1.0 - far));
         }
         cityMirror *= faint;
-        if (!arch) diffuseColor.rgb = mix(wallColour, colour, inGrid);
-        else {
-          // over an arcade, its arches in place of the ground floor's windows: an opening as wide as most of a
-          // column, round at the top (a column is some 2.8 m and a storey 3.8 m, so this ellipse is about a circle),
-          // the arcade's shade behind it, and at night the shops' light in it
-          vec2 a = vec2(fract(g.x) - 0.5, g.y);
-          float d = a.y < 0.62 ? max(abs(a.x) - 0.4, -a.y) : length(vec2(a.x / 0.4, (a.y - 0.62) / 0.28)) * 0.4 - 0.4;
-          float open = (1.0 - smoothstep(-0.5, 0.5, d / max(fwidth(d), 1e-4))) * inGrid;
-          // the arcade's depth is in shade, darker under its vault; at night some of the shops in it are lit,
-          // their windows low down, the vault above them dimmer
-          float up = clamp(a.y / 0.9, 0.0, 1.0);
-          diffuseColor.rgb = mix(wallColour, wallColour * mix(0.12, 0.05, up), open);
-          float shopLit = mix(step(windowHash(vec2(cell.x, wall + 0.5)), windowShares.z), windowShares.z, far);
-          cityPane = 0.0;
-          cityWindow = open;
-          cityWindowLight = open * windowNight * shopLit * ROOM_POWER * 0.28 * mix(1.0, 0.25, up)
-            * mix(0.7, 1.0, windowHash(vec2(wall, cell.x + 9.1))) * windowRoom;
-        }
+        diffuseColor.rgb = mix(wallColour, colour, inGrid);
       }`.replaceAll('DEPTH_M', f(DEPTH)).replaceAll('FAINT', f(FAINT)).replaceAll('DIM_FAR', f(DIM_FAR)).replaceAll('BAR_SHADE', f(BAR_SHADE)).replaceAll('FRAME_M', f(FRAME_WIDTH)).replaceAll('GLASS', f(GLASS))
       .replaceAll('ROOM_POWER', f(ROOM_POWER)))
     .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
