@@ -9,7 +9,7 @@
 // the picture's height too, in its pixels, only once that shows (STEP).
 import * as THREE from 'three';
 import { loadBinary, jsonHeader, pixelsPerMetre } from './layer.js';
-import { outdoors } from './city.js';
+import { outdoors, outdoorsLit } from './city.js';
 import { createSteam } from './steam.js';
 import { vehicle, LEAF, PART, GEAR, SIGN_ASPECT, SIGN_NUMBER } from './vehicles.js';
 import { tripPattern, tripDuration, successors, distanceAt, phase, pointAt } from './transit-motion.js';
@@ -137,7 +137,7 @@ function parse(buffer) {
   return t;
 }
 
-// The vehicles' material: lit by the sun and the sky as the city is (`outdoorAmbient`), bent down
+// The vehicles' material: lit by the sun, the sky and the street lamps as the city is (`outdoorsLit`), bent down
 // with the earth's curve (`curveProjection` in city.js), and extended with the city's rain veil and
 // haze (`extend`).
 // The side windows (`lit`.x, vehicles.js) are glass in panes PANE m long between pillars in the
@@ -161,8 +161,8 @@ function material(look, extend) {
   m.customProgramCacheKey = () => (extend ? 'transit-city' : 'transit');
   m.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, { glass: { value: GLASS }, inside: { value: INSIDE } }, look);
-    // lit by the sky as the buildings are, not by the sun alone, or their shaded sides are black
-    outdoors(shader);
+    // lit by the sky and the street lamps as the buildings are, not by the sun alone, or their shaded sides are black
+    outdoorsLit(shader);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
         uniform float night, blink;
