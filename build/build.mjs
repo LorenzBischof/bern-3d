@@ -29,6 +29,7 @@
 import { spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
 import { CLEAN, barrierPieces, readSquare, structure, structurePieces } from './buildings.mjs';
 import { COARSEST, LEAF, cityTile, errorOf, landTile, previewTile, standInTile } from './content.mjs';
@@ -391,6 +392,8 @@ async function build(tilesDir, out, cache, layers, helpers) {
   }
   copyFileSync(join(tilesDir, 'made', 'lamps.bin'), join(out, 'lamps.bin'));
   copyFileSync(join(tilesDir, 'made', 'signals.bin'), join(out, 'signals.bin'));
+  // the power lines and masts (source/masts.py)
+  writeFileSync(join(out, 'masts.bin.gz'), gzipSync(readFileSync(join(tilesDir, 'made', 'masts.bin')), { level: 9 }));
   // what the buildings and shelters keep the sun from; the buildings a structure stands for too
   writeShadows(out, [...buildings, ...shelters], ORIGIN);
   // the hills and mountains on the horizon (source/mountain_relief.py), as they are
@@ -422,7 +425,7 @@ function incomplete(file) {
 const manifest = join(madeDir, 'index.json');
 if (!existsSync(manifest)) incomplete(manifest);
 const layers = JSON.parse(readFileSync(manifest, 'utf8'));
-const required = ['ground', 'buildings', 'structures', 'doors', 'furniture', 'lamps', 'signals', 'rails', 'transit', 'facades'];
+const required = ['ground', 'buildings', 'structures', 'doors', 'furniture', 'lamps', 'signals', 'masts', 'rails', 'transit', 'facades'];
 if (layers.barriers) required.push('barriers');
 for (const layer of required) {
   const squares = Object.entries(layers[layer]?.squares ?? {}), ending = layer === 'facades' ? '.json' : '.bin';

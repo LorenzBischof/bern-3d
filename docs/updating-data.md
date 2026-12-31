@@ -2,7 +2,7 @@
 
 Two kinds of data make the city:
 
-- **`tiles/made/`, not in git**: the buildings, the ground, the bridges, the rails, street furniture, lamps and traffic signals, the doors, what is
+- **`tiles/made/`, not in git**: the buildings, the ground, the bridges, the rails, street furniture, lamps and traffic signals, power lines and masts, the doors, what is
   known about the buildings' fronts and the timetable. GitHub makes them when their scripts change ([Deployment](development.md#deployment)). To make them here,
   what has changed and only that:
 
@@ -29,8 +29,8 @@ and some:
 
 | Tool | For |
 |---|---|
-| [osmium-tool](https://osmcode.org/osmium-tool/) (`osmium`) | the scripts that read OpenStreetMap: `swissground.py`, `swisscrossings.py`, `bernmarkings.py`, `swisswater.py`, `bernsignals.py`, `streetfurniture.py`, `scanitems.py`, `swissfountains.py`, `swisssports.py`, `transit_network.py`, `arcades.py`, `swissplatforms.py` |
-| [GDAL](https://gdal.org/) (`gdal_translate`, `ogr2ogr`) | `swissregion.py`, `swissforest.py`, `swisstunnels.py`, `swissstairs.py`, `swisssports.py`, `mountain_relief.py`, `survey.py`, `swissplatforms.py` |
+| [osmium-tool](https://osmcode.org/osmium-tool/) (`osmium`) | the scripts that read OpenStreetMap: `swissground.py`, `swisscrossings.py`, `bernmarkings.py`, `swisswater.py`, `bernsignals.py`, `streetfurniture.py`, `scanitems.py`, `swissfountains.py`, `swisssports.py`, `transit_network.py`, `arcades.py`, `swissplatforms.py`, `swissmasts.py` |
+| [GDAL](https://gdal.org/) (`gdal_translate`, `ogr2ogr`) | `swissregion.py`, `swissforest.py`, `swisstunnels.py`, `swissstairs.py`, `swisssports.py`, `mountain_relief.py`, `survey.py`, `swissplatforms.py`, `swissmasts.py` |
 | Node.js, the npm modules and Chromium | `tree_models.mjs` |
 
 The default flake shell supplies these tools on Linux. On macOS set `CHROME` to a local browser.
@@ -44,6 +44,7 @@ nix develop -c python3 source/bernshelters.py
 nix develop -c python3 source/bernsignals.py
 nix develop -c python3 source/scanitems.py
 nix develop -c python3 source/scanlamps.py
+nix develop -c python3 source/swissmasts.py
 nix develop -c python3 source/swissfountains.py --bfs 351
 nix develop -c python3 source/swisswater.py
 nix develop -c python3 source/swisstunnels.py
@@ -96,8 +97,8 @@ opentransportdata.swiss (about 130 MB).
 fixed to it, so it runs after `swissbuildings.py` and `bernshelters.py` too.
 `bernsignals.py` finds the traffic signals' masts: it reads the crossings, the ground and the scan's unclassified
 points in the squares with signals, so it runs after both; `signals.py` then puts them on the ground.
-`scanitems.py` measures small street furniture in the same points, for `streetfurniture.py`, and
-`scanlamps.py` the street lamps' heads.
+`scanitems.py` measures small street furniture in the same points, for `streetfurniture.py`,
+`scanlamps.py` the street lamps' heads, and `swissmasts.py` the power lines' towers and wires, for `masts.py`.
 `swissdoors.py` downloads the official building address directory (about 140 MB) and puts the
 doors on the walls of `tiles/made/buildings`, so it runs after `swissbuildings.py`.
 `facades.py` downloads the federal register of buildings and dwellings for the canton (about 120 MB) and keeps,

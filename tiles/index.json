@@ -442,6 +442,28 @@
    "2604-1199": {"parking lines": 0, "lane dashes": 68, "yield triangles": 0, "stop lines": 0, "bike boxes": 0, "red lanes": 0, "bus stops": 0, "bytes": 10897, "sha256": "f67b198d8d758bb8559e23fe5338aad4735fccc16a60494df2fbe270d8ec2c50"}
   }
  },
+ "mast-places": {
+  "sources": {
+   "swissTLM3D 2026-02, Bauten (Antennen)": {
+    "url": "https://www.swisstopo.admin.ch/en/landscape-model-swisstlm3d",
+    "licence": "swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices"
+   },
+   "OpenStreetMap (power lines, masts)": {
+    "url": "https://download.geofabrik.de/europe/switzerland-latest.osm.pbf",
+    "licence": "© OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright"
+   },
+   "swissSURFACE3D (places, heights and shapes)": {
+    "url": "https://www.swisstopo.admin.ch/en/height-model-swisssurface3d",
+    "licence": "swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices"
+   }
+  },
+  "file": "masts.json",
+  "about": "power lines, radio masts, floodlights, railway signals and buffer stops: source/swissmasts.py says what a row has",
+  "beside": "2598-1195 to 2601-1196",
+  "squares": {
+
+  }
+ },
  "platforms": {
   "sources": {
    "Cadastral survey (platforms)": {

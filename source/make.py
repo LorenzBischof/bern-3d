@@ -37,6 +37,7 @@ LAYERS = {
     'rails': (('swissrails.py',), ('ground', 'structures', 'transit-network'), (), ('rails.bin',)),
     'furniture': (('streetfurniture.py',), ('buildings', 'ground', 'structures'), ('source/survey', 'tiles/sculptures', 'tiles/shelters', 'tiles/sports.json', 'tiles/street-items.json', 'tiles/street-lamps.json'), ('furniture', 'lamps.bin')),
     'signals': (('signals.py',), ('ground', 'structures'), ('tiles/signals.json',), ('signals.bin',)),
+    'masts': (('masts.py',), ('buildings', 'ground', 'structures'), ('tiles/masts.json',), ('masts.bin',)),
     'doors': (('swissdoors.py',), ('buildings', 'ground'), ('tiles/arcades.json',), ('doors',)),
     'barriers': (('barriers.py',), ('buildings', 'ground', 'structures'), ('source/survey', 'tiles/shelters', 'tiles/barrier-heights.json'), ('barriers',)),
     'facades': (('facades.py',), ('buildings',), (), ('facades',)),

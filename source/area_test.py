@@ -17,10 +17,10 @@ STEPS = [('survey', 'survey.py'), ('crossings', 'swisscrossings.py --bfs 351'), 
          ('stairs', 'swissstairs.py'), ('sports', 'swisssports.py'), ('platforms', 'swissplatforms.py'), ('shelters', 'bernshelters.py'),
          (None, 'make.py'),
          ('signal-masts', 'bernsignals.py'), ('street-items', 'scanitems.py'), ('street-lamps', 'scanlamps.py'),
-         ('fountains', 'swissfountains.py --bfs 351'),
+         ('mast-places', 'swissmasts.py'), ('fountains', 'swissfountains.py --bfs 351'),
          ('arcades', 'arcades.py'), ('water', 'swisswater.py'), ('tunnels', 'swisstunnels.py'), ('trees', 'swisstrees.py --bfs 351'),
          ('forest', 'swissforest.py --bfs 351'), ('region', 'swissregion.py --bfs 351'),
-         (None, 'make.py')]   # again, for the signals and the street furniture
+         (None, 'make.py')]   # again, for the signals, the street furniture and the masts
 # those that don't: a photo scan and the horizon stay where they are
 ANYWHERE = {'sculptures', 'relief'}
 

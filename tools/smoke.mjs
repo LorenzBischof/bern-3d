@@ -1,6 +1,6 @@
 // Checks that the built site (docs/development.md, "Building") comes up in headless Chrome: it starts, tiles
 // arrive and are shown at the start and at a few spots around the city, the trams and buses run,
-// the trees, tracks, lamps and signals load, the buildings throw shadows by day, the lamps are lit at night, rain and snow
+// the trees, tracks, lamps, signals and masts load, the buildings throw shadows by day, the lamps are lit at night, rain and snow
 // fall, a copied link opens the same view, and nothing logs an error. It doesn't wait for every tile
 // of a view, only for new ones to come: that is what a broken build or viewer stops.
 // The weather is answered here (rain), so an outage at Open-Meteo fails nothing.
@@ -68,7 +68,7 @@ check('the timetable loads and vehicles run', await until('!bern3d.transit.loadi
   await page('JSON.stringify({ loading: bern3d.transit.loading, shown: bern3d.transit.shown })').catch((e) => e.message));
 check('it rains with the weather', await until("bern3d.rain.visible() && bern3d.rain.falling === 'rain'"));
 // without them the page goes on with only a warning
-for (const what of ['trees', 'rails', 'lamps', 'signals']) {
+for (const what of ['trees', 'rails', 'lamps', 'signals', 'masts']) {
   const problem = await page(`Promise.race([bern3d.city.${what}.loaded.then(() => ''),
     new Promise((done) => setTimeout(done, ${TIMEOUT}, 'still loading'))])`).catch((e) => e.message);
   check(`the ${what} load`, !problem, problem);
