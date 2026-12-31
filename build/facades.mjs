@@ -9,8 +9,8 @@
 //   building's foot (the street's side of a house on a slope), whose rows start from the ground in front of it;
 // - the columns are spaced as is usual for the building's period, centred on each wall, clear of its corners;
 // - a wall that a neighbour's stands against has none, as far up as the neighbour reaches (most of the old town's
-//   side walls), nor has one too short for a window, nor a building the register has no storeys for, or that is a
-//   garage, a shed, a workshop or a store;
+//   side walls), nor has one too short for a window, nor a building the register has no storeys for (but an
+//   office, a school or a hospital, whose height tells them), or that is a garage, a shed, a workshop or a store;
 // - a wall whose top steps, as where a tall house and its low wing share a front, is cut at the step, and either
 //   side has the rows that fit under its own eaves;
 // - a building's fronts face the way its longest wall does, or the other way; its ends have fewer windows, if any:
@@ -51,6 +51,7 @@ const SHORTEST = 3.5;      // m, a wall's length with windows in it: shorter pie
 const SHOP = 2.0;          // m, the same of a wall behind an arcade: none there is without shop windows (building code, Art. 85)
 const FIT = 0.3;           // m that a window's storey may reach above the eaves (their line is rarely exact)
 const STOREY = [2.6, 4.4]; // m, the height a storey may have; the register's storeys within the walls' height
+const USUAL = 3.6;         // m, an office's, school's or hospital's storey where the register doesn't say how many there are
 const LOWEST = 2.2;        // m, the lowest storey with windows: a building lower than that has none
 const END = [6, 1.6];      // a building's end walls: the shortest with windows (m), and how much wider spaced they are
 const STEP = 1.5;          // m that a wall's top goes up or down at once, for its sides to have rows of their own
@@ -274,11 +275,12 @@ function groundBefore(w, height) {
 const rowsIn = (height, storeys) => Math.max(1, Math.min(storeys, Math.floor(height / STOREY[0] + 0.25)));
 
 // A building's storeys as its walls have room for them: its foot, the rows of windows and a storey's height; null
-// for one the register has no storeys for, or that is of a class with no windows to guess, or a hall.
+// for one the register has no storeys for (but offices, schools and hospitals), or that is of a class with no windows to guess, or a hall.
 function layout(entry, own) {
   if (!entry || !own.length) return null;
   const [storeys, , category, cls] = entry;
-  if (!storeys || BLIND.has(cls)) return null;
+  const unknown = !storeys && ROOMS.has(cls);   // the register needs storeys of homes only
+  if ((!storeys && !unknown) || BLIND.has(cls)) return null;
   const foot = Math.min(...own.map((w) => w.bottom)), up = own.filter((w) => w.bottom < foot + STOREY[1]);
   // the height from there to the eaves of most of its walls (not a dormer's or a chimney's), by `share` of each
   const heightBy = (share) => {
@@ -290,8 +292,8 @@ function layout(entry, own) {
   const shape = (height, rows = rowsIn(height, storeys)) => ({ foot, rows, storey: height / rows, storeys: Math.max(storeys, rows) });
   // most of the walls' area, as the register counts the storeys of the house, not of its low wing
   const height = heightBy((w) => (w.u1 - w.u0) * (w.eaves - w.bottom));
-  let found = shape(height);
-  if (found.storey > 2 * STOREY[0]) {
+  let found = unknown ? shape(height, Math.max(1, Math.round(height / USUAL))) : shape(height);
+  if (!unknown && found.storey > 2 * STOREY[0]) {
     // room for two storeys in each of the register's: a home, or an office, has floors there that it doesn't count (a cellar's on a
     // slope), at least so many; of anything else the high part is a hall, and the storeys are those of the rest
     found = HOMES.has(category) || (storeys > 1 && ROOMS.has(cls)) ? shape(height, Math.ceil(height / STOREY[1])) : shape(heightBy((w) => w.u1 - w.u0));

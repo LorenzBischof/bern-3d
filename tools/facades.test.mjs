@@ -85,3 +85,9 @@ test('the rows of a part over a passage meet those beside it', () => {
     if (p[3 * i + 2] === 0 && b.facade[4 * i]) assert.ok(Math.abs(b.window[2 * i + 1] * 3 - p[3 * i + 1]) < 1e-3);
   }
 });
+
+test('an office the register has no storeys for has those its height tells, another building none', () => {
+  assert.deepEqual(rowsAt(windows(building(1, box(0, 12, 0, 15)), [0, 8014, 1060, 1220]), 6, 7.1), [0, 4]);
+  assert.deepEqual(rowsAt(windows(building(1, box(0, 12, 0, 7)), [0, 8014, 1060, 1220]), 6, 3.4), [0, 2]);
+  assert.equal(rowsAt(windows(building(1, box(0, 12, 0, 15)), [0, 8014, 1060, 1251]), 6, 7.1), null);
+});
