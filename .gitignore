@@ -3,3 +3,7 @@ node_modules/
 __pycache__/
 # made by source/make.py
 /tiles/made/
+# feedback/, never to be published
+*.pem
+.dev.vars*
+.wrangler/

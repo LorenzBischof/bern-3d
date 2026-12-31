@@ -11,6 +11,7 @@ How to build the site, look at a change and measure it. All of it needs the buil
 | `tiles/` | the processed data, one file per square kilometre and layer; in `tiles/made/` (not in git) the buildings, the ground and what stands on it |
 | `build/` | turns `tiles/` into [3D Tiles](https://www.ogc.org/standard/3dtiles/) |
 | `viewer/` | the web page, using three.js |
+| `feedback/` | takes what the page's [feedback form](feedback.md) sends |
 | `tools/` | screenshots, tests and measurements in headless Chrome |
 
 ## Building
@@ -178,7 +179,7 @@ nix develop -c node tools/shots.mjs --serve=public --readme tram      # or only 
 ```
 
 The links fix the date, so that the sun and the trams are in the same place each time; with a new year's timetable,
-look whether the tram is still there. To change a view, move there on the map, use **Copy view link** and put the link in the README.
+look whether the tram is still there. To change a view, move there on the map, use **Share** and put the link in the README.
 
 ## Before pushing, on a GPU
 
@@ -216,7 +217,7 @@ Anything over one of the budget's limits, to warn or to fail, is also put in a c
 runs update ([`budget-comment.yml`](../.github/workflows/budget-comment.yml)). That workflow runs as it is on `main`,
 so a pull request can't try out a change to it.
 
-A change to `build/`, `tools/`, viewer JavaScript, the scripts in `source/` or the packages runs the unit tests separately
+A change to `build/`, `feedback/`, `tools/`, viewer JavaScript, the scripts in `source/` or the packages runs the unit tests separately
 ([`tests.yml`](../.github/workflows/tests.yml); here: `node --test tools/*.test.mjs` and
 `python3 -m unittest discover -s source -p '*_test.py'`).
 

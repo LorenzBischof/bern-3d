@@ -10,6 +10,7 @@ import { setWindowTime } from './windows.js';
 import { createAtmosphere, untoneMapAgX, outdoorExposure, outdoorFlat, outdoorSun } from './atmosphere.js';
 import { createWeather, falling, PRESETS } from './weather.js';
 import { createStill } from './still.js';
+import { offerFeedback } from './feedback.js';
 import { createRain, rainVeil, rainLook, setRainLook } from './rain.js';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });   // for the vehicles over a still city (still.js)
@@ -175,7 +176,8 @@ function showCopied(copied) {
   share.classList.toggle('copied', copied);
   document.getElementById('copied').textContent = copied ? 'View link copied' : '';
 }
-share.onclick = async () => {
+// a link to what is shown now
+function viewLink() {
   const link = new URL(location.href);
   link.search = '';
   const position = [...camera.position.toArray(), ...controls.target.toArray()];
@@ -186,6 +188,10 @@ share.onclick = async () => {
     if (options.has(key)) params.set(key, options.get(key));
   }
   link.hash = `cam=${position.map(n => n.toFixed(2)).join(',')}&${params}`;
+  return link;
+}
+share.onclick = async () => {
+  const link = viewLink();
   try {
     await navigator.clipboard.writeText(link.href);
     showCopied(true);
@@ -258,6 +264,7 @@ function draw(time) {
     status.textContent = 'Loading Bern…';
     pick.at(new THREE.Vector2(), () => {});   // compiles its shader before the first touch
     share.hidden = false;
+    offerFeedback(() => viewLink().hash.slice(1));
   }
   if (!status.hidden && firstShown && city.tiles.root && !city.loading && !transit?.loading) {
     status.hidden = true;
