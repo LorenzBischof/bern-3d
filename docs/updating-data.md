@@ -110,6 +110,13 @@ heights of their arches and floors from the laser scan. The build puts them into
 nix develop -c python3 source/arcades.py
 ```
 
+`barriers.py` uses the survey's wall footprints and OpenStreetMap's walls, retaining walls, fences
+and hedges. It checks what the buildings and structures already draw, sits barriers on the ground
+or bridge deck, and colors an existing ground face where it matches a mapped retaining wall.
+For new scan measurements, run `nix develop .#data -c python3 source/measure_barriers.py` after
+making the ground, then check the resulting `tiles/barrier-heights.json` into git. A mapped height
+takes priority over a scan measurement. Where both are missing, the layer uses a typical height.
+
 After updating the crossings or the markings, run `source/make.py` again before the build: the ground is
 painted with them. When it says that buildings have no roof colour yet, look those up in the aerial photo
 and commit `source/roofs.txt`:
