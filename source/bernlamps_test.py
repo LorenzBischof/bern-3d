@@ -82,6 +82,15 @@ class Lamps(unittest.TestCase):
         self.assertAlmostEqual(length, 0.7)
         self.assertFalse(stands)
 
+    def test_a_mast_stands_in_front_of_a_retaining_wall(self):
+        # the street goes up to the wall: the mast is on it, not in the wall
+        walled = Streets([('Strasse_Weg', box(0, 0, 100, 12))], [shapely.box(0, 12, 100, 14)])
+        off, stands = walled.foot((50, 12), (0, 1))
+        self.assertTrue(stands)
+        self.assertAlmostEqual(off, -bernlamps.CLEAR)
+        # and so is a lamp whose light is mapped in it
+        np.testing.assert_allclose(walled.off_walls((50, 12.8)), (50, 12 - bernlamps.CLEAR))
+
     def test_an_arm_on_the_wall_behind_the_sidewalk(self):
         street = Streets([('Strasse_Weg', box(0, 0, 100, 12)), ('Trottoir', box(0, -2, 100, 0)), ('Gebaeude', box(0, -20, 100, -2))])
         (_, _, (_, _, (length, stands)), _), = self.one(30, 1, streets=street)

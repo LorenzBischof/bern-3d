@@ -156,7 +156,7 @@ def main():
         if not area.intersects(city):
             continue
         reach = [int(v) for v in (*np.floor(area.bounds[:2]) - MARGIN, *np.ceil(area.bounds[2:]) + MARGIN)]
-        area = level_part(area, ground_of(reach, land_cover(objects(reach, 'LCSF')), list(objects(reach, 'SOSF')), items)[0].at_many)
+        area = level_part(area, ground_of(reach, land_cover(objects(reach, 'LCSF')), list(objects(reach, 'SOSF')), items, list(objects(reach, 'SOLI')))[0].at_many)
         if area.is_empty:
             continue
         side = beside(area, tracks)

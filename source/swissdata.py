@@ -128,6 +128,14 @@ class Grid:
             there = (i >= 0) & (i < self.w) & (j >= 0) & (j < self.h) & (i % 1 == 0) & (j % 1 == 0)
             np.asarray(self.z)[(j * self.w + i)[there].astype(int)] = heights[there]
 
+    # with walls (ground_walls.py): its points that are no ground, what else than its heights at_many() goes by, and crossed()
+    within = False
+    made_from = ()
+
+    def crossed(self, points, ends):
+        import numpy as np
+        return np.zeros(len(points), bool)
+
     @classmethod
     def of(cls, e0, n0, step, z):
         """A grid of heights given as an array (rows north, columns east), its first point at (e0, n0)."""

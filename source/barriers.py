@@ -12,12 +12,15 @@ from collections import Counter, defaultdict
 
 import numpy as np
 import shapely
+from scipy.spatial import cKDTree
 
 import bridges
+import doubled_walls
 import osm
 import survey
 from city_ground import Ground
 from ground_tin import areas_only
+from ground_walls import AROUND, ASIDE, STEP, footprint, surveyed as survey_walls, through
 from pack import pack, unpack
 from streetfurniture import read_osm
 from swissdata import MADE, TILES, write_index
@@ -27,6 +30,12 @@ MIN_LENGTH = 0.5
 ON_RAILING = 0.8, 1.0   # m in plan and height between a mapped fence and the bridge railing (bridges.py) that it is
 # Width and fallback height in metres. Thin fences are drawn as posts and two rails.
 SIZES = {'wall': (0.25, 1.0), 'retaining_wall': (0.25, 0.8), 'fence': (0.07, 1.1), 'hedge': (0.75, 1.6)}
+WIDE = 2.0       # m: a surveyed wall as thick is a slope
+DEEP = 0.35      # m from a surveyed wall to a model's face along it that is the same wall
+ALONG = 0.35     # the cosine between that face's normal and the wall's side, at most
+TO_FOOT = 0.6    # m over the wall's foot: a model's wall that begins higher has only the upper part of it
+ON_STEP = 0.15   # m: a surveyed wall between two heights, over the higher one, where the scan doesn't tell: half of those it sees have no parapet
+MODELLED = 0.1   # of a wide wall's area at faces of a model: that has it, and what sticks out is no wall of its own
 COLOURS = {'wall': (148, 143, 131), 'retaining_wall': (140, 134, 122), 'fence': (91, 87, 77), 'hedge': (77, 98, 55)}
 FILTER = 'w/barrier=' + ','.join(SIZES)
 SOURCES = {
@@ -70,18 +79,66 @@ class Railings:
 
 
 def surveyed(bounds):
-    for kind, rings in survey.objects(bounds, 'SOSF'):
-        if kind == 'Mauer' and len(rings[0]) >= 4:
-            for shape in shapely.get_parts(areas_only(area(rings))):
-                yield shape, True
-    width, _ = SIZES['wall']
-    for kind, rings in survey.objects(bounds, 'SOLI'):
-        if kind == 'Mauer' and len(rings[0]) >= 2:
-            yield footprint(shapely.LineString(rings[0]), width), False
+    return survey_walls(survey.objects(bounds, 'SOSF'), survey.objects(bounds, 'SOLI'))
 
 
-def footprint(line, width):
-    return line.buffer(width / 2, join_style='mitre', cap_style='flat')
+class Wall:
+    """A wall of the survey on the ground: from its foot up to the higher ground beside it. `heights`: the ground's."""
+
+    def __init__(self, shape, heights):
+        self.shape, self.heights = shape, heights
+        self.thickness = 2 * shape.area / shape.length
+        self.wide = self.thickness > WIDE   # a slope from its foot to its upper edge
+        shapely.prepare(shape)
+        self.points = shapely.get_coordinates(shapely.segmentize(shape.exterior, 1))
+        self.feet, self.heads = self.foot(self.points), self.head(self.points)
+        self.tree = cKDTree(self.points)
+        self.steps = np.median(self.heads - self.feet) > STEP
+
+    def around(self, pts):
+        return self.heights((pts[:, None] + 0.08 * np.vstack([(0, 0), AROUND])).reshape(-1, 2)).reshape(len(pts), -1)
+
+    def foot(self, pts):
+        return self.around(pts).min(1)
+
+    def head(self, pts):
+        """The ground's height on top of the wall at points on its outline or in it: on a thin one the higher side's."""
+        top = self.around(pts).max(1)
+        if not self.wide:
+            for way in AROUND:
+                far = through(self.shape, pts, way, 1.6 * self.thickness + 0.1)
+                out = np.flatnonzero(np.isfinite(far))
+                top[out] = np.maximum(top[out], self.heights(pts[out] + (far[out] + ASIDE)[:, None] * way))
+        return top
+
+    def solid(self, piece, top, most=math.inf):
+        """The wall on a piece of its area, up to `most` m above the sea."""
+        return solid(piece, self.foot, (-0.08, top), head=lambda pts: np.minimum(self.head(pts), most - top))
+
+    def modelled(self, model, top):
+        """The areas of the wall that the walls of a model (Surfaces) stand for: those along it, over its whole thickness, others
+        only where they are. And those of which it has only the upper part, with where that begins (m above the sea)."""
+        near = model.tree.query(self.shape, 'dwithin', DEEP)
+        if not len(near):
+            return [], []
+        middle = model.triangles[near, :, :2].mean(1)
+        _, at = self.tree.query(middle)
+        z = model.triangles[near, :, 2]
+        same = (z.max(1) > self.feet[at] + 0.25) & (z.min(1) < self.heads[at] + top - 0.08)
+        near, low, whole = near[same], z.min(1)[same], (z.min(1) < self.feet[at] + TO_FOOT)[same]
+        if not len(near):
+            return [], []
+        middle, normal = model.triangles[near, :, :2].mean(1), model.normals[near, :2]
+        corners = shapely.get_coordinates(self.shape.exterior)
+        ways = np.diff(corners, axis=0)
+        long = np.hypot(*ways.T) > min(0.5, 0.9 * np.hypot(*ways.T).max())
+        sides = shapely.STRtree(shapely.linestrings(np.stack([corners[:-1][long], corners[1:][long]], 1)))
+        way = ways[long][sides.nearest(shapely.points(middle))]
+        along = np.abs((normal * way).sum(1)) < ALONG * np.hypot(*normal.T) * np.hypot(*way.T)
+        close = shapely.dwithin(model.plan[near], self.shape, 0.18)
+        areas = [shape.buffer(self.thickness + DEEP, cap_style='flat') if a else shape.buffer(0.18) for shape, a in zip(model.plan[near], along)]
+        return ([area for area, a, c, w in zip(areas, along, close, whole) if w and (a or c)],
+                [(area, z) for area, a, w, z in zip(areas, along, whole, low) if a and not w])
 
 
 def key(shape):
@@ -152,7 +209,7 @@ class Surfaces:
 
 
 def ground_steps(ground, targets):
-    """Use the TIN's existing sidewalk faces where a retaining wall follows their edge."""
+    """The TIN's upright faces at sidewalks and walls that a wall of the `targets` follows: they are drawn as its own."""
     tree = shapely.STRtree(shapely.buffer(targets, 0.65))
     faces, masks = {}, []
     for (e, n), (corners, indices, _) in ground.squares.items():
@@ -190,18 +247,19 @@ def cut_lines(line, blockers):
             yield part
 
 
-def solid(poly, heights, *bands):
-    """Extrude the footprint, sampling the surface at the edges as well as at the corners."""
+def solid(poly, heights, *bands, head=None):
+    """Extrude the footprint, sampling the surface at the edges as well as at the corners; the tops over `head`, if given."""
     poly = shapely.orient_polygons(shapely.segmentize(poly, 2))
     rings = [np.asarray(r.coords)[:-1] for r in (poly.exterior, *poly.interiors)]
     xy = np.concatenate(rings)
     foot = heights(xy)
+    crown = foot if head is None else head(xy)
     faces = []
     ceiling = [list(tri.exterior.coords)[:3]
                for tri in shapely.get_parts(shapely.orient_polygons(shapely.constrained_delaunay_triangles(poly)))]
     for base, top in bands:
         low = dict(zip(map(tuple, xy), foot + base))
-        high = dict(zip(map(tuple, xy), foot + top))
+        high = dict(zip(map(tuple, xy), crown + top))
         for ring in rings:
             for a, b in zip(map(tuple, ring), map(tuple, np.roll(ring, -1, axis=0))):
                 faces.append(('RoofSurface', [(*a, low[a]), (*b, low[b]), (*b, high[b]), (*a, high[a])]))
@@ -244,11 +302,11 @@ def main():
     bounds = box_of(ground)
     measured = dict(json.loads((TILES / 'barrier-heights.json').read_text()))
     barriers = list(mapped(bounds, osm.only('barriers', FILTER)))
-    survey_walls = list(surveyed(bounds))
-    print(f'barriers: {len(survey_walls)} survey footprints and {dict(Counter(kind for kind, _, _ in barriers))} mapped objects', flush=True)
+    survey_shapes = list(surveyed(bounds))
+    print(f'barriers: {len(survey_shapes)} survey footprints and {dict(Counter(kind for kind, _, _ in barriers))} mapped objects', flush=True)
     retaining = [line for kind, line, _ in barriers if kind == 'retaining_wall']
-    steps, step_faces = ground_steps(ground, retaining)
-    print(f'barriers: {sum(map(len, steps.values()))} ground triangles at mapped retaining walls', flush=True)
+    steps, step_faces = ground_steps(ground, retaining + [shape for shape, _ in survey_shapes])
+    print(f'barriers: {sum(map(len, steps.values()))} ground triangles at walls', flush=True)
     built = list(meshes(MADE / 'buildings')) + list(meshes(TILES / 'shelters'))
     model_walls = Surfaces(np.concatenate(built) if built else [], walls_only=True)
     del built
@@ -288,20 +346,29 @@ def main():
     def step_overlap(shape):
         return [step_faces.geometries[i] for i in step_faces.query(shape, 'intersects')]
 
-    retained, retained_tops = [], []
-    surveyed_areas = shapely.STRtree([poly for poly, is_area in survey_walls if is_area])
+    retained, retained_tops, heads = [], [], []   # and the ground's height on them, as a function
+
+    def retain(shape, top, head):
+        retained.append(shape)
+        retained_tops.append(top)
+        heads.append(head)
+
+    def reaches(i, at, base):
+        """Whether a retained wall goes up past `base` at a point."""
+        return heads[i](np.array([at]))[0] + retained_tops[i] > base + 0.05
+
+    surveyed_areas = shapely.STRtree([poly for poly, is_area in survey_shapes if is_area])
     tagged = [(line, metres(tags.get('height'), 0)) for kind, line, tags in barriers
               if kind in ('wall', 'retaining_wall') and 'height' in tags]
     tags_tree = shapely.STRtree([line for line, _ in tagged])
-    for poly, is_area in survey_walls:
+    for poly, is_area in survey_shapes:
         shape = poly.intersection(coverage)
         if not is_area:
             i = surveyed_areas.query(shape, 'intersects')
             shape = shape.difference(shapely.union_all(surveyed_areas.geometries[i]))
         for part in shapely.get_parts(areas_only(shape)):
-            at = part.representative_point()
-            z = heights(np.array([[at.x, at.y]]))[0]
-            top = measured.get(key(poly), SIZES['wall'][1])
+            wall = Wall(part, heights)
+            top = ON_STEP if wall.wide else measured.get(key(poly)) or (ON_STEP if wall.steps else SIZES['wall'][1])
             aliases = tags_tree.query(part, 'dwithin', 0.65)
             if len(aliases):
                 reach = part.buffer(0.65)
@@ -309,19 +376,32 @@ def main():
                 length, height = max(spans)
                 if height and length > max(MIN_LENGTH, part.length * 0.25):
                     top = height
-            remaining = part.difference(shapely.union_all(blockers(part, z, z + top) + step_overlap(part)))
-            for piece in shapely.get_parts(areas_only(remaining)):
-                a, b, c, d = piece.bounds
-                if piece.area >= 0.005 and math.hypot(c - a, d - b) >= MIN_LENGTH:
-                    add('wall', piece.representative_point(), solid(piece, heights, (-0.08, top)))
-                    retained.append(piece)
-                    retained_tops.append(top)
+            middle = part.representative_point()
+            z = heights(np.array([[middle.x, middle.y]]))[0]
+            whole, upper = wall.modelled(model_walls, top)
+            blocked = shapely.union_all(whole + decks.overlaps(part, z, np.median(wall.heads) + top, 0.28))
+            there = areas_only(part.intersection(blocked))
+            if wall.wide and there.area > MODELLED * part.area:
+                there = shapely.MultiPolygon([part])
+            # what the model has stands for the map's walls and carries its fences as well
+            for piece in shapely.get_parts(there):
+                retain(piece, top, wall.head)
+            left = part
+            if not there.is_empty:   # without slivers along what is cut off
+                left = part.difference(there).buffer(-0.02, join_style='mitre').buffer(0.02, join_style='mitre')
+            over = shapely.union_all([area for area, _ in upper])
+            for below, those in ((False, left.difference(over)), (True, left.intersection(over))):
+                for piece in shapely.get_parts(areas_only(those)):
+                    a, b, c, d = piece.bounds
+                    if piece.area >= 0.005 and math.hypot(c - a, d - b) >= MIN_LENGTH:
+                        most = min(z for area, z in upper if area.intersects(piece)) if below else math.inf
+                        add('wall', piece.representative_point(), wall.solid(piece, top, most))
+                        retain(piece, top, wall.head)
     survey_index = shapely.STRtree(retained)
     walls = None
     for kind, line, tags in sorted(barriers, key=lambda barrier: barrier[0] == 'fence'):
         if kind == 'fence' and walls is None:
             walls = shapely.STRtree(retained)
-            wall_heights = np.asarray(retained_tops)
         width, default = SIZES[kind]
         width, top = metres(tags.get('width'), width), metres(tags.get('height'), measured.get(mapped_key(line), default))
         mapped_bridge = tags.get('bridge', 'no') != 'no' or bool(re.fullmatch(r'\+?0*[1-9][0-9]*', tags.get('layer', '')))
@@ -342,14 +422,12 @@ def main():
                 base = seat(xy)[0]
                 masks = overlap + blockers(part, base, base + top)
                 if kind in ('wall', 'retaining_wall'):
-                    grade = heights(xy)[0]
                     masks.extend(retained[i].buffer(0.65) for i in survey_index.query(part, 'dwithin', 0.65)
-                                 if grade + retained_tops[i] > base + 0.05)
+                                 if reaches(i, xy[0], base))
                 for poly in shapely.get_parts(areas_only(part.difference(shapely.union_all(masks)))):
                     add(kind, poly.representative_point(), solid(poly, seat, (-0.08, top)))
                     if kind in ('wall', 'retaining_wall') and not marked:
-                        retained.append(poly)
-                        retained_tops.append(top)
+                        retain(poly, top, heights)
             continue
         # Check model overlap locally so a bridge approach and the land below get their own elevations.
         pieces = [p for p in shapely.get_parts(line.intersection(coverage)) if p.geom_type == 'LineString' and p.length >= MIN_LENGTH]
@@ -375,7 +453,7 @@ def main():
                     cuts.extend(mask.intersection(limit) for mask in railings.along(segment, base, base + top))
                 if kind in ('wall', 'retaining_wall'):
                     for i in survey_index.query(segment, 'dwithin', 0.65):
-                        if grade < base + top and grade + retained_tops[i] > base + 0.05:
+                        if grade < base + top and reaches(i, (a + b) / 2, base):
                             # Limit a blocker to the stretch evaluated at this elevation.
                             cuts.append(retained[i].buffer(0.65).intersection(limit))
             for run in cut_lines(piece, cuts):
@@ -388,14 +466,13 @@ def main():
                                 return seat(center)
                             wall = walls.geometries[support]
                             nearest = shapely.get_coordinates(shapely.shortest_line(shapely.points(center), wall))[1::2]
-                            return np.maximum(seat(center), heights(nearest) + wall_heights[support])
+                            return np.maximum(seat(center), heads[support](nearest) + retained_tops[support])
                         add(kind, span.interpolate(0.5, normalized=True), fence(span, foot, width, top))
                     continue
                 for poly in shapely.get_parts(areas_only(footprint(run, width).intersection(coverage))):
                     add(kind, poly.representative_point(), solid(poly, seat, (-0.08, top)))
                     if kind in ('wall', 'retaining_wall') and not marked:
-                        retained.append(poly)
-                        retained_tops.append(top)
+                        retain(poly, top, heights)
 
     folder = MADE / 'barriers'
     folder.mkdir(exist_ok=True)
@@ -419,6 +496,7 @@ def main():
             old.unlink()
     write_index('barriers', index, {'sources': SOURCES}, replace=True, folder=MADE)
     print(f'barriers: {dict(counts)} in {len(index)} squares', flush=True)
+    doubled_walls.check(ground)
 
 
 if __name__ == '__main__':

@@ -82,7 +82,8 @@ moves.
 - Download as little as possible: use what is in ~/.cache/bern-3d, and don't ask a source for the
   same file twice.
 - Before adding a source, check what it shares with the layers there are. Draw
-  each thing once (build/duplicates.mjs).
+  each thing once (build/duplicates.mjs, and source/doubled_walls.py for walls). Two sources lie some
+  decimetres apart, so the same thing twice shows as strips, ragged edges and flicker.
 - Take heights from tiles/made/ground and tiles/made/structures, so that things
   stand on what is drawn. The scan counts some decks as ground, and the terrain
   model cuts bridges out: check both ends of anything that crosses one.

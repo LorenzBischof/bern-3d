@@ -21,7 +21,7 @@ class GroundStairsTest(unittest.TestCase):
             triangles = np.array([[0, 1, 2], [2, 3, 0], [1, 4, 2]])
             walk = np.zeros(3, bool)
             walk_area = shapely.Polygon()
-            ground = 500. + points[:, 0] / 2
+            heights = 500. + points[triangles][:, :, 0] / 2
 
             def ground_heights(self, xy):
                 return 500. + xy[:, 0] / 2
@@ -66,6 +66,16 @@ class GroundStairsTest(unittest.TestCase):
         self.assertTrue((diffs < 0.22).all(), f'oversized risers: {diffs}')
         # Equal-riser smoothing keeps adjacent risers close
         self.assertLess(np.std(diffs), 0.02, f'risers too uneven: {diffs}')
+
+    def test_equal_risers_over_terraces(self):
+        # 40 steps beside three garden terraces, which the ground under the stair's roof is taken from
+        poly = shapely.box(0.0, 0.0, 12.0, 2.0)
+        soli = [shapely.LineString([(0.3 * k, 0.002), (0.3 * k, 1.998)]) for k in range(1, 40)]
+        terraces = lambda xy: 500.0 + np.select([np.asarray(xy)[:, 0] < 4, np.asarray(xy)[:, 0] < 8], [0.0, 3.0], 6.4)
+        treads, _ = decompose_stair({'poly': poly, 'soli': soli, 'osm_line': None, 'step_count': None, 'source': 'survey'}, terraces)
+        z = np.sort(solve_step_heights(treads, terraces))
+        self.assertLess(np.ptp(np.diff(z)), 0.01)
+        self.assertAlmostEqual(np.diff(z).mean(), 6.4 / 39, delta=0.03)
 
     def test_cheek_wall_detected_and_excluded_from_treads(self):
         # 2.5 m wide stair with a 0.25 m cheek strip along y=0..0.25 and 10 steps in y=0.25..2.5

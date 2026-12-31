@@ -29,7 +29,8 @@ from the kerb where 2 m stay free to walk behind it, else at the sidewalk's back
 to show most of them, but over all lamps together its unclassified points 2 to 5.5 m up, less those 4 m further along the
 street, show that this is so for the lamps too: at the back of the sidewalks up to BROAD, some FRONT from the kerb of
 wider ones, though the masts of wires are at the back of these too. Without a sidewalk they are MAST from the edge, and
-right under a light less than UPRIGHT inside, as under those beside the carriageway.
+right under a light less than UPRIGHT inside, as under those beside the carriageway. None stands in one of the survey's
+walls: it is CLEAR in front of it.
 
 The channels of the old town's stream, narrower than CHANNEL, are part of the carriageway they run in. Lamps
 closer than APART, or those with the same P than HEADS, are one with more than one head."""
@@ -151,10 +152,11 @@ def pieces(areas):
 
 
 class Streets:
-    """The survey's carriageways and buildings in a box."""
+    """The survey's carriageways, buildings and walls in a box."""
 
-    def __init__(self, areas):
-        """`areas`: (kind, rings) as survey.objects has them."""
+    def __init__(self, areas, walls=()):
+        """`areas`: (kind, rings) as survey.objects has them; `walls`: those that stand free or hold a slope, as polygons."""
+        self.fences = shapely.STRtree(shapely.get_parts(shapely.union_all(walls)))
         shapes = lambda kind: [shapely.make_valid(shapely.Polygon(rings[0], [r for r in rings[1:] if len(r) >= 4]))
                                for k, rings in areas if k == kind and len(rings[0]) >= 4]
         # touching ones as one, as a wall between two is not where a street begins
@@ -191,6 +193,14 @@ class Streets:
         else:
             off = FRONT if wide == math.inf or arm and wide > BROAD else wide - BACK
         wall = self.wall(edge, ray)
+        # a mast stands in front of a wall, on the carriageway where that goes up to it
+        fences = [self.fences.geometries[i] for i in self.fences.query(ray, 'intersects')]
+        fence = min((shapely.Point(edge).distance(shapely.intersection(ray, f)) for f in fences), default=math.inf)
+        if fence < min(off + CLEAR, wall):
+            if fence < 0.01:   # the carriageway's edge itself can be in the wall
+                back = shapely.LineString((edge, (edge[0] - way[0] * AT_WALL * 3, edge[1] - way[1] * AT_WALL * 3)))
+                fence = -max(shapely.length(shapely.intersection(back, f)) for f in fences)
+            return fence - CLEAR, True
         return (off, True) if wall > off + CLEAR else (wall, False)
 
     def wall(self, p, ray):
@@ -263,6 +273,24 @@ class Streets:
                 step = (-CLEAR if inside else CLEAR) / depth
                 p = (x + (p[0] - x) * step, y + (p[1] - y) * step)
                 point = shapely.Point(p)
+        return self.off_fences(p)
+
+    def off_fences(self, p):
+        """The point, or the one CLEAR of the wall that it is in, towards the carriageway if that leads out of it."""
+        point = shapely.Point(p)
+        for i in self.fences.query(point, 'intersects'):
+            wall = self.fences.geometries[i]
+            near = self.kerbs.query_nearest(point, max_distance=FACES, all_matches=False)
+            for to in [*self.edges[near], shapely.boundary(wall)]:
+                x, y = shapely.get_coordinates(shapely.shortest_line(to, point))[0]
+                if (far := math.dist(p, (x, y))) < 0.01:
+                    continue
+                way = (x - p[0]) / far, (y - p[1]) / far
+                reach = far + CLEAR
+                inside = shapely.length(shapely.intersection(wall, shapely.LineString((p, (p[0] + way[0] * reach, p[1] + way[1] * reach)))))
+                out = p[0] + way[0] * (inside + CLEAR), p[1] + way[1] * (inside + CLEAR)
+                if not shapely.contains_xy(wall, *out):
+                    return out
         return p
 
     def held(self, p, way):
@@ -291,7 +319,7 @@ class Streets:
         way = (p[0] - edge[0]) / depth, (p[1] - edge[1]) / depth
         ray = shapely.LineString((edge, (edge[0] - way[0], edge[1] - way[1])))
         off, stands = self.foot(edge, (-way[0], -way[1]), True)
-        if stands and depth < UPRIGHT and self.walk(edge, ray) < WALK:
+        if stands and (depth + off < 0.05 or depth < UPRIGHT and self.walk(edge, ray) < WALK):
             return None
         return way, None, (depth + off, stands)
 
@@ -311,6 +339,7 @@ class Deck(Streets):
     def __init__(self, outline, lines):
         """`lines`: the streets on it."""
         self.buildings, self.walls = np.array([]), shapely.STRtree([])
+        self.fences = shapely.STRtree([])
         self.parts = shapely.get_parts(outline)
         self.roads = shapely.STRtree(self.parts)
 

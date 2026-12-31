@@ -29,7 +29,7 @@ from pathlib import Path
 
 import numpy as np
 import shapely
-from scipy.sparse import coo_matrix, lil_matrix
+from scipy.sparse import coo_matrix, diags_array, lil_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import spsolve
 from scipy.spatial import cKDTree
@@ -58,6 +58,8 @@ STREET = 'Strasse_Weg'
 EXCLUDED_COVER = {'Gebaeude', 'Bahn', 'Wasserbecken',
                   'Gewaesser_stehendes', 'Gewaesser_fliessendes'}
 TURN_ANGLE_DEG = 25.0    # deg: split multi-segment OSM/TLM stairs into straight flights + landing
+EQUAL, NEARLY_EQUAL = 1e6, 100.0   # how much a flight's equal risers count against the ground's heights
+CLIMBABLE = 0.3          # m: no riser is higher
 MAX_FLIGHT_STEPS = 18    # insert an intermediate landing on longer synthesized flights
 FLIGHT_CHUNK = 16        # steps per flight between synthesized landings
 SHARED_EDGE = 0.3        # m: surveyed areas with this much edge in common are one stair
@@ -826,30 +828,32 @@ def solve_step_heights(treads, surface_fn):
             lowers[hi].append(lo)
             highers[lo].append(hi)
 
-        # 2. Regularized least-squares solve for evenly spaced risers along every flight:
-        # strong anchors on terminal steps and landings, gentle data weight on interior flight treads
+        # 2. Least-squares solve: strong anchors on terminal steps and landings, gentle data weight on interior flight treads
         # so 1 m LiDAR bumps never compress or stretch individual risers.
-        M = lil_matrix((n, n), dtype=float)
-        rhs = np.zeros(n, float)
+        anchors, rhs = np.zeros(n, float), np.zeros(n, float)
         for i in range(n):
             is_end = (len(lowers[i]) == 0) or (len(highers[i]) == 0)
             is_landing = ac[i] > 2.2 * med_area
-            w = 8.0 if is_end else (3.0 if is_landing else 0.15)
-            M[i, i] += w
-            rhs[i] += w * hc[i]
+            anchors[i] = 8.0 if is_end else (3.0 if is_landing else 0.15)
+            rhs[i] = anchors[i] * hc[i]
 
         # Equal-riser smoothness ((z_hi - z_mid) - (z_mid - z_lo)) = 0 on interior flight treads
-        W_EQ = 100.0
+        flight = []
         for mid in range(n):
             if len(lowers[mid]) == 1 and len(highers[mid]) == 1:
                 lo, hi = lowers[mid][0], highers[mid][0]
-                is_landing = ac[mid] > 2.2 * min(ac[lo], ac[hi])
-                if not is_landing:
-                    for a, ca in ((lo, 1.0), (mid, -2.0), (hi, 1.0)):
-                        for b, cb in ((lo, 1.0), (mid, -2.0), (hi, 1.0)):
-                            M[a, b] += W_EQ * ca * cb
+                if ac[mid] <= 2.2 * min(ac[lo], ac[hi]):
+                    flight.append((lo, mid, hi))
 
-        zc = spsolve(M.tocsc(), rhs)
+        bends = coo_matrix((np.tile([1.0, -2.0, 1.0], len(flight)),
+                            (np.repeat(np.arange(len(flight)), 3), np.ravel(flight).astype(int))), (len(flight), n))
+
+        # A flight's risers are all the same, whatever the ground beside it does (under a roof it is that of the gardens round the
+        # stair). Where that gives none that anybody could climb, the survey lacks a landing, and they follow the ground.
+        for equal in (EQUAL, NEARLY_EQUAL):
+            zc = spsolve((diags_array(anchors) + equal * bends.T @ bends).tocsc(), rhs)
+            if all(abs(zc[mid] - zc[lo]) <= CLIMBABLE for lo, mid, _ in flight):
+                break
 
         # 3. Monotonicity projection along topological order of s so no step ever goes backwards
         order = np.argsort(s)
@@ -1041,11 +1045,10 @@ def build_stairs_mesh(specs, tin, box, kinds_map, kerb_down=0.05):
     edges = {tuple(sorted((u, v))) for a, b, c in rep for u, v in ((a, b), (b, c), (c, a))}
     seam_edges = []
     for i in np.flatnonzero(adjacent):
-        a, b, c = tin.triangles[i]
-        h = tin.walk_heights if tin.walk[i] else tin.ground
-        for u, v in ((a, b), (b, c), (c, a)):
+        for k, l in ((0, 1), (1, 2), (2, 0)):
+            u, v = tin.triangles[i][[k, l]]
             if tuple(sorted((u, v))) in edges:
-                seam_edges.append((tin.points[u], tin.points[v], h[u], h[v]))
+                seam_edges.append((tin.points[u], tin.points[v], *tin.heights[i][[k, l]]))
 
     seam_lines = [shapely.LineString([e[0], e[1]]) for e in seam_edges]
     seam_tree = shapely.STRtree(seam_lines) if seam_lines else None

@@ -34,10 +34,14 @@ class Ground:
         for key in {tuple(c) for c in cell}:
             if key not in self.squares:
                 continue
-            corners, tris, tree = self.squares[key]
-            if tree is None:
-                tree = cKDTree(corners[tris, :2].mean(1))
-                self.squares[key] = (corners, tris, tree)
+            corners, tris, flat = self.squares[key]
+            if flat is None:
+                # without the upright faces of kerbs and walls, which hold no point in plan
+                (ae, an), (be, bn), (ce, cn) = corners[tris, :2].transpose(1, 2, 0)
+                seen = tris[np.abs((be - ae) * (cn - an) - (ce - ae) * (bn - an)) > 1e-9]
+                flat = seen, cKDTree(corners[seen, :2].mean(1))
+                self.squares[key] = (corners, tris, flat)
+            tris, tree = flat
             pick = np.where((cell[:, 0] == key[0]) & (cell[:, 1] == key[1]))[0]
             local = pts[pick] - np.array(key) * 1000
             _, near = tree.query(local, k=24)
@@ -45,14 +49,12 @@ class Ground:
             # barycentric weights in plan; a point inside has all three at least 0
             v0, v1, v2 = b[..., :2] - a[..., :2], c[..., :2] - a[..., :2], local[:, None, :] - a[..., :2]
             den = v0[..., 0] * v1[..., 1] - v1[..., 0] * v0[..., 1]
-            ok = np.abs(den) > 1e-9
-            den = np.where(ok, den, 1)
             w1 = (v2[..., 0] * v1[..., 1] - v1[..., 0] * v2[..., 1]) / den
             w2 = (v0[..., 0] * v2[..., 1] - v2[..., 0] * v0[..., 1]) / den
             w0 = 1 - w1 - w2
-            hit = ok & (w0 >= -1e-6) & (w1 >= -1e-6) & (w2 >= -1e-6)
+            hit = (w0 >= -1e-6) & (w1 >= -1e-6) & (w2 >= -1e-6)
             z = w0 * a[..., 2] + w1 * b[..., 2] + w2 * c[..., 2]
-            # on a kerb's face more than one holds the point: the highest
+            # on an edge with two heights (a kerb, a wall's step) more than one holds the point: the highest
             z = np.where(hit, z, -np.inf).max(1)
             nearest = corners[tris[near[:, 0], 0], 2]
             out[pick] = np.where(np.isfinite(z), z, nearest)
