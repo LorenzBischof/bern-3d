@@ -43,7 +43,10 @@ const HOLD = `new Promise((done) => {
     if (!window.bern3d) return;
     clearInterval(wait);
     const { renderer, camera, invalidate } = bern3d, render = renderer.render;
-    renderer.render = function (scene, seen) { if (seen !== camera) render.call(this, scene, seen); };
+    // but for the draw that the close shadows wait for, to compile their shaders for what it goes into: a mesh among the tiles that
+    // tells when it is drawn (compileClose in viewer/city.js), there only until then
+    const awaited = () => bern3d.city?.tiles.group.children.some((c) => c.isMesh && Object.hasOwn(c, 'onBeforeRender'));
+    renderer.render = function (scene, seen) { if (seen !== camera || awaited()) render.call(this, scene, seen); };
     window.drawAgain = () => new Promise((drawn) => {
       renderer.render = render;
       delete window.drawAgain;
