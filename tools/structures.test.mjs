@@ -3,6 +3,7 @@ import test from 'node:test';
 import { MeshoptSimplifier } from 'meshoptimizer';
 import { simplified, structure, structurePieces } from '../build/buildings.mjs';
 import { GRID, ORIGIN } from '../build/grid.mjs';
+import { COVER, rgb } from '../build/ground.mjs';
 
 await MeshoptSimplifier.ready;
 
@@ -30,6 +31,16 @@ function topArea(pieces) {
   }
   return area;
 }
+
+test('a deck has its own colour, or else the streets\'', () => {
+  const top = (roof) => {
+    const s = structure(0, roof, new Float64Array([0, 0, 5, 9, 0, 5, 9, 9, 5]), new Uint32Array([0, 1, 2]));
+    const [piece] = structurePieces(s, 0.01, 1000).values();
+    return [...piece.colour.slice(0, 4)];
+  };
+  assert.deepEqual(top([156, 146, 134]), [156, 146, 134, 255]);
+  assert.deepEqual(top(null), [...rgb(COVER.Strasse_Weg), 255]);
+});
 
 test('simplifying a deck leaves no holes in it', () => {
   const whole = 2 * 60 * 12;

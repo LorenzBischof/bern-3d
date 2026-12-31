@@ -74,7 +74,7 @@ export function simplified(b, error, shape) {
 
 // The city of Bern's structures (source/bernstructures.py) come as the layer has them: thin
 // parts as two sheets, one wound each way, flat faces cut into many triangles, the deck's colour
-// on whatever faces up, and the longest reaching hundreds of metres beyond the leaf their middle
+// (its own, or the streets') on whatever faces up, and the longest reaching hundreds of metres beyond the leaf their middle
 // is in. So unlike a building, a structure is simplified as a shape, before it is coloured (the
 // colour's seams would hold the simplifier back), even in the leaves (to within CLEAN), and cut
 // along the squares' borders.
@@ -84,7 +84,7 @@ const DECK = rgb(COVER.Strasse_Weg);
 
 // A structure as a shape (x east, y up, z south, in m from ORIGIN): its sheets (kept once, drawn
 // both ways) apart from the rest, each triangle there once.
-export function structure(egid, _roof, corners, tris) {
+export function structure(egid, roof, corners, tris) {
   const position = new Float32Array(corners.length);
   for (let c = 0; c < corners.length / 3; c++) position.set([corners[3 * c], corners[3 * c + 2], -corners[3 * c + 1]], 3 * c);
   // each triangle by its corners from the lowest on, so that one there twice has the same key
@@ -106,7 +106,7 @@ export function structure(egid, _roof, corners, tris) {
     min[i % 3] = Math.min(min[i % 3], corners[i]);
     max[i % 3] = Math.max(max[i % 3], corners[i]);
   }
-  return { egid, position, solid: new Uint32Array(solid), sheet: new Uint32Array(sheet), min, max };
+  return { egid, position, solid: new Uint32Array(solid), sheet: new Uint32Array(sheet), min, max, deck: roof ?? DECK };
 }
 
 // The part of a triangle's normal that is up (-1 to 1; 0 for one without an area).
@@ -188,7 +188,7 @@ export function structurePieces(s, error, size) {
   const sheet = shape(s.sheet), tris = shape(s.solid);
   for (let t = 0; t < sheet.length; t += 3) tris.push(sheet[t], sheet[t + 1], sheet[t + 2], sheet[t], sheet[t + 2], sheet[t + 1]);
   return cutPieces(p, tris, s.egid, size, (a, b, c) => +(Math.abs(upward(p, a, b, c)) > UP),
-    [[0, 0, 0, 0], [...DECK, 255]]);
+    [[0, 0, 0, 0], [...s.deck, 255]]);
 }
 
 // Barriers use one colour per object. Keep the resolved geometry and cut its triangles at

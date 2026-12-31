@@ -19,6 +19,22 @@
    "all": {"parts": 520, "cellars": 348, "openings": 1495, "measured": 996, "floors": 366, "pillars": 1280}
   }
  },
+ "bridges": {
+  "sources": {
+   "swissSURFACE3D (the railings and chains)": {
+    "url": "https://www.swisstopo.admin.ch/en/height-model-swisssurface3d",
+    "licence": "swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices"
+   },
+   "OpenStreetMap (the paths and their paving)": {
+    "url": "https://download.geofabrik.de/europe/switzerland-latest.osm.pbf",
+    "licence": "© OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright"
+   }
+  },
+  "beside": "2598-1195 to 2601-1196",
+  "squares": {
+   "all": {"decks": 232, "decks with a railing": 182, "railings": 688, "m of railings": 15263, "m not seen": 2974, "chains": 4}
+  }
+ },
  "crossings": {
   "sources": {
    "OpenStreetMap": {
