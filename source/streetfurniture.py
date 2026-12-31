@@ -22,8 +22,9 @@ along the road, ROW_STANDS at most, also without a type, and STANDS of them with
 stand in rows along it, but without a type none do: of the outlines with one, three in four are something else. Benches
 and bike stands mapped as underground are left out.
 
-The street lamps stand on a bridge's deck where their street is on it, facing the street or path they stand at (bernlamps.py). ewb doesn't say how high they are: LAMP_HEIGHT, or HUNG_HEIGHT on a wire. Under a
-low bridge, a shelter's roof or another roof (tiles/made/buildings) a lamp is fixed to that, without a pole. The sizes that aren't
+The street lamps stand on a bridge's deck where their street is on it, facing the street or path they stand at (bernlamps.py). ewb doesn't say how high they are: the laser scan shows it of some
+(scanlamps.py), and those near them that are held the same way over the same kind of street are as high
+(bernlamps.likely). Under a low bridge, a shelter's roof or another roof (tiles/made/buildings) a lamp is fixed to that, without a pole. The sizes that aren't
 tagged are a likeness, not measured, and the same everywhere in the city. Bollards, signs, playground things and other small
 items are street_items.py's. Toboggan runs and towers come from
 attractions.py. Fences, walls and hedges are not drawn (yet).
@@ -33,9 +34,10 @@ ORIGIN, the height of its foot and the lamp's height, in cm, the direction squar
 it, or for a lamp on a wire the wire's, in hundredths of a degree from east to north (-1 without a street within
 LAMP_STREET), how far the street's middle is that way, in cm (negative the other way), and for a lamp on a wire how far
 the wire goes that way and the other, in cm, negative to a mast and positive to a wall or the next lamp, 0 where it is drawn
-from the lamp on that side; 0 and 0 for a lamp on its own pole, and FIXED on both sides for one under a roof; and its share of a
+from the lamp on that side; 0 that way and the arm's length the other for one on an arm, from its mast or a wall; 0 and 0
+for a lamp on top of its own pole, and FIXED on both sides for one under a roof; and its share of a
 lamp's usual light, in hundredths (all int32)."""
-import functools, hashlib, math, re, struct, sys
+import functools, hashlib, json, math, re, struct, sys
 import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 
@@ -46,6 +48,7 @@ from scipy.spatial import cKDTree
 
 import attractions
 import bernlamps
+from bernlamps import hung
 import stair_handrails
 import street_items
 from street_items import number
@@ -61,9 +64,10 @@ from survey import SOURCE as SURVEY, objects as survey_objects
 from swissdata import MADE, TILES, to_lv95, write_index
 from sculpture_file import read_ground as scanned_ground
 
-MAGIC, VERSION = b'CLMP', 3
-LAMP_HEIGHT = 6.0    # m: what ewb names for its lamps in side streets
-HUNG_HEIGHT = 7.0    # m, a guess: over the trams' wires
+MAGIC, VERSION = b'CLMP', 4
+HEADS = TILES / 'street-lamps.json'   # scanlamps.py's
+SEEN_LAMP = 1.5      # m in plan from a lamp to the head the scan shows of it, at most
+LAMP_UP = 3.0, 13.0  # m a head is over the lamp's foot
 DECK = 60.0          # m from the ground up to a bridge's deck, at most
 CORNER = 2.0         # m: a lamp at a corner lights the main street rather than a service road this much nearer
 LAMP_STREET = 15     # m from a lamp to the middle of the street it lights, at most; else of a path
@@ -73,6 +77,7 @@ DECK_THICK = 1.3     # m from a deck's top to a lamp's head under it (a guess, a
 LOWEST = 2.5         # m: nor is a lamp under a deck made lower than this
 LOW_ROOF = 2.0       # m over a lamp's foot: a roof lower than this isn't over a lamp but beside it
 ROOF_THICK = 0.3     # m from a roof's top to a lamp's head under it (a guess)
+ROOF_WIDE = 0.7      # m: a roof is over a lamp if it is this far round it too, on half of the sides
 FIXED = 0.01         # m of wire on both sides of a lamp without a pole or a wire to be seen
 STEP = 0.5           # m: a corner this far off the ground at the middle is over a wall or an edge
 SINK = 0.2           # m a thing reaches into the ground, so that none stands in the air on a slope
@@ -129,7 +134,7 @@ LAMP_SOURCES = {
     'SWISSIMAGE (the lamps over the Wankdorfplatz)': {
         'url': 'https://www.swisstopo.admin.ch/en/orthoimage-swissimage-10',
         'licence': 'swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices'},
-    'swissSURFACE3D (which streets are on a bridge)': {
+    'swissSURFACE3D (which streets are on a bridge, how high the lamps are)': {
         'url': 'https://www.swisstopo.admin.ch/en/height-model-swisssurface3d',
         'licence': 'swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices'},
     'heights': 'the city\'s ground, bridges and roofs (tiles/made/ground, tiles/made/structures, tiles/made/buildings, tiles/shelters)',
@@ -356,6 +361,16 @@ def kind_of(tags, outline=False):
     return None
 
 
+def roof_over(roofs, e, n, z, height):
+    """The height of a roof over a lamp of this height, or NaN: not of what is narrow, as a wall's top is."""
+    over = lambda e, n: roofs.height(e, n, z + (LOW_ROOF + height) / 2, (height - LOW_ROOF) / 2)
+    roof = over(e, n)
+    if not math.isfinite(roof):
+        return math.nan
+    round_it = (over(e + ROOF_WIDE * math.cos(a), n + ROOF_WIDE * math.sin(a)) for a in np.arange(8) * math.pi / 4)
+    return roof if sum(map(math.isfinite, round_it)) >= 4 else math.nan
+
+
 def small_items(nodes, ways, ground, seated, lamps):
     """street_items.py's things, by square, and counters of what is known of them: those inside a building left out, those
     mapped twice drawn once, signs on the wall they hang on and signposts on their lamp (of the places `lamps`)."""
@@ -489,7 +504,7 @@ def main():
             try:
                 height = float(tags['height'])
             except (KeyError, ValueError):
-                height = LAMP_HEIGHT
+                height = math.nan
             lamps.append((e, n, height))
         kind = kind_of(tags)
         if kind and not (kind == 'bench' and i in along):   # a line's own point is the same bench
@@ -556,22 +571,27 @@ def main():
         if k >= 0:
             surface, tiers = bernlamps.Deck(outlines[k], decked[k]), (tier(decked[k]),)
             here = np.array([surface.onto(p) for p in here.tolist()])
-        lamps += [(e, n, HUNG_HEIGHT if wire else LAMP_HEIGHT, wire, None if row is None else (k, row),
+        lamps += [(e, n, math.nan, wire, None if row is None else (k, row),
                    (surface, tiers) if k >= 0 else False if len(crossed.query(shapely.Point(e, n), 'intersects')) else None)
                   for e, n, wire, row in bernlamps.places(here, which, surface, lambda e, n: facing(e, n, tiers)[0])]
-    lamps += [(e, n, HUNG_HEIGHT, wire, row, None) for e, n, wire, row in bernlamps.net()]
+    lamps += [(e, n, math.nan, wire, row, None) for e, n, wire, row in bernlamps.net()]
     print(f'{len(lights)} lights of ewb, {(on >= 0).sum()} on a bridge\'s deck; '
-          f'{len(lamps)} lamps, {sum(lamp[3] is not None for lamp in lamps)} of them hung, '
+          f'{len(lamps)} lamps, {sum(hung(lamp[3]) for lamp in lamps)} of them hung, '
           f'{len({lamp[4] for lamp in lamps} - {None})} wires with more than one', file=sys.stderr)
     roofs = Decks(MADE / 'buildings'), Decks(TILES / 'shelters')
     at = np.array([lamp[:2] for lamp in lamps])
-    rows, over, lowered, roofed, on_wire = [], 0, 0, 0, defaultdict(list)
-    for (e, n, height, wire, row, on_bridge), z, share in zip(lamps, ground.heights(at), bernlamps.shares(at)):
-        if not math.isfinite(z):
-            continue
+    arms = np.array([bool(wire) and not hung(wire) for _, _, _, wire, *_ in lamps])
+    # where their poles stand: those on an arm beside the street
+    feet = np.array([(e - wire[0][0] * wire[2][0], n - wire[0][1] * wire[2][0]) if arm else (e, n)
+                     for (e, n, _, wire, *_), arm in zip(lamps, arms)])
+    places, over = [], 0
+    for (*head, _, wire, _, on_bridge), arm, (e, n), z, under_head in zip(
+            lamps, arms, feet.tolist(), ground.heights(feet), ground.heights(at)):
         surface, tiers = on_bridge or (None, lit)
         way, off, bridge = facing(e, n, tiers)
-        if surface and not wire:
+        if arm:
+            way, off = wire[0], max(0, (surface or streets).ahead(head, wire[0]))
+        elif surface and not wire:
             way, off = surface.towards((e, n)) or (way, off)
         elif not wire:
             main, middle, _ = facing(e, n, (main_streets,))
@@ -593,23 +613,53 @@ def main():
         # of two under a motorway's bridge the lower
         under = len(levels) > 1 and len(motorways.query(shapely.Point(e, n), 'dwithin', MOTORWAY)) > 0
         deck = levels[-2 if under else -1] if bridge and levels else decks.height(e, n, z, STEP)
+        # an arm's pole can stand on a slope or a wall. A lamp is as high over the street under it: if the pole stands higher,
+        # its foot is taken to be down there too, if lower, it is longer by the `rise`
+        rise = under_head - z if arm and math.isfinite(under_head) and not levels and not decks.levels(*head, under_head, DECK) else 0
+        if rise < 0:
+            z, rise = under_head, 0
         if math.isfinite(deck):
             over += bridge
             z = max(z, deck)
+        places.append((way, off, z, rise))
+
+    # how high: as the scan shows, or as those near it on the same kind of street that are held the same way
+    foot = np.array([z for _, _, z, _ in places])
+    heads = np.array([(*row['at'], row['top']) for row in json.loads(HEADS.read_text())])
+    far, nearest = cKDTree(heads[:, :2]).query(at)
+    heights = np.array([lamp[2] for lamp in lamps])
+    top = heads[nearest, 2] - foot
+    scanned = ~np.isfinite(heights) & (far < SEEN_LAMP) & (top > LAMP_UP[0]) & (top < LAMP_UP[1])
+    heights[scanned] = top[scanned]
+    # beside paths they are lower
+    kinds = np.array(['on a wire' if hung(wire) else 'beside a path' if not facing(e, n, lit[:1])[0] else 'on an arm' if arm else 'on a pole'
+                      for (e, n, _, wire, *_), arm in zip(lamps, arms)])
+    rises = np.array([rise for *_, rise in places])
+    heights = bernlamps.likely(at, kinds, heights - rises) + rises
+    print(f'{scanned.sum()} lamps as high as the scan has them; ' + ', '.join(
+        f'{kind}: {(kinds == kind).sum()}, {np.median(heights[kinds == kind]):.1f} m' for kind in np.unique(kinds)), file=sys.stderr)
+
+    rows, lowered, roofed, on_wire = [], 0, 0, defaultdict(list)
+    for (e, n, _, wire, row, _), arm, (way, off, z, _), height, seen, share in zip(
+            lamps, arms, places, heights.tolist(), scanned, bernlamps.shares(at, heights)):
+        if not math.isfinite(z):
+            continue
         # what is still over it: a deck, or a roof of this height or lower, which holds the lamp
         above = [max(deck - DECK_THICK, z + LOWEST) for deck in decks.levels(e, n, z, height + DECK_THICK) if deck > z + LOWEST]
         lowered += bool(above)
-        under_roof = [roof - ROOF_THICK for roof in (r.height(e, n, z + (LOW_ROOF + height) / 2, (height - LOW_ROOF) / 2) for r in roofs)
-                      if math.isfinite(roof)]
+        under_roof = [] if seen else [roof - ROOF_THICK for r in roofs if math.isfinite(roof := roof_over(r, e, n, z, height))]
         roofed += bool(under_roof)
         if above := above + under_roof:
             height, wire, row = min(above) - z, (way or (1, 0), (FIXED, False), (FIXED, False)), None
         ahead = behind = 0
-        if wire:
+        if hung(wire):
             # the street's middle along the wire, no further than its light can be aimed
             off = float(np.clip(off * (way[0] * wire[0][0] + way[1] * wire[0][1]), -height, height)) if way else 0
             way = wire[0]
             ahead, behind = (-m if mast else m for m, mast in wire[1:])
+        elif wire:
+            length, stands = wire[2]
+            behind = -length if stands else length
         heading = round(math.degrees(math.atan2(way[1], way[0])) * 100) % 36000 if way else -1
         cm = [round(v * 100) for v in (e - ORIGIN[0], n - ORIGIN[1], z, height, off, ahead, behind, share)]
         if row is not None:
@@ -631,7 +681,7 @@ def main():
                 {'sources': LAMP_SOURCES}, replace=True)
     print(f'tiles/made/lamps.bin: {len(rows)} lamps, {len(data) // 1024} KB', file=sys.stderr)
 
-    items, how = small_items(nodes, ways, ground, seated, at)
+    items, how = small_items(nodes, ways, ground, seated, feet)
 
     folder = MADE / 'furniture'
     folder.mkdir(parents=True, exist_ok=True)

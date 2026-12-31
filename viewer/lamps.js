@@ -1,5 +1,5 @@
-// The street lamps (source/streetfurniture.py makes lamps.bin and says its format): a pole, or a wire
-// over the street with a mast where no wall holds it, and a head, plain shapes of usual sizes, whose
+// The street lamps (source/streetfurniture.py makes lamps.bin and says its format): a pole, with an
+// arm where the head is over the street, or a wire over it with a mast where no wall holds it, and a head, plain shapes of usual sizes, whose
 // heads glow at night (`setNight`) and light what is round them (`streetLight`, below). Instanced, one
 // mesh of each for each CHUNK of the city, culled by the camera. Where a pole is thinner than a pixel it has three sides
 // and a head only its top and its lens, and where a pole is lower than a pixel both are left out.
@@ -13,14 +13,15 @@ const CHUNK = 2000;   // m
 const THICK = 0.14, HIGH = 10;   // m, a pole
 const WIRE = 0.25;    // a wire's thickness, of a pole's
 const LIGHT_UP_MS = 800;   // the light comes up over this long once the lamps are in, rather than all at once
+const ARM = 0.6;      // an arm's thickness, of a pole's
 const SINK = 0.5;     // m a mast reaches into the ground, which can be lower there than under the lamp
 
 // The light the lamps throw at night, added in the shaders of what they light (`streetLight`), as
 // the vehicles' headlights are (transit.js): no three.js lights, nothing to draw. Each lamp is a
-// street luminaire with full cut-off and road optics: lamps stand 4 to 5 pole heights apart, so it
+// street luminaire with full cut-off and road optics: lamps stand 3 to 4 pole heights apart, so it
 // sends most of its light along the street, some six times as much at 65 to 70° as straight down
 // (the 'batwing'), and less behind it and past the far side, fading out softly. `lampGround` says
-// what that gives on flat ground, in pole heights along and across the street: some 40% of the
+// what that gives on flat ground, in pole heights along and across the street: some 35% of the
 // foot's 2 heights along, where the next lamp's light adds as much. The intensity in each direction
 // follows from it, for walls and slopes. A lamp without a street lights a round place. The light the
 // lit street gives back (`BOUNCE`) reaches farther than the light on it and fades up the facades,
@@ -29,8 +30,8 @@ const SINK = 0.5;     // m a mast reaches into the ground, which can be lower th
 // No building stops the light: the backs of some houses are lit from the street, which shows little and
 // would take a map for each lamp to avoid.
 const CELL = 16;          // m
-const LONG = 5;           // pole heights a lamp's light gets along its street
-const WIDE = 4.6;         // and across it, from the middle of what it lights
+const LONG = 4.2;         // pole heights a lamp's light gets along its street
+const WIDE = 3.9;         // and across it, from the middle of what it lights
 const ROUND = 4.6;        // and all round, without a street
 const LAMP_POWER = 0.8;   // irradiance at a pole's foot (directDiffuse; the sun's is some 0.7 by day)
 const WALL = 0.6;         // the share a wall takes of what the lamp's optics would give it
@@ -214,7 +215,7 @@ export function streetLight(shader, farOnly = false) {
 }
 
 // The lamps' rows in lamps.bin: east, north, foot, height, the direction to the street and how far
-// it is, how far a wire goes that way and the other (negative to a mast, 0 without one), in m but for
+// it is, how far a wire goes that way and the other (negative to a mast, 0 without one; 0 that way only: an arm), in m but for
 // the direction, here in radians or NaN; and its share of LAMP_POWER
 const COLUMNS = 9;
 const lampRow = (rows, i) => {
@@ -451,7 +452,7 @@ export function createLamps({ url, frame, query = '', shade, extend, invalidate,
     Promise.resolve(detailAfter),
     Promise.resolve(after).then(() => nightNeeded),
   ]).then(() => loadBinary(url + query, night > 0 ? 'auto' : 'low')).then(async (buffer) => {
-    const count = fileCount(buffer, 'CLMP', 'lamps', 3);
+    const count = fileCount(buffer, 'CLMP', 'lamps', 4);
     const parsed = Float64Array.from(new Int32Array(buffer, 12, COLUMNS * count), (v, k) =>
       k % COLUMNS !== 4 ? v / 100 : v < 0 ? NaN : THREE.MathUtils.degToRad(v / 100));
     const origin = [2600000, 1200000];   // ORIGIN in source/transit.py
@@ -476,11 +477,11 @@ export function createLamps({ url, frame, query = '', shade, extend, invalidate,
       list.forEach((i, k) => {
         const { x, y, z, pole: h, facing, ahead, behind } = lampRow(parsed, i);
         q.setFromAxisAngle(upVec, facing || 0);   // the head reaches out over the street
-        if (!ahead) stands.push(new THREE.Matrix4().compose(p.set(x, y, z), q, s.set(1, 1, h)));
+        if (!ahead && !behind) stands.push(new THREE.Matrix4().compose(p.set(x, y, z), q, s.set(1, 1, h)));
         else {
-          const cos = Math.cos(facing), sin = Math.sin(facing), from = -Math.abs(behind);
+          const cos = Math.cos(facing), sin = Math.sin(facing), from = -Math.abs(behind), thick = ahead ? WIRE : ARM;
           along.setFromUnitVectors(upVec, s.set(cos, sin, 0));
-          stands.push(new THREE.Matrix4().compose(p.set(x + cos * from, y + sin * from, z + h + 0.05), along, s.set(WIRE, WIRE, Math.abs(ahead) - from)));
+          stands.push(new THREE.Matrix4().compose(p.set(x + cos * from, y + sin * from, z + h + 0.05), along, s.set(thick, thick, Math.abs(ahead) - from)));
           for (const off of [ahead < 0 && -ahead, behind < 0 && behind]) if (off) {
             stands.push(new THREE.Matrix4().compose(p.set(x + cos * off, y + sin * off, z - SINK), q, s.set(1, 1, h + SINK + 0.1)));
           }

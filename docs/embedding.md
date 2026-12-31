@@ -127,7 +127,7 @@ from 0° to −6° as a proxy for the aggregate transition at dusk and dawn. The
 choices. The map has no circuit assignments, sensor readings or fixture photometry.
 [Bern's lighting guidelines](https://www.bern.ch/themen/umwelt-natur-und-energie/larm/downloads-und-links/downloads/2020_Richtlinien%20fuer%20die%20oeffentliche%20Beleuchtung%20im%20Aussenraum.pdf/at_download/file)
 inform the downward emission and warm light. The same model applies to all mapped lamps: a road
-luminaire's, whose light reaches 5 pole heights along the street or path nearest to the lamp and
+luminaire's, whose light reaches some 4 pole heights along the street or path nearest to the lamp and
 less far behind it (`lampGround` in `viewer/lamps.js`). The street each lamp faces is worked out from the map by
 `source/streetfurniture.py`. A lamp with neither within 15 m lights a round place.
 Lamps close together share the light. Where the lamps are is ewb's,

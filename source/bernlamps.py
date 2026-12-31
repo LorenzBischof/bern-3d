@@ -11,7 +11,7 @@ Papiermuehlestrasse. Not what holds it, nor how high it is. That is told from wh
   to a mast at the carriageway's edge. Where nothing holds it that way (over a junction) it goes the shortest way
   that is held; where none is (on a square) the lamp stands where it is. It goes over a median narrower than
   MEDIAN;
-- less far inside, it is the head of a mast that stands at the edge, so the lamp is moved there;
+- less far inside, it is the head of an arm on a mast beside the carriageway (`foot`), or on a building that stands there;
 - in a building it lights an arcade or a passage from a ceiling nobody measured, and is left out, but for
   one less than AT_WALL inside, which is on the wall;
 - in an underpass it is on what goes through (`below`), and is left out where only the street on top is drawn.
@@ -23,6 +23,13 @@ Monbijoubruecke and the Lorrainebruecke do in the aerial photo, and one at its s
 Lamps with numbers of their own hang on one wire too where theirs would be next to each other, as over the old
 town's streets. A mast's head reaches square over the street it stands at (`Streets.reaches`), but where
 that has no carriageway that way, as OpenStreetMap's line is off or another street's, over the nearest one (`Streets.towards`).
+
+No source says where a mast stands. The city's rule for the traffic signals' (Handbuch Lichtsignalanlagen V 2.1, 11.2): FRONT
+from the kerb where 2 m stay free to walk behind it, else at the sidewalk's back. A lamp's pole is too thin for the scan
+to show most of them, but over all lamps together its unclassified points 2 to 5.5 m up, less those 4 m further along the
+street, show that this is so for the lamps too: at the back of the sidewalks up to BROAD, some FRONT from the kerb of
+wider ones, though the masts of wires are at the back of these too. Without a sidewalk they are MAST from the edge, and
+right under a light less than UPRIGHT inside, as under those beside the carriageway.
 
 The channels of the old town's stream, narrower than CHANNEL, are part of the carriageway they run in. Lamps
 closer than APART, or those with the same P than HEADS, are one with more than one head."""
@@ -49,7 +56,14 @@ BETWEEN = 2.0     # m
 NARROW = 20.0     # m
 AT_WALL = 1.0     # m
 WIRE = 20.0       # m from the light to what holds the wire, at most
-MAST = 0.4        # m from the carriageway's edge to a mast
+MAST = 0.6        # m from the carriageway's edge to a mast where there is no sidewalk
+SIDE = 0.4        # m from a bridge's side to a mast on it
+WALK = 1.0        # m: what is narrower is no sidewalk
+FAR_WALK = 9.0    # m: nor is a mast looked for further back
+BROAD = 2.8       # m: on a sidewalk no wider than this a mast is at the back
+FRONT = 0.85      # m from the kerb to a mast on a wider one
+UPRIGHT = 0.7     # m
+BACK = 0.2        # m from a sidewalk's back to a mast
 CHANNEL = 1.5     # m
 MEDIAN = 4.0      # m
 ACROSS = 0.8      # the cosine between a wire over several lamps and the direction square to the street, at least
@@ -60,7 +74,9 @@ ON = 1.0          # m of carriageway between a mast and the middle of the street
 EDGE = 1.0        # m round a bridge's outline that a light on it can be, as the lights are to the metre
 ALONG = 0.7       # the cosine between a bridge's side and its street, at least: its ends lie across
 CLEAR = 0.3       # m from a wall to a lamp's pole
-CROWD = 25.0      # m: the lamps nearer than this share the light
+CROWD = 4.2       # times a lamp's height: the lamps nearer than this share the light
+STREET = 150.0    # m along which lamps are as high as each other
+ALIKE_LAMPS = 5   # the nearest ones that tell a lamp's height
 ALONE = 1.3       # what they add up to, by nearness, at most at full light
 SHED = 40.0       # m²: no wire is fixed to a smaller building
 # Over the Wankdorfplatz ewb's map has only the lights of the roundabout under it. The aerial photo (SWISSIMAGE) shows a net of
@@ -137,8 +153,6 @@ def pieces(areas):
 class Streets:
     """The survey's carriageways and buildings in a box."""
 
-    mast = MAST   # m a mast stands outside the edge
-
     def __init__(self, areas):
         """`areas`: (kind, rings) as survey.objects has them."""
         shapes = lambda kind: [shapely.make_valid(shapely.Polygon(rings[0], [r for r in rings[1:] if len(r) >= 4]))
@@ -153,6 +167,43 @@ class Streets:
         self.roads = shapely.STRtree(self.parts)
         self.edges = pieces(self.parts)
         self.kerbs = shapely.STRtree(self.edges)
+        walks = np.array(shapes('Trottoir'))
+        self.sidewalks = shapely.get_parts(shapely.union_all(shapely.set_precision(walks, 0.001)))
+        self.walks = shapely.STRtree(self.sidewalks)
+
+    def walk(self, edge, ray):
+        """How wide the sidewalk is that begins at the carriageway's edge, along the ray from there: 0 without one, infinite if it
+        doesn't end on it."""
+        start = shapely.line_interpolate_point(ray, WALK / 2)
+        rest = shapely.LineString((start, ray.coords[-1]))
+        for i in self.walks.query(start, 'intersects'):
+            end = shapely.intersection(rest, shapely.boundary(self.sidewalks[i]))
+            return math.inf if end.is_empty else shapely.Point(edge).distance(end)
+        return 0
+
+    def foot(self, edge, way, arm=False):
+        """How far from the carriageway's edge a mast, of a wire or of an `arm`, stands in the direction `way` (a unit vector), away
+        from the carriageway, and whether it stands: else what it would hold is on the wall there."""
+        ray = shapely.LineString((edge, (edge[0] + way[0] * FAR_WALK, edge[1] + way[1] * FAR_WALK)))
+        wide = self.walk(edge, ray)
+        if wide < WALK:   # and in the middle of a median that is too narrow
+            off = min([MAST, *(cut / 2 for cut in self.cuts(edge, ray) if cut > 0.05)])
+        else:
+            off = FRONT if wide == math.inf or arm and wide > BROAD else wide - BACK
+        wall = self.wall(edge, ray)
+        return (off, True) if wall > off + CLEAR else (wall, False)
+
+    def wall(self, p, ray):
+        """How far from its start p the ray meets a building that can hold a wire."""
+        point = shapely.Point(p)
+        return min((point.distance(shapely.intersection(ray, self.buildings[i])) for i in self.walls.query(ray, 'intersects')
+                    if self.buildings[i].area >= SHED), default=math.inf)
+
+    def ahead(self, p, way):
+        """How far in the direction `way` the middle of the carriageway is that p is on, negative the other way."""
+        side = lambda sign: min(self.cuts(p, shapely.LineString((p, (p[0] + sign * way[0] * 2 * WIRE, p[1] + sign * way[1] * 2 * WIRE)))),
+                                default=2 * WIRE)
+        return (side(1) - side(-1)) / 2
 
     def kerb(self, p):
         """How far inside a carriageway the point is (0 outside) and the nearest point of its edge."""
@@ -190,7 +241,7 @@ class Streets:
     def reaches(self, p, way, off):
         """Whether the way from a mast to a street's middle, `off` m in the direction `way`, goes over its carriageway: all of it
         but FACES at most, and at least ON of it."""
-        reach = max(off, MAST + 2 * ON)   # past a line drawn close to the mast
+        reach = max(off, SIDE + 2 * ON)   # past a line drawn close to the mast
         line = shapely.LineString((p, (p[0] + way[0] * reach, p[1] + way[1] * reach)))
         # from edge to edge, as the carriageways of the city are one large area
         cuts = np.unique([0, line.length, *self.cuts(p, line)])
@@ -219,10 +270,8 @@ class Streets:
         at a mast, (m, True), or None."""
         ray = shapely.LineString((p, (p[0] + way[0] * WIRE, p[1] + way[1] * WIRE)))
         point = shapely.Point(p)
-        far = [point.distance(shapely.intersection(ray, self.buildings[i])) for i in self.walls.query(ray, 'intersects')
-               if self.buildings[i].area >= SHED]
-        if far:
-            return min(far), False
+        if (wall := self.wall(p, ray)) < math.inf:
+            return wall, False
         far = np.unique(np.round([point.distance(shapely.intersection(ray, self.edges[i]))
                                   for i in self.kerbs.query(ray, 'intersects')], 3))
         if not len(self.roads.query(point, 'intersects')):
@@ -232,7 +281,19 @@ class Streets:
         k = 0   # every other edge is where the carriageway begins again
         while k + 2 < len(far) and far[k + 1] - far[k] < MEDIAN:
             k += 2
-        return max(float(far[k]) + self.mast, 0.01), True
+        far = float(far[k])
+        off, stands = self.foot((p[0] + way[0] * far, p[1] + way[1] * far), way)
+        return max(far + off, 0.01), stands
+
+    def arm(self, p, depth, edge):
+        """What holds a lamp `depth` m inside the carriageway from beside it: as `wire` has it, but None ahead. The direction is
+        from the mast or the wall to the lamp. None where the mast is under it."""
+        way = (p[0] - edge[0]) / depth, (p[1] - edge[1]) / depth
+        ray = shapely.LineString((edge, (edge[0] - way[0], edge[1] - way[1])))
+        off, stands = self.foot(edge, (-way[0], -way[1]), True)
+        if stands and depth < UPRIGHT and self.walk(edge, ray) < WALK:
+            return None
+        return way, None, (depth + off, stands)
 
     def wire(self, p, way):
         """The wire over p: its direction, `way` if it is held on both sides that way, and what holds it there and
@@ -246,8 +307,6 @@ class Streets:
 
 class Deck(Streets):
     """A bridge's deck in place of a carriageway: its masts stand inside the outline, at its sides."""
-
-    mast = -MAST
 
     def __init__(self, outline, lines):
         """`lines`: the streets on it."""
@@ -264,16 +323,27 @@ class Deck(Streets):
         self.edges = np.array(sides or edges)
         self.kerbs = shapely.STRtree(self.edges)
 
+    def walk(self, edge, ray):
+        return 0
+
+    def foot(self, edge, way, arm=False):
+        return -SIDE, True
+
     def onto(self, p):
-        """The point, or the one MAST inside the side it is at or outside of."""
-        if self.kerb(p)[0] >= MAST:
+        """The point, or the one SIDE inside the side it is at or outside of."""
+        if self.kerb(p)[0] >= SIDE:
             return p
         point = shapely.Point(p)
         x, y = shapely.get_coordinates(shapely.shortest_line(self.edges[self.kerbs.nearest(point)], point))[0]
-        inner = shapely.buffer(shapely.union_all(self.parts), -MAST)
+        inner = shapely.buffer(shapely.union_all(self.parts), -SIDE)
         if inner.is_empty:
             return x, y
         return tuple(shapely.get_coordinates(shapely.shortest_line(inner, shapely.Point(x, y)))[0].tolist())
+
+
+def hung(wire):
+    """Whether what holds a lamp is a wire, not an arm or its own pole."""
+    return bool(wire and wire[1])
 
 
 def heads(points):
@@ -332,16 +402,16 @@ def beside(a, b):
 
 def joined(lamps, streets):
     """The lamps with one wire for those that hang on wires next to each other, where `row` finds one for them."""
-    hung = [i for i, lamp in enumerate(lamps) if lamp[2]]
-    if len(hung) < 2:
+    on_wire = [i for i, lamp in enumerate(lamps) if hung(lamp[2])]
+    if len(on_wire) < 2:
         return lamps
-    pairs = [(a, b) for a, b in cKDTree([lamps[i][:2] for i in hung]).query_pairs(2 * WIRE)
-             if beside(lamps[hung[a]], lamps[hung[b]]) or lamps[hung[a]][3] is not None and lamps[hung[a]][3] == lamps[hung[b]][3]]
+    pairs = [(a, b) for a, b in cKDTree([lamps[i][:2] for i in on_wire]).query_pairs(2 * WIRE)
+             if beside(lamps[on_wire[a]], lamps[on_wire[b]]) or lamps[on_wire[a]][3] is not None and lamps[on_wire[a]][3] == lamps[on_wire[b]][3]]
     a, b = np.array(pairs, int).reshape(-1, 2).T
-    _, group = connected_components(coo_matrix((np.ones(len(a)), (a, b)), (len(hung), len(hung))), False)
+    _, group = connected_components(coo_matrix((np.ones(len(a)), (a, b)), (len(on_wire), len(on_wire))), False)
     out = dict(enumerate(lamps))
     for g in range(group.max() + 1):
-        members = [hung[k] for k in np.flatnonzero(group == g)]
+        members = [on_wire[k] for k in np.flatnonzero(group == g)]
         names = {lamps[i][3] for i in members}
         if len(members) < 2 or len(names) == 1 and None not in names:
             continue
@@ -354,7 +424,7 @@ def joined(lamps, streets):
 
 
 def places(points, numbers, streets, facing):
-    """The lamps for ewb's lights: (east, north, wire, row), the wire None or as Streets.wire has it, the row the same
+    """The lamps for ewb's lights: (east, north, wire, row), the wire None or as Streets.wire or Streets.arm has it, the row the same
     for the lamps on one wire, or None. `facing(e, n)` is the direction square to the street there, a unit vector, or
     None without one."""
     masts, found = defaultdict(list), []
@@ -364,8 +434,8 @@ def places(points, numbers, streets, facing):
     single = []
     for number, lights in masts.items():
         lamps, way = heads(np.array(lights))
-        if way and (hung := row(lamps, way, streets, facing)):
-            found += [(*lamp, number) for lamp in hung]
+        if way and (on_one := row(lamps, way, streets, facing)):
+            found += [(*lamp, number) for lamp in on_one]
         else:
             single += lamps
     # after the rows, so that of a single lamp and one on a wire close together the single one goes
@@ -377,9 +447,7 @@ def places(points, numbers, streets, facing):
             if mast or other or ahead + behind > NARROW:
                 wire = None
         if 0 < depth <= HUNG and not wire:
-            # onto the sidewalk, but not into a wall that stands at the edge
-            step = 1 + streets.mast / depth
-            at = streets.off_walls((at[0] + (edge[0] - at[0]) * step, at[1] + (edge[1] - at[1]) * step)) or at
+            wire = streets.arm(at, depth, edge)
         found.append((*at, wire, None))
     kept = merged([lamp[:2] for lamp in found]) if found else []
     lamps = [lamp for lamp, keep in zip(found, kept) if keep or lamp[3] is not None]
@@ -402,11 +470,12 @@ def net():
     return lamps
 
 
-def shares(points):
+def shares(points, heights):
     """How much of a lamp's usual light each gives: less where there are others round it, as where many hang close
     together each is weaker. A guess, for a street about as bright as where they are a usual 25 m apart."""
-    others = [np.maximum(0, 1 - np.hypot(*(points[near] - p).T) / CROWD).sum() for p, near in
-              zip(points, cKDTree(points).query_ball_point(points, CROWD))]
+    crowd = CROWD * heights   # the higher a lamp, the further its light
+    others = [np.maximum(0, 1 - np.hypot(*(points[near] - p).T) / reach).sum() for p, reach, near in
+              zip(points, crowd, cKDTree(points).query_ball_point(points, crowd))]
     return np.minimum(1, ALONE / np.array(others))
 
 
@@ -414,3 +483,20 @@ def missing(known, points):
     """Of the lamps `known` (east, north, ...), those without one of ewb's lights within KNOWN."""
     far = cKDTree(points).query([k[:2] for k in known])[0] if known else []
     return [k for k, d in zip(known, far) if d > KNOWN]
+
+
+def likely(points, kinds, heights):
+    """The height of each of the lamps (n, 2): its own of `heights`, or where that is NaN the median of the ALIKE_LAMPS
+    nearest of its kind within STREET if there are two, else that of its kind, or of all if none of its kind has one."""
+    out, known = heights.copy(), np.isfinite(heights)
+    for kind in np.unique(kinds):
+        own = kinds == kind
+        seen, rest = np.flatnonzero(own & known), np.flatnonzero(own & ~known)
+        if not len(seen):
+            seen = np.flatnonzero(known)
+        _, near = cKDTree(points[seen]).query(points[rest], ALIKE_LAMPS, distance_upper_bound=STREET)
+        around = np.append(heights[seen], np.nan)[near]   # what isn't there has the number after the last
+        enough = np.isfinite(around).sum(1) >= 2
+        out[rest] = np.median(heights[seen])
+        out[rest[enough]] = np.nanmedian(around[enough], axis=1)
+    return out
