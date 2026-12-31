@@ -9,6 +9,7 @@ on:
       - .github/workflows/pages.yml
       - flake.nix
       - flake.lock
+      - nix/node-modules.nix
       - package.json
       - package-lock.json
       - docs/data-sources.md
@@ -265,7 +266,7 @@ jobs:
           path: |
             .tile-cache
             public
-          key: tiles-${{ hashFiles('tiles/**', 'build/**', 'flake.nix', 'flake.lock', 'package.json', 'package-lock.json', '.github/workflows/pages.yml') }}
+          key: tiles-${{ hashFiles('tiles/**', 'build/**', 'flake.nix', 'flake.lock', 'nix/node-modules.nix', 'package.json', 'package-lock.json', '.github/workflows/pages.yml') }}
           restore-keys: tiles-
       - name: Link npm modules and use the flake's Node for the rest of the job
         shell: bash   # with pipefail, so that a failure isn't lost in the pipe

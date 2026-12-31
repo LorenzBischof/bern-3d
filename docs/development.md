@@ -64,6 +64,8 @@ Run `sh build/page.sh public local` again for changes to HTML, textures, the tre
 node_modules/.bin/esbuild viewer/main.js --bundle --format=esm --outfile=public/local/app.js --watch
 ```
 
+Several worktrees on one machine can share finished builds and `tiles/made/` through the Nix store: [shared-builds.md](shared-builds.md).
+
 The build keeps the tiles it makes in `~/.cache/bern-3d/tiles` (`BERN3D_TILE_CACHE`, up to some
 2.5 GB) and takes a tile from there when neither what is in its square nor the code that makes its content has changed
 (`build/reuse.mjs`): after a change to a few squares it makes only their tiles, while a change to

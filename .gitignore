@@ -1,8 +1,9 @@
 node_modules/
 /public*/
+/made-snapshot
 __pycache__/
-# made by source/make.py
-/tiles/made/
+# made by source/make.py, or a link to a snapshot (docs/shared-builds.md)
+/tiles/made
 # feedback/, never to be published
 *.pem
 .dev.vars*

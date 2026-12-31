@@ -1,0 +1,69 @@
+#!/bin/sh
+# Builds of the city that the worktrees of a machine share through the Nix store (docs/shared-builds.md).
+set -eu
+usage='usage: tools/shared build OUT [--area=E-N,...] [NIX_BUILD_OPTION...]
+         the city, or these squares of 1 km, with the page; OUT is a folder, seen from the root of the worktree, new or made by this
+       tools/shared snapshot
+         puts tiles/made/ in the store as it is now, and says where, for other worktrees
+       tools/shared use /nix/store/...-bern-made
+         takes a snapshot as tiles/made'
+fail() { echo "$1" >&2; exit "${2:-1}"; }
+cd "$(dirname "$0")/.."
+made=tiles/made
+
+# The data can be older than the scripts here. Building with it is allowed, as with build/build.mjs, but never silent.
+fresh() {
+  if ! stale=$(python3 source/make.py --stale --same-timetable); then
+    echo 'warning: could not check whether tiles/made fits this checkout' >&2
+  elif [ "$stale" != 'nothing to make' ]; then
+    echo "warning: the scripts here would make these layers of tiles/made again: $stale (docs/shared-builds.md)" >&2
+  fi
+}
+
+# Where tiles/made is in the store. The content names it, so what is there already is found again.
+stored() {
+  test -f "$made/index.json" || fail 'No tiles/made: download it, make it or use a snapshot (docs/shared-builds.md)'
+  [ -L "$made" ] || { nix store add --name bern-made "$made"; return; }
+  path=$(readlink -f "$made")
+  case "$path" in /nix/store/*) echo "$path" ;; *) fail "tiles/made links to $path, which can change: use a snapshot (docs/shared-builds.md)" ;; esac
+}
+
+[ $# -gt 0 ] || fail "$usage" 2
+command=$1
+shift
+case "$command" in
+  snapshot)
+    [ $# = 0 ] || fail "$usage" 2
+    path=$(stored)
+    fresh
+    nix build "$path" -o made-snapshot
+    echo "$path"
+    ;;
+  use)
+    case "${1:-}" in /nix/store/*-bern-made) ;; *) fail "$usage" 2 ;; esac
+    if [ -e "$made" ] && [ ! -L "$made" ]; then fail 'tiles/made is a folder of its own here: move it away first'; fi
+    nix build "$1" -o "$made"
+    fresh
+    ;;
+  build)
+    case "${1:-}" in ''|-*) fail "$usage" 2 ;; esac
+    out=$1 area=
+    shift
+    case "${1:-}" in --area=?*) area=${1#--area=}; shift ;; --area*) fail "$usage" 2 ;; esac
+    # .tiles is this build's claim on the tiles in the store, and is removed with the folder
+    if [ -e "$out" ] && [ ! -L "$out/.tiles" ] && [ -n "$(ls -A "$out")" ]; then
+      fail "$out has files in it that are not from tools/shared: give a new or empty folder"
+    fi
+    test -x node_modules/.bin/esbuild || fail 'Run nix develop or npm ci first, for the page'
+    path=$(stored)
+    fresh
+    mkdir -p "$out"
+    nix build -f nix/city.nix --argstr made "$path" --argstr area "$area" -o "$out/.tiles" "$@"
+    # The tiles are links, and the page and what else is written there this worktree's own.
+    tiles=$(readlink "$out/.tiles") || fail "nix build left no $out/.tiles"
+    find "$out/" -mindepth 1 -maxdepth 1 -type l ! -name .tiles -exec rm {} +
+    ln -s "$tiles"/* "$out/"
+    sh build/page.sh "$out" local
+    ;;
+  *) fail "$usage" 2 ;;
+esac

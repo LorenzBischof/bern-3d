@@ -7,13 +7,7 @@
     let
       forAllSystems = f: nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ]
         (system: f nixpkgs.legacyPackages.${system});
-      nodeModules = pkgs: pkgs.importNpmLock.buildNodeModules {
-        npmRoot = pkgs.lib.fileset.toSource {
-          root = ./.;
-          fileset = pkgs.lib.fileset.unions [ ./package.json ./package-lock.json ];
-        };
-        inherit (pkgs) nodejs;
-      };
+      nodeModules = import ./nix/node-modules.nix;
     in
     {
       # nix run [. -- [--all] [PORT]]: build two squares of the old town, or the whole city, and serve them

@@ -9,6 +9,7 @@ on:
       - docs/embedding.md
       - feedback/**
       - flake.*
+      - nix/node-modules.nix
       - package*.json
       - source/*.py
       - tools/**
@@ -20,6 +21,7 @@ on:
       - docs/embedding.md
       - feedback/**
       - flake.*
+      - nix/node-modules.nix
       - package*.json
       - source/*.py
       - tools/**
@@ -46,6 +48,7 @@ jobs:
             /build/
             /docs/embedding.md
             /feedback/
+            /nix/
             /source/*.py
             /tiles/index.json
             /tools/
