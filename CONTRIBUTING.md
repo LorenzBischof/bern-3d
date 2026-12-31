@@ -2,7 +2,7 @@
 
 ## Something is wrong in the city
 
-Use **Copy view link** on the map and paste the link into an issue, or name the street and what stands there. Say what it should
+Use **Feedback** on the map, which needs no account, or **Share** and paste the link into an issue. Say what it should
 look like; a photo of your own helps. If the mistake is in the source (a crossing missing in
 OpenStreetMap, say), it is best corrected there, and comes here with the next update of the data.
 
