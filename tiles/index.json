@@ -922,6 +922,22 @@
    "all": {"basketswing": 6, "billboard": 20, "column": 12, "flagpole": 4, "lift_gate": 6, "poster_box": 7, "street_cabinet": 45, "swing": 18, "table_tennis": 149}
   }
  },
+ "street-lamps": {
+  "sources": {
+   "swissSURFACE3D (2023)": {
+    "url": "https://www.swisstopo.admin.ch/en/height-model-swisssurface3d",
+    "licence": "swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices"
+   },
+   "Energie Wasser Bern (where to look)": {
+    "url": "https://www.ewb.ch/angebot/aues-fuer-baern/oeffentliche-beleuchtung/defekte-beleuchtung-melden.php",
+    "licence": "© Energie Wasser Bern (ewb): the lights on its map for reporting a broken one, for which it names no terms of use"
+   }
+  },
+  "beside": "2598-1195 to 2601-1196",
+  "squares": {
+   "all": {"heads": 1923}
+  }
+ },
  "survey": {
   "sources": {
    "Cadastral survey (amtliche Vermessung)": {
