@@ -15,6 +15,7 @@ from swissdata import to_wgs84
 # source/make.py, for those that read tiles/made/.
 STEPS = [('survey', 'survey.py'), ('crossings', 'swisscrossings.py --bfs 351'), ('markings', 'bernmarkings.py --bfs 351'),
          ('stairs', 'swissstairs.py'), ('sports', 'swisssports.py'), ('platforms', 'swissplatforms.py'), ('shelters', 'bernshelters.py'),
+         ('covered-stairs', 'covered_stairs.py'),
          (None, 'make.py'),
          ('signal-masts', 'bernsignals.py'), ('street-items', 'scanitems.py'), ('street-lamps', 'scanlamps.py'), ('bridges', 'scanbridges.py'),
          ('mast-places', 'swissmasts.py'), ('fountains', 'swissfountains.py --bfs 351'),

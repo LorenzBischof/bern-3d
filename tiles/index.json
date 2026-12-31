@@ -35,6 +35,28 @@
    "all": {"decks": 232, "decks with a railing": 182, "railings": 688, "m of railings": 15263, "m not seen": 2974, "chains": 4}
   }
  },
+ "covered-stairs": {
+  "sources": {
+   "Cadastral survey (stairs)": {
+    "url": "https://geofiles.be.ch/geoportal/pub/download/MOPUBE/mopube.gpkg.zip",
+    "licence": "Amtliche Vermessung vereinfacht © Amt für Geoinformation des Kantons Bern. Free use, private and commercial, and reproduction with the source named; whoever gets it is bound by the same terms. https://geofiles.be.ch/internet/geo/geodaten/agi-dv-nutzungsbedingungen-de.pdf (2026-01-20)"
+   },
+   "3D-Stadtmodell der Stadt Bern, Unterstände": {
+    "url": "https://map.bern.ch/geoportal/#/produkt/3D_Stadtmodell",
+    "licence": "Geodaten Stadt Bern: Freie Nutzung. Quellenangabe ist Pflicht (free use, the source must be named)"
+   },
+   "swissSURFACE3D (the ground at their foot)": {
+    "url": "https://www.swisstopo.admin.ch/en/height-model-swisssurface3d",
+    "licence": "swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices"
+   }
+  },
+  "file": "covered-stairs.json",
+  "about": "roofs that run down over a stair: source/covered_stairs.py says what a row has",
+  "beside": "2598-1195 to 2601-1196",
+  "squares": {
+
+  }
+ },
  "crossings": {
   "sources": {
    "OpenStreetMap": {
