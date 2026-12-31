@@ -25,9 +25,16 @@ LAYER = SERVER.format('StadtBern_Gebaeude_2023')
 COVERED = 0.4   # the share of a building's plan
 ROOF = 0.05     # the part of a normal that is up, from which a face is a roof's: a spire's or a mansard's is steep
 UPWARDS = 0.5   # a roof faces up if from above it at least this part of what is seen from below is: below an eave the view is free too
-# 64 directions spread evenly from 30 degrees below level to straight up: from inside, the slab closes what is below
-_z, _turn = np.linspace(-0.5, 1, 64), np.pi * (1 + 5 ** 0.5) * np.arange(64)
-DIRECTIONS = np.stack([np.cos(_turn) * np.sqrt(1 - _z ** 2), np.sin(_turn) * np.sqrt(1 - _z ** 2), _z], 1).astype(np.float32)
+
+
+def spread(lowest, count):
+    """`count` directions spread evenly over the sphere, but for those whose part that is up is under `lowest`."""
+    z, turn = np.linspace(lowest, 1, count), np.pi * (1 + 5 ** 0.5) * np.arange(count)
+    return np.stack([np.cos(turn) * np.sqrt(1 - z ** 2), np.sin(turn) * np.sqrt(1 - z ** 2), z], 1).astype(np.float32)
+
+
+# from 30 degrees below level to straight up: from inside, the slab closes what is below
+DIRECTIONS = spread(-0.5, 64)
 # where on a triangle to look from, as a part of it may be hidden: its middle, and 50 and 85% of the way to each corner
 PLACES = np.concatenate([np.full((1, 3), 1 / 3), *(np.eye(3) * s + (1 - s) / 3 for s in (0.5, 0.85))])
 SOURCE = {
@@ -51,19 +58,19 @@ def normals(tris):
     return n / np.maximum(np.linalg.norm(n, axis=1), 1e-12)[:, None]
 
 
-def seen(tris):
+def seen(tris, directions=DIRECTIONS):
     """For each triangle and either side of it, the one it is wound to and the other, how much of the sky and the
-    surroundings is seen from it past the building: the share of the DIRECTIONS on that side, where on it that is most."""
+    surroundings is seen from it past the building: the share of the `directions` on that side, where on it that is most."""
     n = normals(tris)
     middle, scene = tris.mean((0, 1)), EmbreeScene()   # in m from the middle, as Embree takes 32-bit floats
     TriangleMesh(scene, (tris - middle).astype(np.float32))
-    ahead, share = n @ DIRECTIONS.T, np.zeros((len(tris), 2))
+    ahead, share = n @ directions.T, np.zeros((len(tris), 2))
     for k, side in enumerate((1, -1)):
         t, d = np.nonzero(side * ahead > 0.05)
         rays = np.maximum(np.bincount(t, minlength=len(tris)), 1)
         for place in PLACES:
             start = (place @ tris - middle + side * 0.01 * n)[t]
-            free = scene.run(start.astype(np.float32), DIRECTIONS[d], query='OCCLUDED') == -1
+            free = scene.run(start.astype(np.float32), directions[d], query='OCCLUDED') == -1
             share[:, k] = np.maximum(share[:, k], np.bincount(t, free, len(tris)) / rays)
     return share
 

@@ -19,6 +19,7 @@ cadastral survey has the bridge, or the street on it, the outline is the survey'
 them too. Their railings are streetfurniture.py's."""
 import hashlib, math, sys
 from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 import shapely
@@ -26,6 +27,7 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
+from citybuildings import once, seen, spread
 from pack import pack
 from city_ground import Ground
 from i3s import SERVER, features
@@ -38,6 +40,8 @@ import under_bridges
 from swissdata import MADE, read_index, write_index
 
 LAYER = SERVER.format('StadtBern_Kunstbauten')
+ALL_ROUND = spread(-1, 128)   # directions: a bridge is seen from below too
+SEEN = 0.1        # the share of them from which a face's side is seen: a few find a crack between the parts of a closed box
 DECK_AREA = 20    # m²: the least of a deck made from the scan
 DECK_WIDTH = 2    # m: nor narrower, unless the survey has it (the scan's bridge points on a railing beside the city's deck)
 DECK_DEPTH = 1.0  # m from a deck's top to its underside (a guess: the scan sees only the top)
@@ -81,6 +85,14 @@ def structures(layer=LAYER, cached='bern-kunstbauten'):
     for fid, _, triangles in found:
         out[fid] += [tuple(map(tuple, t)) for t in triangles.tolist()]
     return version, out
+
+
+def seen_sides(triangles):
+    """The triangles once each, wound to the side they are seen from, those that are seen from both sides both ways: the layer is made to be
+    drawn from both, some of its parts are wound inwards, and the bars of many railings are open boxes. Those seen from nowhere stay as they are."""
+    tris = once(np.array(triangles))
+    front, back = (seen(tris, ALL_ROUND) > SEEN).T
+    return np.concatenate([tris[front | ~back], tris[back][:, ::-1]])
 
 
 def surfaces(triangles):
@@ -316,6 +328,8 @@ def main():
     if len(sys.argv) != 1:
         sys.exit(__doc__)
     version, found = structures()
+    with ProcessPoolExecutor() as pool:
+        found = dict(zip(found, pool.map(seen_sides, found.values())))
     sheets = sorted(tuple(map(int, k.split('-'))) for k in read_index()['ground']['squares'])
     decks = scan_decks(found.values(), sheets, bridges.Paved(bridges.found()))
     print(f'swissSURFACE3D: {len(decks)} decks the city\'s model doesn\'t have, {sum(len(d) for d, *_ in decks)} triangles', file=sys.stderr)

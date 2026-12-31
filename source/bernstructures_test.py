@@ -6,7 +6,8 @@ import shapely
 import shapely.affinity
 
 import bernstructures
-from bernstructures import joined, straight, surveyed
+from bernstructures import joined, seen_sides, straight, surveyed
+from citybuildings_test import facing, house
 
 
 def survey(**kinds):
@@ -16,6 +17,19 @@ def survey(**kinds):
             if (layer == 'SOSF') == (kind == 'Bruecke_Passerelle'):
                 yield kind, [shapely.get_coordinates(area).tolist()]
     return mock.patch.multiple(bernstructures, survey_objects=objects), mock.patch('under_bridges.survey_objects', objects)
+
+
+class SeenSides(unittest.TestCase):
+    def test_a_closed_box_is_wound_outwards(self):
+        box = house(eave=0)
+        wrong = box.copy()
+        wrong[::3] = wrong[::3, ::-1]
+        self.assertEqual(facing(seen_sides(np.concatenate([wrong, box]))), facing(box))
+
+    def test_a_railings_bar_without_sides_is_drawn_both_ways(self):
+        bar = house(eave=0)[8:] * (1, 0.01, 0.1 / 6) + (0, 0, 500)   # a bottom and a top, 10 cm apart
+        for given in (bar, bar[:, ::-1]):
+            self.assertEqual(facing(seen_sides(given)), facing(bar) | facing(bar[:, ::-1]))
 
 
 class Outlines(unittest.TestCase):
