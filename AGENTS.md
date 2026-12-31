@@ -113,6 +113,8 @@ moves.
 - Tree impostors keep their three views blended, each shifted by its depth, for as
   long as a tree is more than a few pixels high (`SINGLE_FROM` in viewer/trees.js).
   With one view, or without the shift, trees jump one by one as the camera turns or tilts.
+  Check a change to them with tools/tree-changes.mjs. Their cost far off is in the triangles
+  of each tree more than in the views it reads.
 - Keep camera motion smooth ahead of live simulation: while the camera moves,
   defer non-camera work only when frames are actually under load (`DEFER_STEP_S`
   in viewer/transit.js, post-preview `parseQueue.maxJobs` in viewer/city.js) so

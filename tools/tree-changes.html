@@ -1,0 +1,203 @@
+<!doctype html>
+<!-- The page of tools/tree-changes.mjs: a small wood drawn by viewer/trees.js as the map draws it, and
+     again with every tree as its 3D model, from cameras that move in small steps. -->
+<script type="importmap">{"imports": {"three": "/three/build/three.module.js", "three/addons/": "/three/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { createTrees } from '/viewer/trees.js';
+
+const KINDS = ['broad', 'oak', 'slender', 'small', 'spruce', 'pine'];
+const HEIGHT = 20;      // m, a usual tree of the wood
+const FOCAL = 1930;     // px, that of a phone's screen held upright: 1800 px high, 50 degrees
+const JITTER = [[-0.25, -0.25], [0.25, 0.25]];   // px: their mean has little noise
+const BLOCK = 4, PATCH = 4;   // px a block, the mean of its pixels; blocks a patch, of 16 px
+const WIDE = 42;       // m, the wood with some room
+// a linear value as the screen shows it
+const SCREEN = Float32Array.from({ length: 256 }, (_, v) => 255 * (v < 0.8 ? 12.92 * v / 255 : 1.055 * (v / 255) ** (1 / 2.4) - 0.055));
+let SIZE, N, target, px;   // px and blocks, the picture: as large as the wood is in it, and a patch around it
+
+const renderer = new THREE.WebGLRenderer();
+
+// The wood: all kinds, on a slope and as dense as the city's, crowns overlapping, of differing height and turn.
+// No larger than the picture needs: nearly all the time goes into its 3D models.
+const SIDE = 6, SPACING = 6, SLOPE = 0.3;
+function wood() {
+  const count = SIDE ** 2, view = new DataView(new ArrayBuffer(12 * count));
+  for (let t = 0; t < count; t++) {
+    const place = (n, k) => 100 + SPACING * (n - (SIDE - 1) / 2) + (t * k) % 5 * 0.5, north = place(Math.floor(t / SIDE), 3), at = 12 * t;
+    view.setUint16(at, Math.round(10 * place(t % SIDE, 7)), true);
+    view.setUint16(at + 2, Math.round(10 * north), true);
+    view.setUint16(at + 4, Math.round(100 * (50 + SLOPE * (north - 100))), true);
+    view.setUint16(at + 6, 100 * HEIGHT * (0.8 + 0.4 * ((t * 7) % 16) / 16), true);
+    view.setUint8(at + 8, 42);
+    view.setUint8(at + 9, (t * 5 + (t >> 3)) % KINDS.length);
+    view.setUint8(at + 10, 7 * t + 1);
+    view.setUint8(at + 11, 1);
+  }
+  const list = { version: 3, kinds: KINDS, files: [{ file: URL.createObjectURL(new Blob([view])), squares: [[0, 0, -50, count]] }] };
+  return URL.createObjectURL(new Blob([JSON.stringify(list)]));
+}
+
+const camera = new THREE.PerspectiveCamera(50, 1, 5, 20000);
+function resize(far) {
+  const size = Math.min(512, (Math.ceil(WIDE / (far * HEIGHT) * FOCAL / (BLOCK * PATCH)) + 2) * BLOCK * PATCH);
+  if (size === SIZE) return;
+  SIZE = size;
+  N = SIZE / BLOCK;
+  px = new Uint8Array(4 * SIZE * SIZE);
+  target?.dispose();
+  target = new THREE.WebGLRenderTarget(SIZE, SIZE, { samples: 0 });
+  renderer.setSize(SIZE, SIZE);
+  camera.fov = 2 * Math.atan(SIZE / 2 / FOCAL) * 180 / Math.PI;
+  camera.updateProjectionMatrix();
+}
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+// each tree's number in the picture's alpha, from its place in the wood, to see which stands in front of which
+function extend(shader) {
+  shader.vertexShader = shader.vertexShader.replace('void main() {', `flat varying float vId;
+    void main() { vec2 place = floor((vec2(treeFoot.x, -treeFoot.z) - 100.0) / ${SPACING}.0 + ${SIDE / 2}.0); vId = (1.0 + place.x + ${SIDE}.0 * place.y) / 255.0;`);
+  shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nflat varying float vId;')
+    .replace(/}\s*$/, 'gl_FragColor.a = vId;\n}');
+}
+async function scene(reach) {
+  const trees = createTrees({ url: wood(), modelsUrl: new URL('/models/', location.href).href, renderer, extend, shade: () => {},
+    frame: new THREE.Matrix4().set(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1) });
+  await trees.loaded;
+  if (reach) trees.setModelReach(reach);
+  const all = new THREE.Scene(), sun = new THREE.DirectionalLight('#fff3df', 3);
+  sun.position.set(0.76, 0.5, 0.64);
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(40000, 40000).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: '#8b8f78' }));
+  all.add(trees.group, ground, new THREE.HemisphereLight('#a9bdd6', '#3a3a30', 2), sun);
+  const settle = async () => {
+    for (const until = performance.now() + 60000; trees.update(camera) || trees.loading;) {
+      if (performance.now() > until) throw new Error('the trees never came to rest');
+      await pause(0);
+    }
+  };
+  // the blocks' mean colour, 3 a block, and the pixels in which each tree is seen
+  const draw = async () => {
+    await settle();
+    const colours = new Float32Array(3 * N * N), areas = new Float32Array(SIDE ** 2), { view } = camera, x0 = view?.enabled ? view.offsetX : 0;
+    for (const [x, y] of JITTER) {
+      camera.setViewOffset(SIZE, SIZE, x0 + x, y, SIZE, SIZE);
+      renderer.setRenderTarget(target);
+      renderer.render(all, camera);
+      renderer.readRenderTargetPixels(target, 0, 0, SIZE, SIZE, px);
+      for (let i = 0; i < SIZE * SIZE; i++) {
+        const b = 3 * (Math.floor(i / SIZE / BLOCK) * N + Math.floor(i % SIZE / BLOCK));
+        for (let c = 0; c < 3; c++) colours[b + c] += SCREEN[px[4 * i + c]] / (BLOCK * BLOCK * JITTER.length);
+        const tree = px[4 * i + 3] - 1;
+        if (tree < areas.length) areas[tree] += 1 / JITTER.length;
+      }
+    }
+    camera.setViewOffset(SIZE, SIZE, x0, 0, SIZE, SIZE);
+    if (!areas.some(Boolean)) throw new Error('no tree is seen, or extend() no longer fits the shaders');
+    return { colours, areas };
+  };
+  return draw;
+}
+
+// The camera's way: `s` of 0 to 1, from `far` tree heights away. All look at the wood's middle; a pan keeps its
+// direction, and the picture is shifted instead, so that the wood stays where it is in it.
+const RAD = Math.PI / 180, STEPS = 32;
+const WAYS = {
+  turn: (s, far) => ({ round: 10 + 8 * s, up: 42, far }),
+  tilt: (s, far) => ({ round: 35, up: 30 + 8 * s, far }),
+  'tilt from above': (s, far) => ({ round: 35, up: 89 - 8 * s, far }),
+  pan: (s, far) => ({ round: 35, up: 42, far, aside: 8 * RAD * (s - 0.5) }),
+  zoom: (s, far) => ({ round: 35, up: 42, far: far * 1.25 ** s }),
+};
+function look({ round, up, far, aside = 0 }) {
+  const middle = new THREE.Vector3(100, HEIGHT / 2, -100), away = far * HEIGHT;
+  camera.clearViewOffset();
+  camera.position.set(Math.cos(up * RAD) * Math.sin(round * RAD), Math.sin(up * RAD), Math.cos(up * RAD) * Math.cos(round * RAD)).multiplyScalar(away).add(middle);
+  camera.lookAt(middle);
+  if (aside) {
+    const x = Math.tan(aside) * away;
+    camera.position.addScaledVector(new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion), x);
+    camera.setViewOffset(SIZE, SIZE, -x / away * FOCAL, 0, SIZE, SIZE);
+  }
+  camera.updateMatrixWorld();
+}
+
+function picture(blocks) {
+  const c = new OffscreenCanvas(N, N), g = c.getContext('2d'), image = g.createImageData(N, N);
+  for (let i = 0; i < N * N; i++) {
+    const to = 4 * ((N - 1 - Math.floor(i / N)) * N + i % N);
+    for (let k = 0; k < 3; k++) image.data[to + k] = blocks[3 * i + k];
+    image.data[to + 3] = 255;
+  }
+  g.putImageData(image, 0, 0);
+  const big = new OffscreenCanvas(SIZE, SIZE), b = big.getContext('2d');
+  b.imageSmoothingEnabled = false;
+  b.drawImage(c, 0, 0, SIZE, SIZE);
+  return big;
+}
+async function sideBySide(pictures, { x, y }) {
+  const c = new OffscreenCanvas(SIZE * pictures.length, SIZE), g = c.getContext('2d');
+  g.strokeStyle = 'red';
+  pictures.forEach((p, i) => {
+    g.drawImage(picture(p), SIZE * i, 0);
+    g.strokeRect(SIZE * i + (x - 0.5) * BLOCK * PATCH, (y - 0.5) * BLOCK * PATCH, 2 * BLOCK * PATCH, 2 * BLOCK * PATCH);
+  });
+  const bytes = new Uint8Array(await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer());
+  let text = '';
+  for (const b of bytes) text += String.fromCharCode(b);
+  return btoa(text);
+}
+
+// What the trees do in each step that their 3D models don't, a patch at a time. `jump`: how much more a patch
+// changes in one step than it does in its usual one along the way; `off`: how far the trees are from their models.
+let scenes;
+window.run = async (way, far, { from, swap, least, out }) => {
+  resize(far);
+  look(WAYS[way](0, far));
+  scenes ??= [await scene(), await scene(10000)];
+  const [seen, models] = scenes, patches = N / PATCH, moves = [];
+  let before = null, worst = { jump: 0 }, off = 0;
+  const kept = [], fronts = [];
+  for (let s = 0; s <= STEPS; s++) {
+    look(WAYS[way](s / STEPS, far));
+    const a = await seen(), m = await models(), e = a.colours.map((v, i) => v - m.colours[i]);
+    for (const v of e) off += Math.abs(v) / e.length / (STEPS + 1);
+    if (before) {
+      const step = new Float32Array(patches * patches);
+      for (let i = 0; i < N * N; i++) {
+        const p = Math.floor(i / N / PATCH) * patches + Math.floor(i % N / PATCH);
+        for (let c = 0; c < 3; c++) step[p] += Math.abs(e[3 * i + c] - before[3 * i + c]) / (3 * PATCH * PATCH);
+      }
+      moves.push(step);
+    }
+    before = e;
+    fronts.push(a.areas.map((v, i) => v - m.areas[i]));
+    kept.push([a.colours, m.colours]);
+  }
+  let jumps = 0;
+  for (let p = 0; p < patches * patches; p++) {
+    // at the picture's edge trees come in and go out
+    if (Math.min(p % patches, Math.floor(p / patches)) === 0 || Math.max(p % patches, Math.floor(p / patches)) === patches - 1) continue;
+    const usual = moves.map((step) => step[p]).sort((a, b) => a - b)[STEPS / 2];
+    moves.forEach((step, s) => {
+      const jump = step[p] - usual;
+      if (jump > from) jumps++;
+      if (jump > worst.jump) worst = { jump, step: s + 1, x: p % patches, y: patches - 1 - Math.floor(p / patches) };
+    });
+  }
+  // a tree that another covers all at once: how much more of it goes or comes in a step than in its usual one, as a
+  // share of a tree's picture
+  const whole = (HEIGHT * 0.6 / (far * HEIGHT) * FOCAL) ** 2;
+  let order = 0, swaps = 0;
+  for (let id = 0; id < SIDE ** 2; id++) {
+    const steps = fronts.slice(1).map((f, s) => Math.abs(f[id] - fronts[s][id]) / whole);
+    const usual = [...steps].sort((a, b) => a - b)[STEPS / 2];
+    for (const step of steps) {
+      order = Math.max(order, step - usual);
+      if (step - usual > swap && (step - usual) * whole > least) swaps++;
+    }
+  }
+  if (out && worst.step) worst.picture = await sideBySide([kept[worst.step - 1][0], kept[worst.step][0], kept[worst.step][1]], worst);
+  return { worst, jumps, off, order, swaps };
+};
+window.ways = Object.keys(WAYS);
+document.title = 'ready';
+</script>

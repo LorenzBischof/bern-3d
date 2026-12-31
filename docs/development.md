@@ -110,6 +110,14 @@ says what it checks); CI runs it after each build:
 nix develop -c node tools/smoke.mjs public
 ```
 
+`tools/tree-changes.mjs` finds trees that visibly change as the camera turns, tilts, pans or zooms. Run it after any
+change to how trees are drawn, above all to make them faster. All of it takes long in software; `--quick` or `--way`
+and `--far` take less:
+
+```sh
+nix develop -c node tools/tree-changes.mjs --quick
+```
+
 To test motion after a shot, add `--frames=90`. Each of five runs draws that many frames at
 normal browser pacing, standing still, panning sideways, turning 90 degrees, then zooming in eightfold and out again
 (within the controls' limits). Damping stays on and tiles stream throughout. The report includes
