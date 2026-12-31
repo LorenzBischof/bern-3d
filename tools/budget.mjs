@@ -146,11 +146,12 @@ function compare(base, head) {
   const failures = [], warnings = [], rows = [];
   const cell = (where, { name, min, show }, a, b) => {
     const grown = b - a > min ? b / a : 1;
-    const text = `${where}: ${name.toLowerCase()} from ${show(a)} to ${show(b)}`;
+    const percent = Math.round((b / a - 1) * 100);
+    const to = `${show(b)} (${percent > 0 ? '+' : ''}${percent}%)`;
+    const text = `${where}: ${name.toLowerCase()} from ${show(a)} to ${to}`;
     if (grown >= FAIL) failures.push(text);
     else if (grown >= WARN) warnings.push(text);
-    const percent = Math.round((b / a - 1) * 100);
-    return `${show(b)}${percent ? ` (${percent > 0 ? '+' : ''}${percent}%)` : ''}`;
+    return percent ? `**${to}**` : to;
   };
   const table = (first, measures) => rows.push('', `| ${[first, ...Object.values(measures).map((m) => m.name)].join(' | ')} |`,
     `|---|${Object.keys(measures).map(() => '--:|').join('')}`);
