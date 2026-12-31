@@ -117,7 +117,13 @@ nix develop -c python3 source/arcades.py
 
 `barriers.py` uses the survey's wall footprints and OpenStreetMap's walls, retaining walls, fences
 and hedges. It checks what the buildings and structures already draw, sits barriers on the ground
-or bridge deck, and colors an existing ground face where it matches a mapped retaining wall.
+or bridge deck, and colors the ground's upright faces along walls.
+
+Each wall is drawn once: by the buildings' model where that has it, else by `barriers.py`, from its foot to the higher ground
+behind it. The ground draws none: it steps up behind the survey's walls, out of sight (`ground_walls.py`). `barriers.py` ends
+with a check for walls that two sources draw just in front of each other, and stops when there are too many; it lists the
+places with most. `nix develop .#data -c python3 source/doubled_walls.py 2600-1199` runs it for some squares.
+
 For new scan measurements, run `nix develop .#data -c python3 source/measure_barriers.py` after
 making the ground, then check the resulting `tiles/barrier-heights.json` into git. A mapped height
 takes priority over a scan measurement. Where both are missing, the layer uses a typical height.
