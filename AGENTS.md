@@ -101,8 +101,8 @@ moves.
 - Paint and other flat markings belong in the ground's triangles or its shader. A
   layer laid over the ground floats or sinks when the ground is made again.
 - Decide how something looks once it is thinner than a pixel: fade it by the share
-  of the pixel it covers (the crossings in viewer/city.js) or leave it out of the
-  coarse squares (thinAway in build/ground.mjs). Otherwise it breaks into dots.
+  of the pixel it covers (the crossings in viewer/city.js) before it is left out of the
+  coarse squares (bakePaint in build/ground.mjs). Otherwise it breaks into dots.
 - Avoid drawing the scene a second time, for reflections or refraction. In a city
   that multiplies the cost of every frame.
 - Compile new materials ahead, on a mesh with the same attributes and instancing as
@@ -163,8 +163,11 @@ cheaper work per object first.
   into them.
 - Keep 3D Tiles `geometricError` ladders balanced in build/ so high-altitude
   views can stay on coarse overview/preview tiles instead of pulling dense detail
-  tiles (build/land.mjs, build/build.mjs). Bake or drop sub-pixel markings and
-  fine surface steps in coarse tiles so their vertices can simplify.
+  tiles (build/land.mjs, build/build.mjs). Drop fine surface steps in coarse tiles so
+  their vertices can simplify.
+- Fade what is thin in the shader before a tile without it takes over (`LINES` in build/ground.mjs), and set
+  cutoffs in pixels, not an object's own sizes (`TENT_FROM` in viewer/trees.js). Tiles go by the page's
+  pixels, two of a sharp screen's each: check with `tools/zoom-changes.mjs --scale=2`.
 - Check zoomed-out views (`above`, `outskirts`) alongside close views (`start`,
   `street`, `tracks`) with `tools/budget.mjs` and fixed distant shots.
 

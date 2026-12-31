@@ -119,6 +119,16 @@ and `--far` take less:
 nix develop -c node tools/tree-changes.mjs --quick
 ```
 
+`tools/zoom-changes.mjs` finds what comes and goes in the city as one zooms out: it draws a view at a few distances as the
+viewer does and in full detail, counts what differs, for the squares and the trees apart, and writes pictures of the worst
+places. Run it before and after a change to what is left out far off, on the same views:
+
+```sh
+nix develop -c node tools/zoom-changes.mjs --serve=public zoom-before --scale=2
+# make the change and build again, then
+nix develop -c node tools/zoom-changes.mjs --serve=public zoom-after --scale=2
+```
+
 To test motion after a shot, add `--frames=90`. Each of five runs draws that many frames at
 normal browser pacing, standing still, panning sideways, turning 90 degrees, then zooming in eightfold and out again
 (within the controls' limits). Damping stays on and tiles stream throughout. The report includes
