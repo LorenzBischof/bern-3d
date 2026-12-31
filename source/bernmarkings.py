@@ -35,6 +35,9 @@ The same rules for every street in the city:
    Where the aerial photo (SWISSIMAGE, 50 cm/px square sheets) shows red
    asphalt paint (RAL 3020, normalie 2.10.10) at nine or more metre samples along a bike lane,
    paint that stretch inside the lane. Bridge gaps of up to six metres between red samples.
+   In streets with trams the lines go by the tracks (on_tracks): with one lane
+   each way the divider is midway between the two tracks, and a line that would lie on a track goes beside its
+   nearer rail, or is left out where that is over 60 cm away. No lane line is painted across a rail.
 3. Never on a sidewalk or island: what reaches onto one is cut off.
 4. Bus stops on the carriageway: a yellow zigzag along the kerb (signal ordinance SSV art. 79a para.
    3, marking 6.21), drawn as the city of Bern's normalie 2.10.21 (revised March 2019) has it: a 15
@@ -85,7 +88,10 @@ from street_paint import PAVED, read_crossings
 from ground_walls import surveyed
 from survey import SOURCE as SURVEY, objects as survey_objects
 from swissbuildings import PHOTO as SQUARE_PHOTO, PHOTO_SIZE as SQUARE_PHOTO_SIZE
+from rail_heights import in_street
 from swissdata import TILES, fetch, read_index, read_png, squares_asked, to_lv95, union, write_index, write_rows
+from tram_tracks import network
+from transit_network import FILE as TRACKS
 from transit_gtfs import SOURCE as TIMETABLE, download, table
 from swisscrossings import LEVELS, MARGIN, PHOTO, ROADS, PX, read_highways
 
@@ -106,6 +112,14 @@ DASH = 3              # m of paint, then GAP m clear (BIKE_GAP for a bike lane)
 GAP, BIKE_GAP = 6, 3
 RED_MIN_RUN = 9       # confirmed metre samples: discard cars and isolated short patches
 RED_CLOSE = 6         # m: bridge a car or its shadow between confirmed red patches
+GAUGE = 1.0           # m between the rails of a tram's track
+RAIL_CLEAR = 0.15     # m from a rail to a line beside it, an estimate
+TRACK_OFF = 0.6       # m: a line further than this from its place beside a track is left out
+TRACK_MIDDLE = 2.0    # m: how far the middle of two tracks may be from the street's (1.75 at most in Bern)
+TRACKS_APART = 2.0, 5.5   # m between the middles of two tracks side by side (just over 4.5 in places)
+ACROSS_TRACK = math.sin(math.radians(20))   # a track that turns no more than this from the road goes along it
+TRACK_BLEND = 11      # m over which the divider comes to the middle of two tracks
+KINK = 0.35           # m aside from one metre to the next: more is not one line
 YIELD_BASE = 0.50     # m: SN 640 850 / SSV 6.13 carriageway yield triangle base
 YIELD_HEIGHT = 0.60   # m: carriageway yield triangle height
 YIELD_GAP = 0.25      # m: gap between carriageway yield triangles
@@ -424,8 +438,9 @@ def lane_values(tags, prefix, n):
 
 def layout(tags):
     """Lane layout of a road way, or None if it has no lane lines or candidate red lanes:
-    dict(n, left, right, bus_lanes, dividers) where `bus_lanes` has length `n` (right->left) and
-    `dividers` has length `n - 1` of (colour, solid) for internal lane boundaries i=1..n-1."""
+    dict(n, left, right, bus_lanes, dividers, each way) where `bus_lanes` has length `n` (right->left) and
+    `dividers` has length `n - 1` of (colour, solid) for internal lane boundaries i=1..n-1;
+    `each way`: whether it is one lane each way."""
     if tags.get('tunnel', 'no') != 'no' or tags.get('lane_markings') == 'no':
         return None
     count = tags.get('lanes', '')
@@ -473,7 +488,8 @@ def layout(tags):
         else:
             solid = False
         dividers.append((colour, solid))
-    return {'n': n, 'left': left, 'right': right, 'bus_lanes': bus_lanes, 'dividers': tuple(dividers)}
+    return {'n': n, 'left': left, 'right': right, 'bus_lanes': bus_lanes, 'dividers': tuple(dividers),
+            'each way': n == 2 and nf == 1}
 
 
 def sections(road, street, n, left, right, within):
@@ -506,7 +522,7 @@ def sections(road, street, n, left, right, within):
                 # A kerb turning out into a junction can still be close to the last
                 # sample. Stop before the resulting lateral kink in the divider.
                 if not run or (np.linalg.norm(edges - run[-1], axis=1).max() < 1.25
-                               and np.max(abs((edges - run[-1]) @ u)) < .35):
+                               and np.max(abs((edges - run[-1]) @ u)) < KINK):
                     run.append(edges)
                     kerbs_run.append(k_edges)
                     at.append(d)
@@ -516,6 +532,55 @@ def sections(road, street, n, left, right, within):
         run, kerbs_run, at = [], [], []
     if len(run) >= 4:
         yield np.array(at), np.array(run), np.array(kerbs_run)
+
+
+def street_tracks():
+    """The middles of the trams' tracks in the street, as lines, where the rails are drawn (swissrails.py)."""
+    nodes, ways, *_ = network()
+    lines = [[nodes[i] for i in ids if i in nodes] for tags, ids in ways.values()
+             if tags.get('railway') == 'tram' and in_street(tags) and tags.get('tunnel') != 'yes']
+    return [shapely.LineString(line) for line in lines if len(line) >= 2]
+
+
+def tracks_across(edges, tracks):
+    """The tracks along a road at each of its cross-sections (sections()), as [[m from the right motor edge, ...],
+    ...] from right to left."""
+    found = [[] for _ in edges]
+    span = edges[:, 1] - edges[:, 0]
+    across = span / np.linalg.norm(span, axis=1)[:, None]
+    # a little past the edges: a track beside them reaches in
+    cuts = shapely.linestrings(np.stack([edges[:, 0] - across, edges[:, 1] + across], axis=1))
+    for t, k in shapely.STRtree(cuts).query(tracks, predicate='intersects').T:
+        for p in shapely.get_coordinates(shapely.intersection(cuts[k], tracks[t])):
+            s = tracks[t].project(shapely.Point(p))
+            a, b = shapely.get_coordinates(shapely.line_interpolate_point(tracks[t], [max(s - 1, 0), s + 1]))
+            if abs((b - a) @ across[k]) <= ACROSS_TRACK * np.linalg.norm(b - a):
+                found[k].append((p - edges[k, 0]) @ across[k])
+    return [sorted(f) for f in found]
+
+
+def on_tracks(place, beside, span, width, middle):
+    """The places of a line (m from the right motor edge, one for each cross-section, `span` m wide) by the tracks
+    there (tracks_across()), NaN where it can't be: with `middle`, midway between two tracks, and never on a track.
+    Each from what is within some metres of it, so that two squares have a line the same."""
+    if middle:
+        off = np.zeros(len(place))
+        for k, tracks in enumerate(beside):
+            tracks = [at for at in tracks if 0 <= at <= span[k]]
+            # at a crossover others lie between the two
+            if tracks and TRACKS_APART[0] <= tracks[-1] - tracks[0] <= TRACKS_APART[1]:
+                between = (tracks[0] + tracks[-1]) / 2 - place[k]
+                off[k] = between if abs(between) <= TRACK_MIDDLE else 0
+        place = place + ndimage.uniform_filter1d(off, TRACK_BLEND, mode='nearest')
+    out = place.copy()
+    reach = GAUGE / 2 + RAIL_CLEAR + width / 2
+    for k, tracks in enumerate(beside):
+        taken = [(at - reach, at + reach) for at in tracks]
+        if any(lo < place[k] < hi for lo, hi in taken):
+            free = [x for ends in taken for x in ends if not any(lo < x < hi for lo, hi in taken)]
+            best = min(free, key=lambda x: abs(x - place[k]))
+            out[k] = best if abs(best - place[k]) <= TRACK_OFF else np.nan
+    return out
 
 
 def red_strips(at, edge_a, edge_b, photo, clear, box):
@@ -564,11 +629,39 @@ def red_strips(at, edge_a, edge_b, photo, clear, box):
     return out
 
 
-def lane_lines(roads, room, clear, within, box, photo=None, avoid=()):
+def painted_line(at, corners, width, solid, gap, clear, cut, box):
+    """The paint of a lane line through `corners`, `at` m along its road: solid, or dashes with a `gap` between."""
+    path = shapely.LineString(corners).simplify(.08)
+    if path.length < 1.0:
+        return []
+    if solid:
+        # Solid line: clip cleanly to box so both sides of a square border match
+        band = shapely.buffer(path, width / 2, cap_style='flat')
+        painted = cut(shapely.intersection(shapely.intersection(band, clear), box))
+        return [painted] if not painted.is_empty and painted.area > 0.05 else []
+    # Dashes counted from the start of the way, so that they are where they are
+    # whichever square the run is cut to
+    out, period = [], DASH + gap
+    along = np.r_[0, np.cumsum(np.linalg.norm(np.diff(corners, axis=0), axis=1))]
+    along *= path.length / along[-1]
+    for start in np.arange(math.ceil(at[0] / period) * period, at[-1] - DASH + 1e-9, period):
+        dash = substring(path, *np.interp([start, start + DASH], at, along))
+        if clear.covers(dash):
+            band = shapely.buffer(dash, width / 2, cap_style='flat')
+            out += [poly for poly in shapely.get_parts(cut(band))
+                    if poly.area >= width and box.contains(poly.representative_point())]
+    return out
+
+
+def lane_lines(roads, room, clear, within, box, photo=None, avoid=(), tracks=()):
     """The lane lines (dashed and solid, white and yellow) and confirmed red bike lane surfaces
     of `roads` [(line, layout)], as [(kind, paint, polygon)]. `avoid`, if given, is a sequence of
-    approach footprints (stop/yield lines, bike boxes) that lane lines keep clear of."""
+    approach footprints (stop/yield lines, bike boxes) that lane lines keep clear of. `tracks`: street_tracks()."""
     out = []
+    tracks = np.array(tracks, object)
+    rails = shapely.union_all([track.offset_curve(side * GAUGE / 2) for track in tracks for side in (1, -1)])
+    bare = shapely.difference(clear, shapely.buffer(rails, RAIL_CLEAR / 2, cap_style='flat'))
+    shapely.prepare(bare)
     avoid_list = list(avoid)
     avoid_tree = shapely.STRtree(avoid_list) if avoid_list else None
 
@@ -586,6 +679,8 @@ def lane_lines(roads, room, clear, within, box, photo=None, avoid=()):
         dividers = lay['dividers']
         for at, edges, kerbs in sections(line, room, n, left, right, within):
             # 1. Lane divider lines (bike borders i=0,n and internal dividers i=1..n-1)
+            span = np.linalg.norm(edges[:, 1] - edges[:, 0], axis=1)
+            beside = tracks_across(edges, tracks)
             for i in range(0 if right else 1, n + 1 if left else n):
                 bike = i in (0, n)
                 if bike:
@@ -593,31 +688,16 @@ def lane_lines(roads, room, clear, within, box, photo=None, avoid=()):
                 else:
                     colour, solid = dividers[i - 1]
                 width = BIKE_LINE if bike else BUS_LINE if colour == 'yellow' else LANE_LINE
-                corners = edges[:, 0] + (edges[:, 1] - edges[:, 0]) * (i / n)
-                path = shapely.LineString(corners).simplify(.08)
-                if path.length < 1.0:
-                    continue
-                if solid:
-                    # Solid line: clip cleanly to box so both sides of a square border match
-                    band = shapely.buffer(path, width / 2, cap_style='flat')
-                    painted = cut_avoid(shapely.intersection(shapely.intersection(band, clear), box))
-                    if not painted.is_empty and painted.area > 0.05:
-                        out.append(('lane', colour, painted))
-                else:
-                    # Dashes counted from the start of the way, so that they are where they are
-                    # whichever square the run is cut to
-                    period = DASH + (BIKE_GAP if bike else GAP)
-                    along = np.r_[0, np.cumsum(np.linalg.norm(np.diff(corners, axis=0), axis=1))]
-                    if along[-1] <= 0:
-                        continue
-                    along *= path.length / along[-1]
-                    for start in np.arange(math.ceil(at[0] / period) * period, at[-1] - DASH + 1e-9, period):
-                        dash = substring(path, *np.interp([start, start + DASH], at, along))
-                        if clear.covers(dash):
-                            band = shapely.buffer(dash, width / 2, cap_style='flat')
-                            for poly in shapely.get_parts(cut_avoid(band)):
-                                if poly.area >= width and box.contains(poly.representative_point()):
-                                    out.append(('lane', colour, poly))
+                even = span * i / n
+                place = on_tracks(even, beside, span, width, lay['each way'] and not bike)
+                line_at = edges[:, 0] + (edges[:, 1] - edges[:, 0]) * (place / span)[:, None]
+                # in pieces, where the tracks leave it no place or it would jump from one side of a track to the other
+                moved = np.abs(np.diff(place - even))
+                breaks = np.flatnonzero(~(moved < KINK)) + 1
+                for piece in np.split(np.arange(len(at)), breaks):
+                    if len(piece) > 1:
+                        out += [('lane', colour, poly) for poly in
+                                painted_line(at[piece], line_at[piece], width, solid, BIKE_GAP if bike else GAP, bare, cut_avoid, box)]
             # 2. Red-painted bike lanes confirmed in the square's aerial photo
             if photo is not None:
                 if right:
@@ -1211,7 +1291,7 @@ def bus_stops(platforms, kerbs, room, crossings):
 
 # ---- the squares ---------------------------------------------------------------------------------
 
-def build_square(square, roads, platforms, approaches=()):
+def build_square(square, roads, platforms, approaches=(), tracks=()):
     """The square's markings: [{kind, paint, polygon: [outline, holes...] in LV95 m}], each in the
     square its middle is in."""
     e, n = square
@@ -1246,7 +1326,7 @@ def build_square(square, roads, platforms, approaches=()):
     # part of the zigzag. Reserve the whole field, including across tile edges.
     avoid.extend(shape.convex_hull for shape, _, _ in fields)
     zigzags = [z for z in fields if box.contains(z[0].centroid)]
-    marks += lane_lines(roads, room, clear, within, box, photo=photo, avoid=avoid)
+    marks += lane_lines(roads, room, clear, within, box, photo=photo, avoid=avoid, tracks=tracks)
 
     ring = lambda r: [[round(x, 3), round(y, 3)] for x, y in r.coords[:-1]]
     polygons = lambda shape: [[ring(p.exterior)] + [ring(h) for h in p.interiors]
@@ -1257,8 +1337,8 @@ def build_square(square, roads, platforms, approaches=()):
     return items, [(stop, past) for _, stop, past in zigzags]
 
 
-def write_square(square, roads, platforms, approaches=()):
-    items, zigzags = build_square(square, roads, platforms, approaches)
+def write_square(square, roads, platforms, approaches=(), tracks=()):
+    items, zigzags = build_square(square, roads, platforms, approaches, tracks)
     name = '{}-{}'.format(*square)
     data = write_rows(TILES / 'markings' / f'{name}.json', items)
     count = lambda kind: sum(i['kind'] == kind for i in items)
@@ -1299,6 +1379,10 @@ def main():
             if len(line := [nodes[i] for i in ids if i in nodes]) >= 2:
                 roads.append((shapely.LineString(line), lanes))
     tree = shapely.STRtree([line for line, _ in roads])
+    if not TRACKS.exists():
+        sys.exit(f'no {TRACKS}: make it first with source/transit_network.py')
+    tracks = street_tracks()
+    track_tree = shapely.STRtree(tracks)
     approaches = extract_approaches(nodes, tagged, ways)
     ap_tree = shapely.STRtree([shapely.Point(a['point']) for a in approaches]) if approaches else None
     (TILES / 'markings').mkdir(parents=True, exist_ok=True)
@@ -1316,7 +1400,8 @@ def main():
             near_ap = [approaches[i] for i in ap_tree.query(reach_box)] if ap_tree is not None else []
             # the platforms whose zigzag's middle can be in the square (STOP_ALONG of it, within MARGIN)
             around = [(i, p) for i, p in stops if reach[0] <= p[0] <= reach[2] and reach[1] <= p[1] <= reach[3]]
-            pending.append(pool.submit(write_square, (e, n), [roads[i] for i in near], around, near_ap))
+            pending.append(pool.submit(write_square, (e, n), [roads[i] for i in near], around, near_ap,
+                                       [tracks[i] for i in track_tree.query(reach_box)]))
         for job in as_completed(pending):
             name, entry, fronts = job.result()
             done[name] = entry

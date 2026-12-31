@@ -128,6 +128,49 @@ class LaneLayout(unittest.TestCase):
 
 
 @unittest.skipUnless(NEED, 'needs numpy, scipy and shapely')
+class LinesByTracks(unittest.TestCase):
+    """A straight street 8 m wide, along x, with tram tracks (their middles' y)."""
+
+    def lines(self, tags, *middles):
+        box = shapely.box(-10, -20, 110, 20)
+        room = shapely.box(0, -4, 100, 4)
+        tracks = [shapely.LineString([(-10, y), (110, y)] if np.isscalar(y) else y) for y in middles]
+        return [g for _, _, g in bm.lane_lines([(shapely.LineString([(0, 0), (100, 0)]), bm.layout(tags))],
+                                               room, room.buffer(-.1), box, box, tracks=tracks)]
+
+    def middles(self, lines):
+        return [g.centroid.y for g in lines]
+
+    def test_midway_between_two_tracks(self):
+        found = self.lines({'lanes': '2'}, -0.7, 2.1)
+        self.assertGreater(len(found), 8)
+        np.testing.assert_allclose(self.middles(found), 0.7, atol=.01)
+
+    def test_midway_past_a_crossover(self):
+        found = self.lines({'lanes': '2'}, -0.7, 2.1, ((40, -0.7), (60, 2.1)))
+        beyond = [g for g in found if not 40 < g.centroid.x < 60]
+        self.assertGreater(len(beyond), 6)
+        np.testing.assert_allclose(self.middles(beyond), 0.7, atol=.01)
+
+    def test_as_before_without_tracks(self):
+        np.testing.assert_allclose(self.middles(self.lines({'lanes': '2'})), 0, atol=.01)
+
+    def test_beside_the_nearer_rail(self):
+        found = self.lines({'lanes': '2', 'oneway': 'yes'}, 0.4)
+        self.assertGreater(len(found), 8)
+        np.testing.assert_allclose(self.middles(found), 0.4 - 0.5 - bm.RAIL_CLEAR - bm.LANE_LINE / 2, atol=.01)
+
+    def test_none_in_the_middle_of_a_track(self):
+        self.assertEqual(self.lines({'lanes': '2'}, 0.0), [])
+
+    def test_solid_line_is_cut_at_a_crossing_track(self):
+        solid = {'lanes': '2', 'oneway': 'yes', 'change:lanes': 'no|no'}
+        found, = self.lines(solid, ((50, -20), (50, 20)))
+        self.assertEqual(len(shapely.get_parts(found)), 3)
+        self.assertGreater(found.distance(shapely.LineString([(50.5, -20), (50.5, 20)])), .05)
+
+
+@unittest.skipUnless(NEED, 'needs numpy, scipy and shapely')
 class ApproachMarkings(unittest.TestCase):
     def setUp(self):
         self.room = shapely.box(0, -4, 100, 4)
