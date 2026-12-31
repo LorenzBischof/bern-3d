@@ -271,14 +271,22 @@ jobs:
         shell: bash   # with pipefail, so that a failure isn't lost in the pipe
         run: nix develop .#viewer -c node -p 'require("node:path").dirname(process.execPath)' | tail -1 >> "$GITHUB_PATH"
       - if: steps.built.outputs.cache-hit != 'true'
+        id: tiles
         run: node build/build.mjs tiles public --cache-only-used --jobs=2   # 5 GB each, of 16
-      - if: steps.built.outputs.cache-hit != 'true'
+      # a stopped build's processes can outlive its step, and would write while the cache is packed
+      - if: always() && steps.tiles.outcome != 'skipped'
+        run: |
+          if pkill -KILL -f build/build.mjs; then sleep 1; fi
+          rm -rf .tile-cache/helper-*
+      # also when a newer push stopped the build, or it failed, so that the next run goes on from there: then under
+      # a key that no build takes for a whole one
+      - if: always() && steps.tiles.outcome != 'skipped'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .tile-cache
             public
-          key: ${{ steps.built.outputs.cache-primary-key }}
+          key: ${{ steps.tiles.outcome == 'success' && steps.built.outputs.cache-primary-key || format('tiles-stopped-{0}-{1}', github.run_id, github.run_attempt) }}
       # a name for each run, as a scheduled one publishes new data from the same commit
       - run: sh build/page.sh public "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
       - name: Package the generated layers for local builds

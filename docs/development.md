@@ -254,7 +254,7 @@ of the ground only the shape) with what it was
 made from last, and makes only what differs: nothing for a change to the viewer, some minutes for the buildings. Of the ground it makes only the
 squares whose own data has changed (`source/swissground.py`), and all of them when the code that makes one has. Most of the work on a square is its
 triangulation, which is kept apart (`source/ground_cache.py`) and taken again unless its outlines or heights, or the code that triangulates,
-have changed. So a change to the ground's colours or stairs doesn't triangulate, and a run that was stopped is gone on with. Four
+have changed. So a change to the ground's colours or stairs doesn't triangulate, and a run that was stopped is gone on with, its tiles too. Four
 jobs make a quarter of the squares each, and the one that makes the other layers takes them from the cache. A pull
 request makes its own too, and `main` makes them once more after the merge, as GitHub gives it none of the pull request's caches.
 
