@@ -16,8 +16,8 @@ import numpy as np
 
 from bernstructures import structures
 from pack import pack
-from swissbuildings import PHOTO, PHOTO_SIZE, roof_colour
-from swissdata import TILES, fetch, read_png, write_index
+from swissbuildings import roof_colours
+from swissdata import TILES, write_index
 
 LAYER = 'https://gisapp.bern.ch/server/rest/services/Hosted/StadtBern_Unterstaende_2023/SceneServer/layers/0'
 SOURCES = {
@@ -89,16 +89,15 @@ def main():
     tiles = {}
     for (e, n), items in sorted(squares.items()):
         name = f'{e}-{n}'
-        box = (e * 1000, n * 1000, e * 1000 + 1000, n * 1000 + 1000)
-        photo = read_png(fetch(PHOTO.format(*box, size=PHOTO_SIZE), f'photo-{name}-{PHOTO_SIZE}.png'))
+        colours = roof_colours(dict(items), (e, n))
         # by the layer's id for each, so that the order is fixed
-        data = pack([(0, s, roof_colour(s, photo, box)) for _, s in items], box[:2])
+        data = pack([(0, s, colours[fid]) for fid, s in items], (e * 1000, n * 1000))
         (folder / f'{name}.bin').write_bytes(data)
         triangles = sum(len(s) for _, s in items)
         tiles[name] = {'shelters': len(items), 'triangles': triangles, 'bytes': len(data),
                        'sha256': hashlib.sha256(data).hexdigest(),
                        'sources': {'3D-Stadtmodell der Stadt Bern, Unterstände': f'{LAYER}, version {version}',
-                                   'SWISSIMAGE (roof colours)': 'WMS of geo.admin.ch, the current image'}}
+                                   'SWISSIMAGE (roof colours)': 'WMS of geo.admin.ch, the current image, older ones for roofs in its shade'}}
         print(f'{name}: {len(items)} shelters, {triangles} triangles, {len(data) // 1024} KB', file=sys.stderr)
     write_index('shelters', tiles, {'sources': SOURCES}, replace=True)
 
