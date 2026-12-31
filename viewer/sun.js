@@ -577,7 +577,6 @@ export function createSunShadows({ url, query = '', frame, renderer, invalidate,
       });
       sunLook.sunTiles.value = cellTexture(numbers, width, high[1] - low[1] + 1);
       sunLook.sunCorner.value.set(...low);
-      sunLook.sunCeilings.value = ceilings.texture;
     }).catch((e) => {
       console.warn(`no sun shadows: ${e.message}`);
       asked = false;
@@ -613,6 +612,8 @@ export function createSunShadows({ url, query = '', frame, renderer, invalidate,
     u.from.value.set(west - x, south - y);
     ceilings.viewport.set(x, y, EDGE, EDGE);
     draw(between[1].texture, 64, FAR / 64, ceilings, tile.number >> 2);
+    // not before: a texture that was never drawn into keeps all that reads it from being drawn, and none is while it rains
+    sunLook.sunCeilings.value = ceilings.texture;
     tile.sun = towards.clone();
   }
 
@@ -623,6 +624,7 @@ export function createSunShadows({ url, query = '', frame, renderer, invalidate,
   // a lost context takes the ceilings with it (three.js makes the rest again)
   renderer.domElement.addEventListener('webglcontextrestored', () => {
     for (const tile of tiles ?? []) tile.sun = null;
+    sunLook.sunCeilings.value = NONE;
     making = !!tiles;
     invalidate?.();
   });
