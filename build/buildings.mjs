@@ -187,18 +187,29 @@ export function structurePieces(s, error, size) {
     ? [...MeshoptSimplifier.simplify(new Uint32Array(part), p, 3, 0, error, ['ErrorAbsolute', 'Prune'])[0]] : []));
   const sheet = shape(s.sheet), tris = shape(s.solid);
   for (let t = 0; t < sheet.length; t += 3) tris.push(sheet[t], sheet[t + 1], sheet[t + 2], sheet[t], sheet[t + 2], sheet[t + 1]);
+  return cutPieces(p, tris, s.egid, size, (a, b, c) => +(Math.abs(upward(p, a, b, c)) > UP),
+    [[0, 0, 0, 0], [...DECK, 255]]);
+}
+
+// Barriers use one colour per object. Keep the resolved geometry and cut its triangles at
+// tile boundaries, so a long fence has local culling bounds and is visible in partial builds.
+export function barrierPieces(barrier, size) {
+  return cutPieces(barrier.position, barrier.index, barrier.egid, size, () => 0, [barrier.colour.subarray(0, 4)]);
+}
+
+function cutPieces(p, tris, egid, size, faceStyle, colours) {
   const pieces = new Map(), cut = squareCutter(p, size);
   for (let t = 0; t < tris.length; t += 3) {
-    const up = Math.abs(upward(p, tris[t], tris[t + 1], tris[t + 2])) > UP;
+    const style = faceStyle(tris[t], tris[t + 1], tris[t + 2]);
     for (const [square, corners] of cut.triangle(tris[t], tris[t + 1], tris[t + 2])) {
-      if (!pieces.has(square)) pieces.set(square, { egid: s.egid, ids: new Map(), position: [], colour: [], index: [] });
+      if (!pieces.has(square)) pieces.set(square, { egid, ids: new Map(), position: [], colour: [], index: [] });
       const piece = pieces.get(square);
       const ids = corners.map((i) => {
-        const id = 2 * i + up;
+        const id = 2 * i + style;
         if (!piece.ids.has(id)) {
           piece.ids.set(id, piece.ids.size);
           piece.position.push(...cut.corner(i));
-          piece.colour.push(...(up ? [...DECK, 255] : [0, 0, 0, 0]));
+          piece.colour.push(...colours[style]);
         }
         return piece.ids.get(id);
       });

@@ -29,6 +29,7 @@ export const COVER = {
 // source/ground_surfaces.py, the index's `materials`), whatever kind of cover it is on; measured in the
 // same way (source/cover_colours.py), but where too little of it is in the open to tell (marked "by hand").
 export const SURFACE = {
+  retaining_wall: '#8c867a', // the ground's existing tall sidewalk faces where the map has a retaining wall
   asphalt: '#979693',   // off the streets, as on a pitch: on one it is the street's own colour
   paving_stones: '#94948e', sett: '#898a81', concrete: '#a9a9a5',
   gravel: '#abada8', fine_gravel: '#b3b3b0', compacted: '#c0c0ba', pebblestone: '#a8a9a3', earth: '#a3a398',

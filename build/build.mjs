@@ -30,7 +30,7 @@ import { spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
-import { CLEAN, readSquare, structure, structurePieces } from './buildings.mjs';
+import { CLEAN, barrierPieces, readSquare, structure, structurePieces } from './buildings.mjs';
 import { COARSEST, LEAF, cityTile, errorOf, landTile, previewTile, standInTile } from './content.mjs';
 import { PAINTED, SKIRT, checkCrossings, coverIndex, finishGround, paintedAreas, readGround } from './ground.mjs';
 import { LAND_LEAF, OVERVIEW, OVERVIEW_ERROR, PREVIEW, PREVIEW_ERROR, readRegion } from './land.mjs';
@@ -76,9 +76,9 @@ async function build(tilesDir, out, cache, layers, helpers) {
     return leaves.get(key);
   };
   // a layer's squares that the build takes, as [path, name]
-  const files = (layer) => {
+  const files = (layer, selected = inArea) => {
     const dir = join(tilesDir, layer);
-    return existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.bin') && inArea(f)).sort().map((f) => [join(dir, f), f.slice(0, -4)]) : [];
+    return existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.bin') && selected(f)).sort().map((f) => [join(dir, f), f.slice(0, -4)]) : [];
   };
   // the structures of each size of square, cut into its squares: {"i,j": [piece, ...]}, the
   // leaves' cleaned to within CLEAN, the larger squares' to within their error
@@ -113,6 +113,23 @@ async function build(tilesDir, out, cache, layers, helpers) {
       else leafOf(...b.middle).buildings.push(b);
     }
   }
+  for (const [path, name] of files('made/barriers', () => true)) {
+    for (const barrier of readSquare(path, name)) {
+      // CAD rounding and very small overlap remnants can collapse a triangle to a line.
+      const { position, index: triangles } = barrier, index = [];
+      for (let t = 0; t < triangles.length; t += 3) {
+        const a = 3 * triangles[t], b = 3 * triangles[t + 1], c = 3 * triangles[t + 2];
+        const ux = position[b] - position[a], uy = position[b + 1] - position[a + 1], uz = position[b + 2] - position[a + 2];
+        const vx = position[c] - position[a], vy = position[c + 1] - position[a + 1], vz = position[c + 2] - position[a + 2];
+        if (uy * vz !== uz * vy || uz * vx !== ux * vz || ux * vy !== uy * vx) index.push(a / 3, b / 3, c / 3);
+      }
+      for (const [square, piece] of barrierPieces({ ...barrier, index }, LEAF)) {
+        const [i, j] = square.split(',').map(Number);
+        const e = GRID[0] - ORIGIN[0] + (i + 0.5) * LEAF, n = GRID[1] - ORIGIN[1] + (j + 0.5) * LEAF;
+        if (inArea(squareOf([e, n]))) leafOf(e, n).buildings.push(piece);
+      }
+    }
+  }
   if (sculptures.length) console.log(`sculptures: ${sculptures.map((sc) => sc.name).join(', ')}, for ${replaced} of the survey's fountain parts`);
   const levels = new Map();
   const structuresIn = (size, i, j) => {
@@ -135,7 +152,12 @@ async function build(tilesDir, out, cache, layers, helpers) {
     if (!leaves.has(key)) leaves.set(key, { buildings: [], ground: new Map(), water: new Map(), sculptures: [] });
   }
   // the ground, joined to bridge decks (bridges.mjs), and its water apart (water.mjs)
-  const grounds = files('made/ground').map(([path, name]) => readGround(path, name));
+  const materials = [...(index.ground.materials ?? []), 'retaining_wall'];
+  const grounds = files('made/ground').map(([path, name]) => {
+    const ground = readGround(path, name);
+    for (const triangle of index.barriers?.squares[name]?.steps ?? []) ground.surface[triangle] = materials.length - 1;
+    return ground;
+  });
   const painted = paintedAreas(tilesDir);
   checkCrossings(painted, grounds);
   const bridges = prepareBridges(grounds, structures, index.ground.kinds);
@@ -166,7 +188,7 @@ async function build(tilesDir, out, cache, layers, helpers) {
     + `${windowed.cellars} cellars' doors built, ${windowed.lowered} ground corners lowered and ${windowed.cut} triangles cut under them`);
   // the ground kept under the tracks' beds
   console.log(`rails: ${bedsOverGround(grounds, rails)} ground corners lowered under the tracks' beds`);
-  for (const g of grounds) finishGround(g, index.ground.kinds, painted(g).crossings, index.ground.materials);
+  for (const g of grounds) finishGround(g, index.ground.kinds, painted(g).crossings, materials);
   const paint = index.ground.kinds.indexOf(PAINTED);
   const inRhythm = grounds.reduce((s, g) => s + g.crossing.reduce((a, x) => a + x, 0), 0);
   const left = grounds.reduce((s, g) => s + g.cover.reduce((a, c, t) => a + (c === paint && !g.crossing[t] ? 1 : 0), 0), 0);
@@ -400,7 +422,9 @@ function incomplete(file) {
 const manifest = join(madeDir, 'index.json');
 if (!existsSync(manifest)) incomplete(manifest);
 const layers = JSON.parse(readFileSync(manifest, 'utf8'));
-for (const layer of ['ground', 'buildings', 'structures', 'doors', 'furniture', 'lamps', 'signals', 'rails', 'transit', 'facades']) {
+const required = ['ground', 'buildings', 'structures', 'doors', 'furniture', 'lamps', 'signals', 'rails', 'transit', 'facades'];
+if (layers.barriers) required.push('barriers');
+for (const layer of required) {
   const squares = Object.entries(layers[layer]?.squares ?? {}), ending = layer === 'facades' ? '.json' : '.bin';
   if (!squares.length) incomplete(join(madeDir, layer));
   if (!layers[layer].squares.all) {
