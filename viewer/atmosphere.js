@@ -14,13 +14,15 @@ import { makeMountainBackdrop, mountainShader } from './mountains.js';
 // m from the camera where the land starts to fade into the sky and the hills on the horizon, and
 // where it is gone: the hills (mountains.js) are drawn from 24 km on
 const HAZE = [2000, 23760];
+// and the thin air before that, which sets the city's parts apart: its most, and the m from which and over which it grows
+const AIR = 0.2, AIR_FROM = 250, AIR_LENGTH = 4500;
 // The sun's disc is some 10⁵ in the Preetham sky, past a half float's 65504: infinite in the cube on
 // some GPUs, which would spread into the haze that reads it. So the sky is capped; the disc still shows white.
 const SKY_MAX = 64;
 
-// Low down the sun shines through so much air that it is warm and weak, up to about 15° above the
-// horizon, and below the horizon it is gone.
-const SUN_LOW = new THREE.Color(0xff9a50), SUN_HIGH = new THREE.Color(0xfff4e6);
+// Low down the sun shines through so much air that it is warm, and below about 8° also weak;
+// below the horizon it is gone.
+const SUN_LOW = new THREE.Color(0xff7a2c), SUN_HIGH = new THREE.Color(0xffe9c8);
 const OVERCAST_SUN = 0.9;   // the share of the sun gone when overcast
 
 const CLOUD_DAY = new THREE.Color(0.75, 0.78, 0.84), CLOUD_NIGHT = new THREE.Color(0.012, 0.012, 0.015);
@@ -29,17 +31,17 @@ const HORIZON_DAY = new THREE.Color(0xcbd9e8), HORIZON_DUSK = new THREE.Color(0x
 // The light from the sky and the ground (city.setAmbient). The city takes the scene's sun
 // SUN_SCALE times over. The sky's light on flat ground is `flat` less what that adds to the sun, and
 // SKY_FLOOR of `flat` at least. So flat ground gets `flat` and the sun once on top: at a clear noon some
-// 1.2 times `flat` in midwinter and 1.6 times in midsummer.
-const SKY_DAY = new THREE.Color(0xdce6f0), GROUND_DAY = new THREE.Color(0x8e8674);
-const SUN_SCALE = 2.2, SKY_FLOOR = 0.42, GROUND_SHARE = 0.25;
+// 1.3 times `flat` in midwinter and twice in midsummer.
+const SKY_DAY = new THREE.Color(0xccdcf0), GROUND_DAY = new THREE.Color(0x8e8674);
+const SUN_SCALE = 2.2, SKY_FLOOR = 0.5, GROUND_SHARE = 0.25;
 
 // A page that shows only the city (main.js) takes these: the sun's strength at its highest, the
 // light on flat ground besides the sun's by day and at night (`flat` above), and the exposure, which rises once the
 // daylight is mostly gone, like eyes getting used to the dark.
-const FLAT_DAY = 0.65, FLAT_NIGHT = 0.007, EXPOSURE_DAY = 2.4, EXPOSURE_NIGHT = 3.15;
+const FLAT_DAY = 0.55, FLAT_NIGHT = 0.016, EXPOSURE_DAY = 2.4, EXPOSURE_NIGHT = 3.15;
 export const outdoorExposure = (day) => EXPOSURE_DAY + (EXPOSURE_NIGHT - EXPOSURE_DAY) * (1 - day) ** 2;
 export const outdoorFlat = (day) => FLAT_NIGHT + (FLAT_DAY - FLAT_NIGHT) * day;
-export const outdoorSun = 1.25;
+export const outdoorSun = 1.6;
 
 const luminance = (c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
 // 1 with the sun on the horizon, 0 from 8° above and below it
@@ -188,7 +190,7 @@ export function createAtmosphere(renderer, { northAngle = 0, type = THREE.HalfFl
     },
     // The sun as a light: its colour, and its strength as a share of the strongest.
     get sunColour() { return sunColour; },
-    get sunShare() { return smoothstep(-0.833, 15, deg) * (1 - OVERCAST_SUN * overcast); },
+    get sunShare() { return smoothstep(-0.833, 8, deg) * (1 - OVERCAST_SUN * overcast); },
 
     // The shaders, compiled where the driver can do it alongside; draw() does nothing before.
     async compile() {
@@ -202,7 +204,6 @@ export function createAtmosphere(renderer, { northAngle = 0, type = THREE.HalfFl
 
     // The sky into its cube, for the picture's `exposure` (AgX tone mapping): false before compile().
     draw(exposure) {
-      if (!compiled) return false;
       model.material.uniforms.sunPosition.value.copy(sunDir);
       sky.nightAmount.value = 1 - smoothstep(-12, -3, deg);
       sky.starsAmount.value = 1 - smoothstep(-10, -4, deg);
@@ -215,7 +216,8 @@ export function createAtmosphere(renderer, { northAngle = 0, type = THREE.HalfFl
       // overcast, the haze on the horizon is grey and duller
       h.lerp(grey.setScalar(0.8 * luminance(h)), 0.85 * overcast);
       sky.overcast.value = overcast;
-      untoneMapAgX(h, exposure);
+      untoneMapAgX(h, exposure);   // the thin air is of this colour too, before there is a sky
+      if (!compiled) return false;
       camera.update(renderer, scene);
       skyBackdrop.visible = true;
       return true;
@@ -257,6 +259,10 @@ export function createAtmosphere(renderer, { northAngle = 0, type = THREE.HalfFl
           ${mountainShader}`)
         .replace('#include <opaque_fragment>', `
           float haze = smoothstep(${HAZE[0].toFixed(1)}, ${HAZE[1].toFixed(1)}, length(vCityWorld.xz - cameraPosition.xz));
+          // the air between, towards the horizon only: looked down on, the city stays clear
+          float airLong = distance(vCityWorld, cameraPosition), level = 1.0 - abs(vCityWorld.y - cameraPosition.y) / airLong;
+          float air = ${AIR.toFixed(2)} * (1.0 - exp(-max(airLong - ${AIR_FROM.toFixed(1)}, 0.0) / ${AIR_LENGTH.toFixed(1)})) * level * level;
+          outgoingLight = mix(outgoingLight, horizonColor, air);
           if (haze > 0.0) {
             vec3 direction = normalize(vCityWorld - cameraPosition);
             vec4 mountains = mountainColour(direction);
@@ -268,8 +274,9 @@ export function createAtmosphere(renderer, { northAngle = 0, type = THREE.HalfFl
   };
 }
 
-// The exact inverse of three.js's AgXToneMapping (tonemapping_pars_fragment.glsl.js, r187), in place on
+// The exact inverse of three.js's own AgXToneMapping (tonemapping_pars_fragment.glsl.js, r187), in place on
 // a linear sRGB colour: what to draw so that the colour comes out of the tone mapping as it is.
+// The page's grade (grade.js) comes on top, for these colours as for all others.
 const AGX_MIN_EV = -12.47393, AGX_MAX_EV = 4.026069;
 const SRGB_TO_REC2020 = new THREE.Matrix3().fromArray([
   0.6274, 0.0691, 0.0164,

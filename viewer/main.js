@@ -1,4 +1,5 @@
 import { bern, startTime } from './clock.js';
+import './grade.js';
 import * as THREE from 'three';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { createCity } from './city.js';
