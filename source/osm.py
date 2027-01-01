@@ -1,9 +1,10 @@
 """OpenStreetMap's extract of Bern, which the scripts here read: cut out of Geofabrik's of Switzerland
 (some 500 MB, renewed every day) with osmium and kept in ~/.cache/bern-3d/osm. Delete it there for a newer one."""
 import os, subprocess, sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from swissdata import fetch, locked
+from swissdata import fetch, locked, to_lv95
 
 URL = 'https://download.geofabrik.de/europe/switzerland-latest.osm.pbf'
 FILE = Path.home() / '.cache/bern-3d/osm/geofabrik-bern.osm.pbf'
@@ -41,3 +42,15 @@ def only(name, *filters):
     finally:
         part.unlink(missing_ok=True)
     return out
+
+
+def read(path):
+    """OpenStreetMap's XML: the nodes as {id: (east, north, tags)} and the ways as [(tags, [node id,
+    ...])]."""
+    root = ET.parse(path).getroot()
+    if root.tag != 'osm':
+        raise ValueError(f'{path} is not an OSM XML extract')
+    tags = lambda el: {t.get('k'): t.get('v') for t in el.findall('tag')}
+    nodes = {nd.get('id'): (*to_lv95(float(nd.get('lat')), float(nd.get('lon'))), tags(nd)) for nd in root.iter('node')}
+    ways = [(tags(way), [r.get('ref') for r in way.findall('nd')]) for way in root.iter('way')]
+    return nodes, ways

@@ -33,7 +33,6 @@ from scipy.spatial import cKDTree
 import osm
 from bernsignals import linked, scanned
 from city_ground import Ground
-from streetfurniture import read_osm
 from swissdata import MADE, TILES, check_made, write_index
 from swissstairs import RELEASE, fetch
 
@@ -193,7 +192,7 @@ def main():
     check_made('ground')
     ground = Ground(MADE / 'ground')
     scan = Scan(ground)
-    nodes, ways = read_osm(osm.only('masts', *FILTER))
+    nodes, ways = osm.read(osm.only('masts', *FILTER))
     foot_of = lambda e, n: float(ground.heights(np.array([(e, n)]))[0])
     rows, count = [], Counter()
 

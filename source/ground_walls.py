@@ -103,6 +103,8 @@ class Walled(Grid):
     """A swissdata.Grid whose heights keep to their side of the `walls` and `buildings` (polygons). `raw`: its heights
     before they were smoothed over the outlines; `seen`: its cells that the scan has."""
 
+    paving = None   # a ground_edges.Paving
+
     def __init__(self, grid, raw, seen, walls, buildings):
         self.e0, self.n0, self.step, self.w, self.h = grid.e0, grid.n0, grid.step, grid.w, grid.h
         self.z = np.array(grid.z, float)
@@ -112,8 +114,6 @@ class Walled(Grid):
         shapely.prepare(self.walls)
         shapely.prepare(self.buildings)
         self.sides = sides_of(shapely.boundary([g for g in (self.walls, self.buildings) if not g.is_empty]))
-        if not len(self.sides.geometries):
-            return
         # its code too: ground_tin.py's own doesn't name it
         self.made_from = self.walls, self.buildings, np.asarray(seen), ground_cache.made_with('ground_walls.py', 'Walled').encode()
         jj, ii = np.mgrid[0:self.h, 0:self.w]
@@ -124,18 +124,25 @@ class Walled(Grid):
         walled, housed = (shapely.contains_xy(area, *self.centres.T) for area in (self.walls, self.buildings))
         # the cells that are whole, from which those near an outline are made anew
         usable = np.isfinite(off) & ~walled
-        self.index(usable & (off > CUT))
+        self.index(np.flatnonzero(usable & (off > CUT)))
         again = np.flatnonzero((off < NEAR) & ~housed & ~walled)
         z, found = self.fit(self.centres[again], self.centres[again])
         self.z[again[found]] = z[found]
         lost = np.zeros(len(self.z), bool)
         lost[again[~found]] = True
-        self.index(usable & (off > ASIDE) & ((off > CUT) | ~lost))
+        self.index(np.flatnonzero(usable & (off > ASIDE) & ((off > CUT) | ~lost)))
         # the walls' cells are no ground, and under a building's edge it goes from its height outside to that inside as it comes
         self.within = walled | housed & (off < NEAR)
 
-    def index(self, usable):
-        self.cells = np.flatnonzero(usable)
+    def pave(self, paving):
+        """Keeps the paving level up to its edges (a ground_edges.Paving made from this)."""
+        at = ~self.within
+        self.z[at] = paving.at(self.centres[at], self.z[at])
+        self.paving = paving
+        self.made_from += paving.made_from
+
+    def index(self, cells):
+        self.cells = cells
         self.tree = cKDTree(self.centres[self.cells])
 
     def off(self, points, most):
@@ -195,7 +202,7 @@ class Walled(Grid):
         """As Grid's, but near an outline from what lies on the same side of it, on it from beside it, and in a wall from its foot."""
         points = np.asarray(points, float)
         heights = super().at_many(points)
-        if not len(self.sides.geometries) or not len(points):
+        if not len(points):
             return heights
         off = self.off(points, NEAR)
         walled = shapely.contains_xy(self.walls, *points.T) & (off >= ASIDE)
@@ -211,6 +218,9 @@ class Walled(Grid):
             z, found = self.out(points[inside], way)[:2]
             foot[found] = np.minimum(foot[found], z[found])
         heights[inside] = np.where(np.isfinite(foot), foot, heights[inside])
+        if self.paving:
+            open_ = off >= ASIDE   # not on a wall's or a house's own edge
+            heights[open_] = self.paving.at(points[open_], heights[open_])
         return heights
 
     def out(self, points, ways):

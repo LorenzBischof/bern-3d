@@ -47,11 +47,12 @@ SCANNED = {'ground', 'structures', 'furniture'}   # made from the laser scan
 
 
 def shape(data):
-    """A file, but of a square of the ground only the corners and triangles, not what covers them."""
+    """A file, but of a square of the ground not what covers its triangles."""
     if data[:4] != b'CGND':
         return data
     corners, triangles = struct.unpack_from('<II', data, 8)
-    return data[:16 + 12 * (corners + triangles)]
+    end = 16 + 12 * (corners + triangles)
+    return data[:end] + data[end + 2 * triangles:]
 
 
 def file_digests(paths):

@@ -3,6 +3,7 @@ it, as source/make.py makes a layer again when a module it imports changes."""
 import math, struct
 
 import numpy as np
+import shapely
 from scipy.spatial import cKDTree
 
 ORIGIN = (2600000, 1200000)   # as the city's tiles (build/build.mjs)
@@ -12,7 +13,7 @@ class Ground:
     """Heights of the city's ground (tiles/made/ground/E-N.bin) at points in LV95."""
 
     def __init__(self, folder):
-        self.squares = {}
+        self.squares, self.walls = {}, []   # of the walls those that only the scan shows (ground_edges.py), as areas
         for f in sorted(folder.glob('*.bin')):
             e, n = map(int, f.stem.split('-'))
             data = f.read_bytes()
@@ -21,6 +22,7 @@ class Ground:
             corners = np.frombuffer(data, '<i4', nc * 3, 16).reshape(-1, 3) / 1000.0
             tris = np.frombuffer(data, '<u4', nt * 3, 16 + nc * 12).reshape(-1, 3)
             self.squares[e, n] = (corners, tris, None)
+            self.walls += shapely.get_parts(shapely.from_wkb(data[16 + 12 * (nc + nt) + 2 * nt:])).tolist()
 
     def inside(self, e, n):
         return (math.floor(e / 1000), math.floor(n / 1000)) in self.squares

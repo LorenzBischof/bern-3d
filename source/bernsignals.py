@@ -39,7 +39,7 @@ import osm
 from city_ground import Ground
 from scan import las_points, scan_item
 from signals import turn
-from streetfurniture import ROADS, read_osm
+from streetfurniture import ROADS
 from survey import SOURCE as SURVEY, objects as survey_objects
 from swissdata import CACHE, MADE, TILES, check_made, fetch, write_index, write_rows
 
@@ -418,7 +418,7 @@ def junctions(places, directions):
 
 def find():
     ground = Ground(MADE / 'ground')
-    nodes, ways = read_osm(osm.only('signals', *FILTER))
+    nodes, ways = osm.read(osm.only('signals', *FILTER))
     roads = Roads(nodes, ways)
     stripes = painted(ground.squares)
     counts = Counter()
