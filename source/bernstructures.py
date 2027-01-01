@@ -20,6 +20,7 @@ them too. Their railings are streetfurniture.py's."""
 import hashlib, math, sys
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
+from itertools import combinations
 
 import numpy as np
 import shapely
@@ -41,6 +42,7 @@ from swissdata import MADE, read_index, write_index
 
 LAYER = SERVER.format('StadtBern_Kunstbauten')
 ALL_ROUND = spread(-1, 128)   # directions: a bridge is seen from below too
+GAP_HEIGHT = 2    # m: the least of a wall that is missing between two others (end_walls)
 SEEN = 0.1        # the share of them from which a face's side is seen: a few find a crack between the parts of a closed box
 DECK_AREA = 20    # m²: the least of a deck made from the scan
 DECK_WIDTH = 2    # m: nor narrower, unless the survey has it (the scan's bridge points on a railing beside the city's deck)
@@ -87,10 +89,55 @@ def structures(layer=LAYER, cached='bern-kunstbauten'):
     return version, out
 
 
+def end_walls(tris):
+    """The walls that the layer leaves out between two others, as triangles: the Kornhausbrücke's piers have no ends, so that one sees into
+    them. Such a gap is between two upright borders with a triangle on one side only, that start and end at the same heights and are closer
+    than they are high (a deck's open ends and undersides are wider), where both walls go back to the same side and nothing is between them."""
+    at = tris.reshape(-1, 3)
+    _, first, ids = np.unique(np.round(at, 2), axis=0, return_index=True, return_inverse=True)
+    at = at[first]
+    corners = ids.reshape(-1, 3)
+    ends, third = np.sort(corners[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), 1), corners[:, [2, 0, 1]].ravel()
+    _, edge, count = np.unique(ends, axis=0, return_inverse=True, return_counts=True)
+    along = at[ends[:, 1]] - at[ends[:, 0]]
+    border = (count[edge] == 1) & (np.abs(along[:, 2]) > 0.9 * np.linalg.norm(along, axis=1))
+    ends, third = ends[border], third[border]
+    # the edges that go on from one another are one border
+    joined_up = connected_components(coo_matrix((np.ones(len(ends)), ends.T), (len(at),) * 2), False)[1][ends[:, 0]]
+    borders = []
+    for k in np.unique(joined_up):
+        points = at[ends[joined_up == k].ravel()]
+        foot, top = points[points[:, 2].argmin()], points[points[:, 2].argmax()]
+        if top[2] - foot[2] >= GAP_HEIGHT:
+            wall = (at[third[joined_up == k]].mean(0) - points.mean(0))[:2]   # the way its wall goes from it
+            borders.append((foot, top, wall / max(np.linalg.norm(wall), 1e-9)))
+    gaps = []
+    for i, j in combinations(range(len(borders)), 2):
+        (foot, top, wall), (foot2, top2, wall2) = borders[i], borders[j]
+        high, across = top[2] - foot[2], (foot2 + top2 - foot - top)[:2] / 2
+        wide = np.linalg.norm(across)
+        if (wide >= high or max(abs(foot2[2] - foot[2]), abs(top2[2] - top[2])) > 0.05 * high or wall @ wall2 < 0.5
+                or abs(across @ wall) >= 0.5 * wide):
+            continue
+        # what has corners in the gap is a wall with an opening under it, as at the Lorrainebrücke's arch
+        aside, up = np.linalg.norm(at[:, :2] - (foot + top + foot2 + top2)[:2] / 4, axis=1), (at[:, 2] - foot[2]) / high
+        if not ((aside < 0.25 * wide) & (up > 0.05) & (up < 0.95)).any():
+            gaps.append((wide, i, j))
+    found, closed = [], set()
+    for _, i, j in sorted(gaps):   # a border has one wall missing: the narrowest, and not one on to the next pier
+        if not closed & {i, j}:
+            closed |= {i, j}
+            (foot, top, _), (foot2, top2, _) = borders[i], borders[j]
+            found += [(foot, foot2, top2), (foot, top2, top)]
+    return np.array(found).reshape(-1, 3, 3)
+
+
 def seen_sides(triangles):
-    """The triangles once each, wound to the side they are seen from, those that are seen from both sides both ways: the layer is made to be
-    drawn from both, some of its parts are wound inwards, and the bars of many railings are open boxes. Those seen from nowhere stay as they are."""
+    """The triangles once each, with the end walls that are missing, wound to the side they are seen from, those that are seen from both sides
+    both ways: the layer is made to be drawn from both, some of its parts are wound inwards, and the bars of many railings are open boxes.
+    Those seen from nowhere stay as they are."""
     tris = once(np.array(triangles))
+    tris = np.concatenate([tris, end_walls(tris)])
     front, back = (seen(tris, ALL_ROUND) > SEEN).T
     return np.concatenate([tris[front | ~back], tris[back][:, ::-1]])
 

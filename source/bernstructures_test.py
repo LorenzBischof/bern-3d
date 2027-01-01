@@ -6,7 +6,8 @@ import shapely
 import shapely.affinity
 
 import bernstructures
-from bernstructures import joined, seen_sides, straight, surveyed
+from bernstructures import end_walls, joined, seen_sides, straight, surveyed
+from citybuildings import normals
 from citybuildings_test import facing, house
 
 
@@ -30,6 +31,29 @@ class SeenSides(unittest.TestCase):
         bar = house(eave=0)[8:] * (1, 0.01, 0.1 / 6) + (0, 0, 500)   # a bottom and a top, 10 cm apart
         for given in (bar, bar[:, ::-1]):
             self.assertEqual(facing(seen_sides(given)), facing(bar) | facing(bar[:, ::-1]))
+
+    def test_a_pier_without_its_ends_gets_them(self):
+        def pier(x, y, z, sides):   # upright walls, each in two parts one over the other
+            c = [(0, 0), (x, 0), (x, y), (0, y), (0, 0)]
+            return np.array([t for k in sides for low, high in ((0, z / 2), (z / 2, z))
+                             for a, b in zip(c[k:], c[k + 1:k + 2])
+                             for t in (((*a, low), (*b, low), (*b, high)), ((*a, low), (*b, high), (*a, high)))], float)
+        added = end_walls(pier(14, 5, 26, (0, 2)))
+        self.assertEqual(len(added), 4)   # both ends, and nothing across the walls there are
+        self.assertEqual({tuple(np.unique(t[:, 0])) for t in added}, {(0,), (14,)})
+        lids = np.array([[(0, 0, z), (14, a, z), (b, 5, z)] for z in (0, 26) for a, b in ((0, 14), (5, 0))], float)
+        ends = [t for t in seen_sides(np.concatenate([pier(14, 5, 26, (0, 2)), lids])) if np.ptp(t[:, 0]) == 0]
+        self.assertEqual(len(ends), 4)
+        self.assertEqual([normals(t[None])[0, 0] for t in ends], [1 if t[0, 0] else -1 for t in ends])   # seen from outside only
+        arch = np.array([[(14, 1, 26), (14, 4, 26), (14, 2.5, 10)]])
+        self.assertEqual(len(end_walls(np.concatenate([pier(14, 5, 26, (0, 2)), arch]))), 2)   # a wall with an opening under it
+        self.assertEqual(len(end_walls(pier(14, 5, 26, range(4)))), 0)   # a whole one
+        twins = end_walls(np.concatenate([pier(14, 2, 20, (0, 2)), pier(14, 2, 20, (0, 2)) + (0, 5, 0)]))
+        self.assertEqual(len(twins), 8)   # each its own ends
+        self.assertEqual(max(np.ptp(t[:, 1]) for t in twins), 2)
+        in_line = np.concatenate([pier(5, 1, 10, (0,)), pier(5, 1, 10, (0,)) + (8, 0, 0)])
+        self.assertEqual(len(end_walls(in_line)), 0)   # the gap between two walls in a row
+        self.assertEqual(len(end_walls(pier(14, 5, 3, (0, 2)))), 0)      # a deck's ends stay open
 
 
 class Outlines(unittest.TestCase):
