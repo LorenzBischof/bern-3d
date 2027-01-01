@@ -7,3 +7,7 @@ export const GRID = [2400000, 1000000];
 
 // The south-west corner of a square of 1 km (E-N, as its files are named) in m from ORIGIN.
 export const cornerOf = (name) => name.split('-').map((km, i) => km * 1000 - ORIGIN[i]);
+
+// the square of 1 km (E-N) a point is in, in m from ORIGIN, and whether it is one of `names` (a Set)
+export const squareOf = ([x, y]) => `${Math.floor((x + ORIGIN[0]) / 1000)}-${Math.floor((y + ORIGIN[1]) / 1000)}`;
+export const inSquares = (names) => (e, n) => names.has(squareOf([e, n]));

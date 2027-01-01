@@ -16,8 +16,12 @@ const meshopt = fileURLToPath(import.meta.resolve('meshoptimizer'));
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'bern-3d-reuse-')), dir = join(root, 'cache');
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const env = process.env.BERN3D_TILE_CACHE;
-  t.after(() => (env === undefined ? delete process.env.BERN3D_TILE_CACHE : (process.env.BERN3D_TILE_CACHE = env)));
+  const env = process.env.BERN3D_TILE_CACHE, envLimit = process.env.BERN3D_TILE_CACHE_MB;
+  t.after(() => {
+    if (env === undefined) delete process.env.BERN3D_TILE_CACHE; else process.env.BERN3D_TILE_CACHE = env;
+    if (envLimit === undefined) delete process.env.BERN3D_TILE_CACHE_MB; else process.env.BERN3D_TILE_CACHE_MB = envLimit;
+  });
+  delete process.env.BERN3D_TILE_CACHE_MB;
   let builds = 0;
   const out = () => {
     const at = join(root, `out${builds++}`);
@@ -147,18 +151,6 @@ test('a change to a module that content.mjs imports makes every tile again, to a
   assert.equal(cache.hits, 0);
 });
 
-test('processes that share the tiles make each once', (t) => {
-  const f = fixture(t), keys = Array.from({ length: 20 }, (_, i) => ['k', i]), made = [];
-  for (const k of [0, 1]) {
-    const cache = f.cache(), out = f.out();
-    cache.share = [k, 2];
-    for (const key of keys) cache.tile(key, out, () => (made.push(key[1]), glb(`tile ${key[1]}`)));
-  }
-  assert.ok(made.length === 20 && new Set(made).size === 20);
-  const cache = f.cache(), out = f.out();
-  for (const key of keys) assert.ok(existsSync(join(out, cache.tile(key, out, never).name)));
-});
-
 test('--no-cache, and a cache that cannot be written, make every tile', (t) => {
   const f = fixture(t), out = f.out();
   f.cache().tile(['k'], out, () => glb('cached'));
@@ -196,25 +188,39 @@ test('with --cache-only-used, prune keeps only the tiles this build used', (t) =
   assert.equal(made, 1);
 });
 
-test('prune removes the tiles used longest ago past 2.5 GiB, but none used within the hour', (t) => {
+test('prune removes the tiles used longest ago past 1 GiB (or BERN3D_TILE_CACHE_MB), but none used within the hour', (t) => {
   // sparse files: their size counts, not their blocks
-  const f = fixture(t), cache = f.cache(), out = f.out(), now = Date.now() / 1000, GiB = 2 ** 30;
+  const f = fixture(t), cache = f.cache(), out = f.out(), now = Date.now() / 1000, MiB = 2 ** 20;
   const keys = ['a', 'b', 'c', 'd', 'e'], at = {};
   for (const k of keys) at[k] = f.added(() => cache.tile([k], out, () => glb(k)));
-  // used: a now, b 30 min ago (both young), c, d and e 2, 3 and 4 hours ago; 1 GiB each
+  // used: a now, b 30 min ago (both young), c, d and e 2, 3 and 4 hours ago; 512 MiB each
   const ages = { a: 0, b: 1800, c: 7200, d: 10800, e: 14400 };
   for (const k of keys) {
-    truncateSync(`${at[k]}.glb`, GiB);
+    truncateSync(`${at[k]}.glb`, 512 * MiB);
     utimesSync(`${at[k]}.json`, now - ages[k], now - ages[k]);
   }
   // a hit is a use: e becomes the newest
   writeFileSync(`${at.e}.glb`, 'e');
   f.cache().tile(['e'], f.out(), never);
-  truncateSync(`${at.e}.glb`, GiB);
+  truncateSync(`${at.e}.glb`, 512 * MiB);
   cache.prune();
-  // e, a, b: 3 GiB, but a and b are young; c (4 GiB) and d go
+  // e, a, b: 1.5 GiB, but all three are young; c (2 GiB > 1 GiB) and d go
   for (const k of ['a', 'b', 'e']) assert.ok(existsSync(`${at[k]}.json`) && existsSync(`${at[k]}.glb`), `${k} kept`);
   for (const k of ['c', 'd']) assert.ok(!existsSync(`${at[k]}.json`) && !existsSync(`${at[k]}.glb`), `${k} removed`);
+
+  // BERN3D_TILE_CACHE_MB overrides the limit: with 256 MiB, an old 512 MiB tile is pruned while a smaller one stays
+  const f2 = fixture(t), out2 = f2.out();
+  process.env.BERN3D_TILE_CACHE_MB = '256';
+  const small = f2.cache();
+  const kept = f2.added(() => small.tile(['kept'], out2, () => glb('kept')));
+  const dropped = f2.added(() => small.tile(['dropped'], out2, () => glb('dropped')));
+  truncateSync(`${kept}.glb`, 100 * MiB);
+  truncateSync(`${dropped}.glb`, 200 * MiB);
+  utimesSync(`${kept}.json`, now - 7200, now - 7200);
+  utimesSync(`${dropped}.json`, now - 10800, now - 10800);
+  small.prune();
+  assert.ok(existsSync(`${kept}.json`) && existsSync(`${kept}.glb`));
+  assert.ok(!existsSync(`${dropped}.json`) && !existsSync(`${dropped}.glb`));
 });
 
 test('digestOf follows content, order and type, and refuses what it cannot take', () => {

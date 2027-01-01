@@ -13,8 +13,8 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// the most the cache keeps, the tiles used last first: some five builds
-const KEEP_BYTES = 2.5 * 2 ** 30;
+// the most the cache keeps, the tiles used last first: some two builds (BERN3D_TILE_CACHE_MB overrides)
+const KEEP_BYTES = 2 ** 30;
 // a tile younger than this is never removed: another build may be using it
 const YOUNG_MS = 3600e3;
 
@@ -79,7 +79,6 @@ export class TileCache {
   hits = 0;
   made = 0;
   used = new Set();
-  share = null;   // [k, n]: make only the tiles that fall to process k of n, and give null for the others
 
   // In $XDG_CACHE_HOME/bern-3d/tiles or BERN3D_TILE_CACHE; none with --no-cache, or where it can't be written.
   constructor(args) {
@@ -97,6 +96,8 @@ export class TileCache {
     this.dir = dir;
     this.code = codeDigest();
     this.onlyUsed = args.includes('--cache-only-used');
+    const limit = process.env.BERN3D_TILE_CACHE_MB ? Number(process.env.BERN3D_TILE_CACHE_MB) : NaN;
+    this.keepBytes = Number.isFinite(limit) && limit >= 0 ? limit * 2 ** 20 : KEEP_BYTES;
   }
 
   // The tile whose content is made from `parts` (digests, numbers, strings, arrays of them) into
@@ -104,9 +105,18 @@ export class TileCache {
   // of it } or null when the tile has no content. Returns that without the data, and the tile's
   // file name as `name`; null for no content.
   tile(parts, out, make) {
-    if (!this.dir) return this.write(make(), out);
-    const key = digest([this.code, parts]).slice(0, 32), at = join(this.dir, key);
-    if (this.share && parseInt(key.slice(0, 8), 16) % this.share[1] !== this.share[0]) return null;
+    const key = this.key(parts), entry = this.find(key, out);
+    return entry === undefined ? this.keep(key, make(), out) : entry;
+  }
+
+  key(parts) {
+    return this.dir && digest([this.code, parts]).slice(0, 32);
+  }
+
+  // What tile() returns if the cache has it, else undefined.
+  find(key, out) {
+    if (!this.dir) return undefined;
+    const at = join(this.dir, key);
     this.used.add(key);
     try {
       const entry = JSON.parse(readFileSync(`${at}.json`, 'utf8'));
@@ -117,9 +127,15 @@ export class TileCache {
       this.hits++;
       return entry;
     } catch {
-      // not there, or not whole (a build stopped while writing it): made again
+      return undefined;   // not there, or not whole (a build stopped while writing it): made again
     }
-    const entry = this.write(make(), out);
+  }
+
+  // Puts what tile()'s `make()` gives into `out` and the cache, and returns what tile() does.
+  keep(key, made, out) {
+    const entry = this.write(made, out);
+    if (!this.dir) return entry;
+    const at = join(this.dir, key);
     rmSync(`${at}.glb`, { force: true });   // one cut off
     if (entry) place(join(out, entry.name), `${at}.glb`, true);
     writeFileSync(`${at}.json.${process.pid}`, JSON.stringify(entry));
@@ -164,7 +180,7 @@ export class TileCache {
     let bytes = 0;
     for (const e of entries) {
       bytes += e.bytes;
-      if (bytes > KEEP_BYTES && now - e.used > YOUNG_MS) {
+      if (bytes > this.keepBytes && now - e.used > YOUNG_MS) {
         rmSync(`${e.at}.json`, { force: true });
         rmSync(`${e.at}.glb`, { force: true });
       }

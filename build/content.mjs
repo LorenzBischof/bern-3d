@@ -76,5 +76,5 @@ export function landTile({ size, e, n, region, inCity }) {
   const land = landPart(region, e, n, size, inCity);
   if (!land) return null;
   const [[, , low], [, , high]] = partBox(land.part);
-  return { ...glb([landMesh(land)], LAND_STEP), error: land.error, low, high };
+  return { ...glb([landMesh(land)], LAND_STEP), layer: 'land', error: land.error, low, high };
 }

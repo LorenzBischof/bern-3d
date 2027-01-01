@@ -78,6 +78,8 @@ moves.
   there and of what kind, an aerial photo or the laser scan where exactly. Where
   neither shows it, use the usual size and say in a comment that it is a guess,
   or leave the thing out.
+- Never use `public/` or `tiles/made/` of another worktree, not by a link either: they change under you. Share
+  builds and layers with `tools/shared` (docs/shared-builds.md).
 - To cover more squares, follow docs/updating-data.md ("More squares").
 - Download as little as possible: use what is in ~/.cache/bern-3d, and don't ask a source for the
   same file twice.

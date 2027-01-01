@@ -1,0 +1,148 @@
+#!/bin/sh
+# Builds of the city that the worktrees of a machine share through the Nix store (docs/shared-builds.md).
+set -eu
+usage='usage: tools/shared build OUT [--area=E-N,...] [NIX_BUILD_OPTION...]
+         the city, or these squares of 1 km, with the page; OUT is a folder, seen from the root of the worktree, new or made by this
+       tools/shared snapshot [--use]
+         puts tiles/made/ in the store as it is now, and says where, for other worktrees (--use replaces tiles/made with the link)
+       tools/shared use /nix/store/...-bern-made
+         takes a snapshot as tiles/made
+       tools/shared gc
+         deletes unreferenced bern-* builds and snapshots from the Nix store'
+fail() { echo "$1" >&2; exit "${2:-1}"; }
+cd "$(dirname "$0")/.."
+made=tiles/made
+store=${NIX_STORE_DIR:-/nix/store}
+
+# The data can be older than the scripts here. Building with it is allowed, as with build/build.mjs, but never silent.
+fresh() {
+  if ! stale=$(python3 source/make.py --stale --same-timetable); then
+    echo 'warning: could not check whether tiles/made fits this checkout' >&2
+  elif [ "$stale" != 'nothing to make' ]; then
+    echo "warning: the scripts here would make these layers of tiles/made again: $stale (docs/shared-builds.md)" >&2
+  fi
+}
+
+# Where tiles/made is in the store. The content names it, so what is there already is found again.
+stored() {
+  test -f "$made/index.json" || fail 'No tiles/made: download it, make it or use a snapshot (docs/shared-builds.md)'
+  [ -L "$made" ] || { nix store add --name bern-made "$made"; return; }
+  path=$(readlink -f "$made")
+  case "$path" in "$store"/*) echo "$path" ;; *) fail "tiles/made links to $path, which can change: use a snapshot (docs/shared-builds.md)" ;; esac
+}
+
+# Deletes dead store paths (and their dead .drv referrers) when no GC root claims them.
+drop() {
+  dead=
+  for p in "$@"; do
+    [ -n "$p" ] && [ -e "$p" ] || continue
+    case " $dead " in *" $p "*) continue ;; esac
+    roots=$(nix-store --query --roots "$p" 2>/dev/null) || continue
+    [ -z "$roots" ] || continue
+    dead="$dead $p"
+    for r in $(nix-store --query --referrers "$p" 2>/dev/null || true); do
+      case "$r" in
+        *.drv)
+          case " $dead " in *" $r "*) continue ;; esac
+          rroots=$(nix-store --query --roots "$r" 2>/dev/null) || continue
+          [ -z "$rroots" ] && dead="$dead $r"
+          ;;
+      esac
+    done
+  done
+  # shellcheck disable=SC2086
+  [ -n "$dead" ] && nix store delete $dead >/dev/null 2>&1 || true
+}
+
+[ $# -gt 0 ] || fail "$usage" 2
+command=$1
+shift
+case "$command" in
+  snapshot)
+    replace=
+    case "${1:-}" in '') ;; --use) replace=1; shift ;; *) fail "$usage" 2 ;; esac
+    [ $# = 0 ] || fail "$usage" 2
+    old_snap=$([ -L made-snapshot ] && readlink made-snapshot || true)
+    old_made=$([ -L "$made" ] && readlink "$made" || true)
+    path=$(stored)
+    fresh
+    nix build "$path" -o made-snapshot
+    if [ -n "$replace" ]; then
+      if [ ! -L "$made" ] || [ "$old_made" != "$path" ]; then
+        test -f "$path/index.json" || fail "snapshot $path is missing index.json"
+        rm -rf "$made"
+        nix build "$path" -o "$made"
+      fi
+      rm -f made-snapshot
+    fi
+    drop \
+      "$([ "$old_snap" != "$path" ] && printf '%s' "$old_snap" || true)" \
+      "$([ -n "$replace" ] && [ "$old_made" != "$path" ] && printf '%s' "$old_made" || true)"
+    echo "$path"
+    ;;
+  use)
+    [ $# = 1 ] || fail "$usage" 2
+    case "$1" in "$store"/*-bern-made) ;; *) fail "$usage" 2 ;; esac
+    if [ -e "$made" ] && [ ! -L "$made" ]; then fail 'tiles/made is a folder of its own here: move it away first'; fi
+    old_made=$([ -L "$made" ] && readlink "$made" || true)
+    nix build "$1" -o "$made"
+    fresh
+    if [ -n "$old_made" ] && [ "$old_made" != "$1" ]; then drop "$old_made"; fi
+    ;;
+  build)
+    case "${1:-}" in ''|-*) fail "$usage" 2 ;; esac
+    out=$1 area= dry=
+    while [ "$out" != / ] && [ "${out%/}" != "$out" ]; do out=${out%/}; done
+    shift
+    case "${1:-}" in --area=?*) area=${1#--area=}; shift ;; --area*) fail "$usage" 2 ;; esac
+    for arg in "$@"; do
+      case "$arg" in
+        --dry-run) dry=1 ;;
+        --no-link|--no-out-link|-o|--out-link|--out-link=*) fail "$arg conflicts with OUT" 2 ;;
+      esac
+    done
+    if [ -L "$out" ]; then fail "$out is a link: give a new or empty folder"; fi
+    if [ -e "$out" ] && [ ! -d "$out" ]; then fail "$out is not a folder"; fi
+    # .tiles is this build's claim on the tiles in the store, and is removed with the folder
+    if [ -d "$out" ] && [ ! -L "$out/.tiles" ] && [ -n "$(ls -A "$out")" ]; then
+      fail "$out has files in it that are not from tools/shared: give a new or empty folder"
+    fi
+    test -x node_modules/.bin/esbuild || fail 'Run nix develop or npm ci first, for the page'
+    old_tiles=$([ -L "$out/.tiles" ] && readlink "$out/.tiles" || true)
+    was_dir=$([ ! -L "$made" ] && echo 1 || true)
+    path=$(stored)
+    fresh
+    if [ -n "$dry" ]; then
+      nix build -f nix/city.nix --argstr made "$path" --argstr area "$area" --no-link "$@"
+      if [ -n "$was_dir" ]; then drop "$path"; fi
+      exit 0
+    fi
+    mkdir -p "$out"
+    nix build -f nix/city.nix --argstr made "$path" --argstr area "$area" -o "$out/.tiles" "$@"
+    # The tiles are links, and the page and what else is written there this worktree's own.
+    tiles=$(readlink "$out/.tiles") || fail "nix build left no $out/.tiles"
+    find "$out/" -mindepth 1 -maxdepth 1 -type l ! -name .tiles -exec rm {} +
+    ln -s "$tiles"/* "$out/"
+    sh build/page.sh "$out" local
+    drop \
+      "$([ "$old_tiles" != "$tiles" ] && printf '%s' "$old_tiles" || true)" \
+      "$([ -n "$was_dir" ] && printf '%s' "$path" || true)"
+    ;;
+  gc)
+    [ $# = 0 ] || fail "$usage" 2
+    dead=
+    for p in "$store"/*-bern-city "$store"/*-bern-city.drv "$store"/*-bern-made \
+      "$store"/*-bern-land-* "$store"/*-bern-square-* "$store"/*-bern-assembled*; do
+      [ -e "$p" ] || continue
+      roots=$(nix-store --query --roots "$p" 2>/dev/null) || continue
+      [ -z "$roots" ] && dead="$dead $p"
+    done
+    if [ -z "$dead" ]; then
+      echo 'nothing to delete'
+      exit 0
+    fi
+    # shellcheck disable=SC2086
+    nix store delete $dead
+    ;;
+  *) fail "$usage" 2 ;;
+esac
