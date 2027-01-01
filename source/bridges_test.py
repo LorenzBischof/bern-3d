@@ -143,5 +143,24 @@ class Decks(unittest.TestCase):
         self.assertEqual(Paved([]).on(shapely.box(0, 0, 5, 5)), (None, False))
 
 
+class OnDeck(unittest.TestCase):
+    """barriers.py: which fences without bridge tags run onto a bridge, and the gaps in those that are its railings."""
+
+    def test_a_level_railing_past_an_abutment(self):
+        ground, level = np.array([30, 30, 24, 23.0]), np.full(4, 30.0)
+        self.assertTrue(barriers.on_deck(ground, level, (False, True)))
+        self.assertFalse(barriers.on_deck(ground, level, (False, False)))   # it ends in the air, with nothing to go on as
+
+    def test_not_under_a_deck_that_crosses(self):
+        self.assertFalse(barriers.on_deck(np.full(4, 24.0), np.array([24, 30, 30, 24.0]), (False, False)))
+
+    def test_the_opening_where_stairs_leave(self):
+        line = shapely.LineString([(0, 0), (30, 0)])
+        rails = [shapely.box(-1, -1, 10, 1), shapely.box(12.3, -1, 20, 1), shapely.box(27, -1, 31, 1)]
+        (gap,) = barriers.openings(line, rails)
+        self.assertAlmostEqual(gap.bounds[0], 10, delta=0.05)
+        self.assertAlmostEqual(gap.bounds[2], 12.3, delta=0.05)
+
+
 if __name__ == '__main__':
     unittest.main()
