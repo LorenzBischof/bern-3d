@@ -665,6 +665,8 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       old.texture.dispose();
     }
     made = layers;
+    atlasVersion++;
+    castersCache = null;
     [atlas.treeColour.value, atlas.treeNormals.value, atlas.treeDepth.value] = layers.map(({ texture }) => texture);
     [atlas.treeFinest.value, atlas.treeFinestNormal.value] = layers.map(({ texture }) => Math.log2(FRAMES * FRAME / texture.image.width));
     invalidate?.();
@@ -711,7 +713,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
   const grids = [];
   // the impostors by 2 km file: merged far mesh + lazy 500 m spatial sub-chunks when close
   const chunks = [];
-  let shadowKinds = null, groundNow = 0;   // for `casters`
+  let shadowKinds = null, groundNow = 0, castersCache = null, castersVersion = 0, atlasVersion = 0;   // for `casters`
   const splitChunks = [];
   const dirtySubs = [];
   let splitTick = 0;
@@ -885,11 +887,15 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       return { mesh, box: tbox, n: tr.n, maxHeight: tr.maxHeight, bandEnd: tr.bandEnd };
     });
     chunks.push({ tiers, packed: u.packed, materials, maxHeight: u.grid.maxHeight, start: first, n: m, box, stage, subs: null, splitting: null, split: false, usedAt: 0 });
+    castersVersion++;
+    castersCache = null;
     stale = true;
     invalidate?.();
   }
   function show(stage) {
     stage.start = performance.now();
+    castersVersion++;
+    castersCache = null;
     stale = true;
     invalidate?.();
   }
@@ -1379,12 +1385,21 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
 
   return {
     group,
-    // what tree-shadows.js draws, all trees whatever the view leaves out: a mesh, its box and count for each part of a file, and a
-    // `version` that changes with them or their pictures; null before the first trees show
+    // what tree-shadows.js draws, all trees whatever the view leaves out: each revealed chunk with its
+    // 2 km tiers and lazy 500 m sub-chunks, cached until stages, chunks or atlas change; null before stage 0 shows
     get casters() {
       if (stages[0].start === null) return null;
-      const tiers = chunks.filter(({ stage }) => stage.start !== null).flatMap((chunk) => chunk.tiers);
-      return { tiers, kinds: shadowKinds, atlas, version: `${tiers.length} ${atlas.treeColour.value.id}`, groundAt };
+      if (!castersCache) {
+        castersCache = {
+          chunks: chunks.filter(({ stage }) => stage.start !== null),
+          kinds: shadowKinds,
+          atlas,
+          chunkVersion: castersVersion,
+          atlasVersion,
+          groundAt,
+        };
+      }
+      return castersCache;
     },
     // all the trees in, though not yet their full pictures
     loaded: loading,

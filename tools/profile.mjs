@@ -36,7 +36,7 @@ const VIEWS = {
 const ALL_ABLATIONS = [
   'buildings', 'ground', 'water', 'trees', 'trees3d', 'treesimp', 'treesnear',
   'masts', 'lamps', 'rails', 'signals', 'transit',
-  'shadows', 'closeshadows', 'lamplight', 'headlights', 'windowsnight', 'rain',
+  'shadows', 'closeshadows', 'treeshadows', 'lamplight', 'headlights', 'windowsnight', 'rain',
 ];
 
 const USAGE = 'profile.mjs (URL | --serve=DIR) [NAME=HASH ...] [--gpu | --phone | --cdp=URL] [--browser=PACKAGE] [--size=WxH] [--views=LIST] [--frames=N] [--rounds=N] [--ablate] [--only=LIST] [--perdraw] [--motion] [--warm=CELSIUS] [--out=FILE]\n       profile.mjs --compare BASE.json HEAD.json';
@@ -316,6 +316,14 @@ function applyAblation(name) {
       : { active: false };
     case 'shadows': return zeroUniform('sunShade');
     case 'closeshadows': return zeroUniform('roofShare');
+    case 'treeshadows': {
+      const u = zeroUniform('treeShare');
+      if (!u.active) return u;
+      const prevUndo = window.__undoAblation;
+      const undoUpdate = stubMethod(city.treeShadows, 'update', undefined);
+      window.__undoAblation = () => { undoUpdate(); prevUndo?.(); };
+      return u;
+    }
     case 'lamplight': return zeroUniform('lampStrength');
     case 'headlights': return zeroUniform('hlStrength');
     case 'windowsnight': return zeroUniform('windowNight');

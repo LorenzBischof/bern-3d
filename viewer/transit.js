@@ -160,6 +160,7 @@ const STATE_WIDTH = 64;
 const SIGN_COLS = 8, SIGN_H = 48, SIGN_W = SIGN_H * SIGN_ASPECT;
 function material(look, extend) {
   const m = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+  m.defines = { TREE_SHADOWS: '' };
   m.customProgramCacheKey = () => (extend ? 'transit-city' : 'transit');
   m.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, { glass: { value: GLASS }, inside: { value: INSIDE } }, look);
