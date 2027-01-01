@@ -10,7 +10,7 @@
 // its roof.
 import * as THREE from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
-import { jsonHeader, loadGzip } from './layer.js';
+import { jsonHeader, loadGzip, onceNeeded } from './layer.js';
 import { TREE_SUN_GLSL, treeShadowUniforms } from './tree-shadows.js';
 
 const FLOOR = 450, SPAN = 450;        // m above the sea, as in build/shadows.mjs
@@ -569,18 +569,15 @@ export function createSunShadows({ url, query = '', frame, renderer, invalidate,
   let share = 0;        // how much of the shadows to show, 0 with the sun down
   let close = null;     // the depth map
   let tiles = null;     // [{ e, n, number, box in the scene, sun: where it was when its ceilings were made }]
-  let heights, cells, roofs, between, ceilings;
-  // heights that failed are asked for again as setSun is called, LOAD_AGAIN_MS later at the earliest,
-  // without the view counting as loading
-  let asked = false, retryAt = 0, waiting = false;
-  function load() {
-    asked = true;
-    waiting = !retryAt;
+  let heights, heightsHead = null, cells, roofs, between, ceilings;
+  const heightListeners = [];
+  const file = onceNeeded('sun shadows', () => (
     Promise.resolve(after).then(() => loadGzip(`${url}heights.bin.gz${query}`, 'high')).then((buffer) => {
-      const file = readHeights(buffer), found = file.head.tiles;
+      const read = readHeights(buffer), found = read.head.tiles;
       if (!found.length) return;
-      close = closeShadows(renderer, url, query, invalidate, file.head.casters, compile);
-      heights = file.heights;
+      close = closeShadows(renderer, url, query, invalidate, read.head.casters, compile);
+      heights = read.heights;
+      heightsHead = read.head;
       cells = new Uint16Array(AREA * AREA);
       roofs = cellTexture(cells, AREA, AREA);
       between = [0, 1].map(() => new THREE.WebGLRenderTarget(AREA, AREA, { ...targets, type: THREE.UnsignedIntType }));
@@ -595,15 +592,8 @@ export function createSunShadows({ url, query = '', frame, renderer, invalidate,
       });
       sunLook.sunTiles.value = cellTexture(numbers, width, high[1] - low[1] + 1);
       sunLook.sunCorner.value.set(...low);
-    }).catch((e) => {
-      console.warn(`no sun shadows: ${e.message}`);
-      asked = false;
-      retryAt = performance.now() + LOAD_AGAIN_MS;
-    }).finally(() => {
-      waiting = false;
-      invalidate?.();
-    });
-  }
+      for (const listener of heightListeners) listener(heights, heightsHead);
+    })), invalidate);
 
   // a tile's ceilings
   function sweep(tile) {
@@ -648,7 +638,16 @@ export function createSunShadows({ url, query = '', frame, renderer, invalidate,
   });
   return {
     // the heights or the shadows of the view still to come
-    get loading() { return share > 0 && (waiting || making || close?.loading); },
+    get loading() { return share > 0 && (file.waiting || making || close?.loading); },
+    get heightsWaiting() { return file.waiting; },
+    // Share heights.bin.gz with other daytime layers (contact.js) without downloading a second file.
+    needHeights(onReady) {
+      if (onReady && !heightListeners.includes(onReady)) {
+        heightListeners.push(onReady);
+        if (heights) onReady(heights, heightsHead);
+      }
+      file.need();
+    },
     // whether they are drawn
     get shown() { return sunLook.sunShade.value > 0; },
     // whether those close by are drawn from the buildings themselves
@@ -671,7 +670,7 @@ export function createSunShadows({ url, query = '', frame, renderer, invalidate,
         sunLook.sunFall.value.copy(towards).multiplyScalar(towards.z / along ** 2);
         making = !!tiles;
       }
-      if (share && !asked && performance.now() >= retryAt) load();
+      if (share) file.need();
       invalidate?.();
     },
     // before each frame, with the camera's matrices up to date; `near`: whether anything is close enough for the close shadows,

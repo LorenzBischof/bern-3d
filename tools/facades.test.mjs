@@ -91,3 +91,28 @@ test('an office the register has no storeys for has those its height tells, anot
   assert.deepEqual(rowsAt(windows(building(1, box(0, 12, 0, 7)), [0, 8014, 1060, 1220]), 6, 3.4), [0, 2]);
   assert.equal(rowsAt(windows(building(1, box(0, 12, 0, 15)), [0, 8014, 1060, 1251]), 6, 7.1), null);
 });
+
+test('walls receive period wall colour and pitched-eaves distance in alpha', () => {
+  // 10 m tall front wall (a = 0) topped by a pitched roof sloping from y = 10 at z = 0 up to y = 14 at z = -5
+  const pos = new Float32Array([
+    0, 0, 0, 10, 0, 0, 10, 10, 0, 0, 10, 0,   // wall corners (0..3)
+    0, 10, 0, 10, 10, 0, 10, 14, -5, 0, 14, -5,   // pitched roof corners (4..7)
+  ]);
+  const col = new Uint8Array([
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    180, 120, 100, 255, 180, 120, 100, 255, 180, 120, 100, 255, 180, 120, 100, 255,
+  ]);
+  const idx = new Uint32Array([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
+  const b = { egid: 42, position: pos, colour: col, index: idx, min: [0, 0, -5], max: [10, 14, 0], middle: [5, 2.5] };
+  addWindows([b], new Map([[42, HOME]]));
+  for (let v = 0; v < b.position.length / 3; v++) {
+    const a = b.colour[4 * v + 3], y = b.position[3 * v + 1];
+    if (a >= 128) {
+      assert.deepEqual([...b.colour.subarray(4 * v, 4 * v + 4)], [180, 120, 100, 255]);
+    } else {
+      assert.ok(b.colour[4 * v] > 180 && b.colour[4 * v + 1] > 180, 'wall vertex has Bernese plaster RGB');
+      const expectedAlpha = 127 - Math.round((10 - y) * 4);
+      assert.equal(a, expectedAlpha, `eaves alpha at y=${y}`);
+    }
+  }
+});

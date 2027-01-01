@@ -11,6 +11,7 @@
 //                   for each run its first cell from the west, its length and its heights. A height's upper 12
 //                   bits are over `floor` to `floor + span` m above the sea, the lower 4 how far
 //                   below it its shadow reaches, in steps of `reach` m; never 0. The tiles are those a shadow may lie in.
+//   contact.bin.gz  how built on each place's surroundings are (contact.mjs).
 //   E-N.bin.gz      the shells of the buildings that start in a tile, one of `casters`: {e, n, min, max, foot, pieces},
 //                   with its bounds in m from `origin` and the middle height of the buildings' feet. In `pieces`
 //                   of at most PIECE triangles, for the viewer to hand to the GPU one a frame: [indices, corners] of each. First
@@ -34,7 +35,8 @@ const LONG = 1 / Math.tan(2.5 * Math.PI / 180);   // m a shadow is long for a m 
 export function writeShadows(out, buildings, origin) {
   const dir = join(out, 'shadows');
   mkdirSync(dir, { recursive: true });
-  const roofs = roofTiles(roofHeights(buildings)), size = CELL * SIDE, near = new Set();
+  const squares = roofHeights(buildings);
+  const roofs = roofTiles(squares), size = CELL * SIDE, near = new Set();
   for (const [key, cells] of roofs) {
     const [e, n] = key.split(',').map(Number);
     cells.forEach((height, i) => {

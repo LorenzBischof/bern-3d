@@ -1,4 +1,5 @@
 import { bern, startTime } from './clock.js';
+import './grade.js';
 import * as THREE from 'three';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { createCity } from './city.js';
@@ -152,7 +153,7 @@ function light() {
   // while anything falls the sun is too weak for its shadows to be seen: they are left out, as at night
   if (what || deg <= 0) shadowSun = null;
   else if (!shadowSun || shadowSun.angleTo(dir) > SHADOWS_AGAIN) shadowSun = dir;
-  city.setSun(shadowSun ?? dir, what ? 0 : deg);
+  city.setSun(shadowSun ?? dir, what ? 0 : deg, day);
   city.water.setDate(ms);
   invalidate();
 }
