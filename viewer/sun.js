@@ -11,6 +11,7 @@
 import * as THREE from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { jsonHeader, loadGzip } from './layer.js';
+import { TREE_SUN_GLSL, treeShadowUniforms } from './tree-shadows.js';
 
 const FLOOR = 450, SPAN = 450;        // m above the sea, as in build/shadows.mjs
 const STEPS = 4095, REACH = 8;        // its heights' steps, and m a step of how far below its roof a shadow reaches
@@ -445,12 +446,17 @@ const SHADOW_GLSL = /* glsl */`
 // Takes the sun from an outdoor MeshLambertMaterial where it is in the buildings' shadow; before
 // anything else that shines is added to directDiffuse. Its fragment shader has vCityWorld (city.js).
 export function sunShadow(shader) {
-  Object.assign(shader.uniforms, sunLook);
+  Object.assign(shader.uniforms, sunLook, treeShadowUniforms);
   shader.fragmentShader = shader.fragmentShader
-    .replace('#include <common>', `#include <common>\n${SHADOW_GLSL}`)
+    .replace('#include <common>', `#include <common>\n${SHADOW_GLSL}\n${TREE_SUN_GLSL}`)
     .replace('#include <lights_fragment_end>', `
-      if (sunShade > 0.0)
-        reflectedLight.directDiffuse *= mix(1.0, sunReaching(vCityWorld, cityN), ${f(DARK)} * sunShade);
+      if (sunShade > 0.0) {
+        vec3 reaching = vec3(sunReaching(vCityWorld, cityN));
+        #ifdef TREE_SHADOWS
+          reaching *= treeSun(vCityWorld);
+        #endif
+        reflectedLight.directDiffuse *= mix(vec3(1.0), reaching, ${f(DARK)} * sunShade);
+      }
       #include <lights_fragment_end>`);
 }
 

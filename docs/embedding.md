@@ -139,8 +139,8 @@ had exceptions and does not establish a current dimming schedule for each street
 
 The buildings keep out the sun by day (`city.setSun`), from files the build makes (`build/shadows.mjs`,
 `shadows/` in the site), which `viewer/sun.js` loads once it is day: the roofs' heights every 2 m for the whole city, and
-within 200 m of the camera the buildings' shells, for straight edges. Trees, bridges, vehicles and the
-terrain throw no shadows, nor does a model placed in the city, while a building in `hide` still does.
+within 200 m of the camera the buildings' shells, for straight edges. The trees throw theirs on the ground alone, by the same rules (`viewer/tree-shadows.js`).
+Bridges, vehicles and the terrain throw no shadows, nor does a model placed in the city, while a building in `hide` still does.
 Each building is solid up to its roof, so the sun doesn't reach into an arcade or under a canopy.
 Nothing stops the street lamps' light, which shows little: some houses are lit from the street at the back.
 
