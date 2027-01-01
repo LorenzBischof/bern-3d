@@ -384,6 +384,7 @@ async function build(tilesDir, out, cache, layers) {
   }
   // the land first, as its tiles take next to nothing to send
   const [landRoot, cityRoot] = await Promise.all([land(lsize, li[0], li[1]), tile(size, lo[0], lo[1])]);
+  await makeMissing();
   await Promise.all(making);
   await started?.close();
   const roots = [cityRoot.node, landRoot.node];

@@ -40,23 +40,37 @@ case "$command" in
     echo "$path"
     ;;
   use)
-    case "${1:-}" in /nix/store/*-bern-made) ;; *) fail "$usage" 2 ;; esac
+    [ $# = 1 ] || fail "$usage" 2
+    case "$1" in /nix/store/*-bern-made) ;; *) fail "$usage" 2 ;; esac
     if [ -e "$made" ] && [ ! -L "$made" ]; then fail 'tiles/made is a folder of its own here: move it away first'; fi
     nix build "$1" -o "$made"
     fresh
     ;;
   build)
     case "${1:-}" in ''|-*) fail "$usage" 2 ;; esac
-    out=$1 area=
+    out=$1 area= dry=
+    while [ "$out" != / ] && [ "${out%/}" != "$out" ]; do out=${out%/}; done
     shift
     case "${1:-}" in --area=?*) area=${1#--area=}; shift ;; --area*) fail "$usage" 2 ;; esac
+    for arg in "$@"; do
+      case "$arg" in
+        --dry-run) dry=1 ;;
+        --no-link|--no-out-link|-o|--out-link|--out-link=*) fail "$arg conflicts with OUT" 2 ;;
+      esac
+    done
+    if [ -L "$out" ]; then fail "$out is a link: give a new or empty folder"; fi
+    if [ -e "$out" ] && [ ! -d "$out" ]; then fail "$out is not a folder"; fi
     # .tiles is this build's claim on the tiles in the store, and is removed with the folder
-    if [ -e "$out" ] && [ ! -L "$out/.tiles" ] && [ -n "$(ls -A "$out")" ]; then
+    if [ -d "$out" ] && [ ! -L "$out/.tiles" ] && [ -n "$(ls -A "$out")" ]; then
       fail "$out has files in it that are not from tools/shared: give a new or empty folder"
     fi
     test -x node_modules/.bin/esbuild || fail 'Run nix develop or npm ci first, for the page'
     path=$(stored)
     fresh
+    if [ -n "$dry" ]; then
+      nix build -f nix/city.nix --argstr made "$path" --argstr area "$area" --no-link "$@"
+      exit 0
+    fi
     mkdir -p "$out"
     nix build -f nix/city.nix --argstr made "$path" --argstr area "$area" -o "$out/.tiles" "$@"
     # The tiles are links, and the page and what else is written there this worktree's own.

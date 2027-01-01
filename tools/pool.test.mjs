@@ -4,11 +4,12 @@ import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { TilePool } from '../build/pool.mjs';
 
-// a worker that doubles numbers, is busy for as many ms, or fails
+// a worker that doubles numbers, is busy for as many ms, fails, or exits
 const worker = `data:text/javascript,${encodeURIComponent(`
   import { parentPort } from 'node:worker_threads';
   parentPort.on('message', ([kind, inputs]) => {
     if (kind === 'fail') throw new Error('no such tile');
+    if (kind === 'exit') process.exit(inputs[0]);
     if (kind === 'wait') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, inputs[0]);
     parentPort.postMessage(inputs.map((x) => 2 * x));
   });`)}`;
@@ -43,4 +44,10 @@ test('a worker that fails stops the build', () => {
     `const { TilePool } = await import(${pool}); await new TilePool(2, {}, ${JSON.stringify(worker)}).make('fail', [1]);`], { encoding: 'utf8' });
   assert.equal(status, 1);
   assert.match(stderr, /no such tile/);
+});
+
+test('a worker that exits unexpectedly rejects pending jobs instead of hanging', async (t) => {
+  const p = pool(t, 1);
+  await assert.rejects(p.make('exit', [1]), /worker exited with code 1/);
+  await assert.rejects(p.make('double', [1]), /worker exited with code 1/);
 });

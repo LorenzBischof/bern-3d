@@ -10,7 +10,16 @@ let
   }) { config = { }; overlays = [ ]; };
   inherit (pkgs.lib) fileset;
   build = fileset.toSource { root = ../build; fileset = fileset.fileFilter (f: f.hasExt "mjs") ../build; };
-  tiles = fileset.toSource { root = ../tiles; fileset = fileset.difference ../tiles ../tiles/made; };
+  # leave out tiles/made, any backup next to it (made.old, made.new) and dotfiles, without requiring tiles/made to exist
+  tiles = fileset.toSource {
+    root = ../tiles;
+    fileset = fileset.unions (
+      map (name: fileset.fileFilter (f: !(pkgs.lib.hasPrefix "." f.name)) (../tiles + "/${name}")) (
+        builtins.filter (name: !(pkgs.lib.hasPrefix "." name) && builtins.match "made([._-].*)?" name == null)
+          (builtins.attrNames (builtins.readDir ../tiles))
+      )
+    );
+  };
 in
 pkgs.runCommandLocal "bern-city" { inherit area; nativeBuildInputs = [ pkgs.nodejs ]; } ''
   ln -s ${import ./node-modules.nix pkgs}/node_modules .
