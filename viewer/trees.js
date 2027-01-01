@@ -29,13 +29,14 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 export const MODEL_REACH = 12;    // tree heights within which a tree is drawn as a 3D model: nearer, a phone's screen shows an impostor's blur
 const MODEL_FULL = 0.65;   // the share of that reach up to which it is the 3D model alone: from there the impostor takes over
 const FAR_EASE_MS = 300;   // how fast the reach follows what BUDGET allows
+const GROUND_REACH = 256;  // m round the camera whose trees say how high the ground is there
 const CELL = 64;           // m, the grid the trees near the camera are looked for in
 const REVEAL_MS = 400;
 const BARK = '#857b69';    // the barks' mean colour, where a picture is missing
 // the triangles the 3D models round the camera may have (all round, not only in view, so turning
 // never changes trees' levels)
 const BUDGET = 2400000;
-const PACKED = 500;        // steps a metre in the impostors' sizes
+export const PACKED = 500;        // steps a metre in the impostors' sizes
 const BINS = 96;           // steps of distance (in tree heights) in which the budget is shared
 const THIN_CROWN = 8, THIN_PX = 1, THIN_FOR = 10 / 3, THIN_BAND = 0.5;   // a usual crown in m, and the screen's own pixels
 // The trees `far` times as far off as thinning starts: those of a rank below `full` keep their size, from
@@ -70,7 +71,7 @@ const STAGE_WAIT_FIRST = 20000;   // ms a stage waits for its first file
 const STAGE_WAIT = 5000;   // ms after that for its others; those later still show as they come
 const FIRST_REACH = 2500;  // m from the camera to a file's trees, for them to be among the first
 // the impostors' views, as tree_models.mjs made them (models.bin says, and is checked)
-const FRAMES = 9, FRAME = 160;
+export const FRAMES = 9, FRAME = 160;
 const KINDS = 6;           // of tree
 const RANK_BANDS = 16;     // quadratic rank bands so trees group by kind for GPU L1 cache coherence while keeping far thinning tight
 
@@ -137,6 +138,26 @@ function modelMaterial(params, leaves, context) {
   return material;
 }
 
+// Which way an impostor's view `f` looks, and where a point `q` of the quad seen along `v` lies in it (and its step with the depth).
+export const VIEW_GLSL = /* glsl */`
+  const float LAST = ${(FRAMES - 1).toFixed(1)};
+  vec3 treeFrameDir(vec2 f) {
+    vec2 uv = f / LAST * 2.0 - 1.0;
+    float x = 0.5 * (uv.x + uv.y);
+    float z = 0.5 * (uv.x - uv.y);
+    return normalize(vec3(x, max(0.0, 1.0 - abs(x) - abs(z)), z));
+  }
+  vec4 treeFrameProj(vec2 f, vec3 q, vec3 v) {
+    vec3 fd = treeFrameDir(f);
+    vec3 fr = abs(fd.y) > 0.999 ? vec3(1.0, 0.0, 0.0) : normalize(cross(vec3(0.0, 1.0, 0.0), fd));
+    vec3 fu = cross(fd, fr);
+    float invDen = 1.0 / max(dot(v, fd), 0.25);
+    vec3 p0 = q - v * (dot(q, fd) * invDen);
+    vec2 baseUv = vec2(dot(p0, fr), dot(p0, fu)) * 0.5 + 0.5;
+    vec2 parUv = vec2(dot(v, fr), dot(v, fu)) * (0.5 * invDen);
+    return vec4(baseUv, parUv);
+  }`;
+
 // The impostor's material: a single quad projected onto the 3 nearest views of the hemi-octahedron
 // via per-frame virtual-plane projection and 1-tap depth parallax (3 texture fetches per view; 2 for
 // the single view far off), keeping the tree locked in world space at every angle including zenith.
@@ -159,7 +180,6 @@ function impostorMaterial(impostors, atlas, context, mode = 'near') {
   const isNear = mode === 'near', isFar = mode === 'far';
   const material = new THREE.MeshLambertMaterial({ alphaTest: 0.5 });
   material.customProgramCacheKey = () => (isNear ? 'tree-impostor' : `tree-impostor-${mode}`);
-  const LAST = FRAMES - 1;
   const each = (value) => ({ value: impostors.map(value) });
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, {
@@ -193,23 +213,7 @@ ${isFar ? `
 ${isNear ? `
         varying float vTreeQd;         // the quad's own depth along d, in crown radii
         flat varying vec4 vTreeZ;      // the projection's z terms, the crown radius along d in metres and depthBlend` : ''}
-        const float LAST = ${LAST.toFixed(1)};
-        vec3 treeFrameDir(vec2 f) {
-          vec2 uv = f / LAST * 2.0 - 1.0;
-          float x = 0.5 * (uv.x + uv.y);
-          float z = 0.5 * (uv.x - uv.y);
-          return normalize(vec3(x, max(0.0, 1.0 - abs(x) - abs(z)), z));
-        }
-        vec4 treeFrameProj(vec2 f, vec3 q, vec3 v) {
-          vec3 fd = treeFrameDir(f);
-          vec3 fr = abs(fd.y) > 0.999 ? vec3(1.0, 0.0, 0.0) : normalize(cross(vec3(0.0, 1.0, 0.0), fd));
-          vec3 fu = cross(fd, fr);
-          float invDen = 1.0 / max(dot(v, fd), 0.25);
-          vec3 p0 = q - v * (dot(q, fd) * invDen);
-          vec2 baseUv = vec2(dot(p0, fr), dot(p0, fu)) * 0.5 + 0.5;
-          vec2 parUv = vec2(dot(v, fr), dot(v, fu)) * (0.5 * invDen);
-          return vec4(baseUv, parUv);
-        }`)
+        ${VIEW_GLSL}`)
       .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = vec3(0.0, 1.0, 0.0);')
       .replace('#include <begin_vertex>', `
         int kind = int(treeKind);
@@ -661,6 +665,8 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       old.texture.dispose();
     }
     made = layers;
+    atlasVersion++;
+    castersCache = null;
     [atlas.treeColour.value, atlas.treeNormals.value, atlas.treeDepth.value] = layers.map(({ texture }) => texture);
     [atlas.treeFinest.value, atlas.treeFinestNormal.value] = layers.map(({ texture }) => Math.log2(FRAMES * FRAME / texture.image.width));
     invalidate?.();
@@ -707,6 +713,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
   const grids = [];
   // the impostors by 2 km file: merged far mesh + lazy 500 m spatial sub-chunks when close
   const chunks = [];
+  let shadowKinds = null, groundNow = 0, castersCache = null, castersVersion = 0, atlasVersion = 0;   // for `casters`
   const splitChunks = [];
   const dirtySubs = [];
   let splitTick = 0;
@@ -880,11 +887,15 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       return { mesh, box: tbox, n: tr.n, maxHeight: tr.maxHeight, bandEnd: tr.bandEnd };
     });
     chunks.push({ tiers, packed: u.packed, materials, maxHeight: u.grid.maxHeight, start: first, n: m, box, stage, subs: null, splitting: null, split: false, usedAt: 0 });
+    castersVersion++;
+    castersCache = null;
     stale = true;
     invalidate?.();
   }
   function show(stage) {
     stage.start = performance.now();
+    castersVersion++;
+    castersCache = null;
     stale = true;
     invalidate?.();
   }
@@ -983,6 +994,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     const { files } = list;
     const kinds = list.kinds.map((name) => models.kinds.find((k) => k.name === name)
       ?? (() => { throw new Error(`no model of the trees of kind ${name}`); })());
+    shadowKinds = kinds;
     if (kinds.length !== KINDS) throw new Error(`${kinds.length} kinds of tree, not ${KINDS}`);
     triangles = kinds.map((kind) => kind.triangles);
     let count = 0;
@@ -1352,8 +1364,43 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     }
   }
 
+  // the ground round a place, by the feet of the trees about it, the nearer counting more, so that it changes evenly
+  function groundAt(x, z) {
+    let sum = 0, weights = 0;
+    for (const { min, w, h, start, ids } of grids) {
+      const from = (at, low) => Math.max(0, Math.floor((at - GROUND_REACH - low) / CELL));
+      const to = (at, low, n) => Math.min(n - 1, Math.floor((at + GROUND_REACH - low) / CELL));
+      for (let r = from(z, min[1]); r <= to(z, min[1], h); r++) for (let c = from(x, min[0]); c <= to(x, min[0], w); c++) {
+        const cell = r * w + c;
+        if (start[cell] === start[cell + 1]) continue;
+        const dx = min[0] + (c + 0.5) * CELL - x, dz = min[1] + (r + 0.5) * CELL - z;
+        const weight = Math.max(0, 1 - (dx * dx + dz * dz) / GROUND_REACH ** 2) ** 2;
+        sum += weight * foot[3 * ids[start[cell]] + 1];
+        weights += weight;
+      }
+    }
+    if (weights) groundNow = sum / weights;
+    return groundNow;
+  }
+
   return {
     group,
+    // what tree-shadows.js draws, all trees whatever the view leaves out: each revealed chunk with its
+    // 2 km tiers and lazy 500 m sub-chunks, cached until stages, chunks or atlas change; null before stage 0 shows
+    get casters() {
+      if (stages[0].start === null) return null;
+      if (!castersCache) {
+        castersCache = {
+          chunks: chunks.filter(({ stage }) => stage.start !== null),
+          kinds: shadowKinds,
+          atlas,
+          chunkVersion: castersVersion,
+          atlasVersion,
+          groundAt,
+        };
+      }
+      return castersCache;
+    },
     // all the trees in, though not yet their full pictures
     loaded: loading,
     // the full pictures still to come, or the trees to dissolve in or the 3D models to reach as far as they may

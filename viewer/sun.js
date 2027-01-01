@@ -11,6 +11,7 @@
 import * as THREE from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { jsonHeader, loadGzip } from './layer.js';
+import { TREE_SUN_GLSL, treeShadowUniforms } from './tree-shadows.js';
 
 const FLOOR = 450, SPAN = 450;        // m above the sea, as in build/shadows.mjs
 const STEPS = 4095, REACH = 8;        // its heights' steps, and m a step of how far below its roof a shadow reaches
@@ -420,7 +421,7 @@ const SHADOW_GLSL = /* glsl */`
   float sunReaching(vec3 world, vec3 nWorld) {
     vec3 n = normalize(mat3(sunFrom) * nWorld), p = (sunFrom * vec4(world, 1.0)).xyz;
     vec2 wide = fwidth(p.xy) / ${f(CELL)};
-    if (dot(n, sunTowards) <= 0.0) return 1.0;   // turned away, dark anyway
+    if (dot(n, sunTowards) <= 0.0) return -1.0;   // turned away, dark anyway
     #ifdef CLOSE_SHADOWS
     float lit = 1.0, weight = roofShare * (1.0 - smoothstep(130.0, ${f(CLOSE)}, distance(p, roofEye)));
     if (weight > 0.0) {
@@ -445,20 +446,37 @@ const SHADOW_GLSL = /* glsl */`
 // Takes the sun from an outdoor MeshLambertMaterial where it is in the buildings' shadow; before
 // anything else that shines is added to directDiffuse. Its fragment shader has vCityWorld (city.js).
 export function sunShadow(shader) {
-  Object.assign(shader.uniforms, sunLook);
+  Object.assign(shader.uniforms, sunLook, treeShadowUniforms);
   shader.fragmentShader = shader.fragmentShader
-    .replace('#include <common>', `#include <common>\n${SHADOW_GLSL}`)
+    .replace('#include <common>', `#include <common>\n${SHADOW_GLSL}\n${TREE_SUN_GLSL}`)
     .replace('#include <lights_fragment_end>', `
-      if (sunShade > 0.0)
-        reflectedLight.directDiffuse *= mix(1.0, sunReaching(vCityWorld, cityN), ${f(DARK)} * sunShade);
+      if (sunShade > 0.0) {
+        float buildingSun = sunReaching(vCityWorld, cityN);
+        if (buildingSun >= 0.0) {
+          vec3 reaching = vec3(buildingSun);
+          #ifdef TREE_SHADOWS
+            if (treeShare > 0.0 && buildingSun > 0.001) {
+              #ifdef TREE_SHADOWS_CLOSE
+                float treeClose = 1.0 - smoothstep(130.0, ${f(CLOSE)}, distance(vCityWorld, cameraPosition));
+                if (treeClose > 0.0) reaching *= mix(vec3(1.0), treeSun(vCityWorld), treeClose);
+              #else
+                reaching *= treeSun(vCityWorld);
+              #endif
+            }
+          #endif
+          reflectedLight.directDiffuse *= mix(vec3(1.0), reaching, ${f(DARK)} * sunShade);
+        }
+      }
       #include <lights_fragment_end>`);
 }
 
 // The same material with the close shadows too, for what is within CLOSE of the camera: their code makes every pixel
-// dearer and compiling slower, also where it draws nothing.
+// dearer and compiling slower, also where it draws nothing. Materials that don't carry TREE_SHADOWS far off
+// (buildings, rails) also take tree shadows within CLOSE, faded out before the tile hands back to the far material.
 export function withCloseShadows(material) {
   const { onBeforeCompile, customProgramCacheKey } = material;
-  return Object.assign(material.clone(), { onBeforeCompile, customProgramCacheKey, defines: { ...material.defines, CLOSE_SHADOWS: '' } });
+  const tree = material.defines && 'TREE_SHADOWS' in material.defines ? {} : { TREE_SHADOWS: '', TREE_SHADOWS_CLOSE: '' };
+  return Object.assign(material.clone(), { onBeforeCompile, customProgramCacheKey, defines: { ...material.defines, CLOSE_SHADOWS: '', ...tree } });
 }
 
 // The build's file: its head, and `heights(cells, width, height, x0, y0)`, which fills `cells` with the heights of the

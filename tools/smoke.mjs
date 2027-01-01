@@ -99,7 +99,7 @@ check('the loading message is hidden once the view has loaded', await until(
 await drawAgain();
 check('only area builds show the preview notice', await page(
   `!document.getElementById('preview').hidden === !!bern3d.city.tiles.root.extras?.area`));
-check('but no shadows in the rain', await page('!bern3d.city.sunShadows.shown'));
+check('but no shadows in the rain', await page('!bern3d.city.sunShadows.shown && !bern3d.city.treeShadows.shown'));
 check('and all is drawn', await page(drawn) === 0);
 const frame = await page('bern3d.renderer.info.render.frame');
 check('the rain keeps drawing', await until(`bern3d.renderer.info.render.frame > ${frame + 2}`, gpu ? 5000 : 60000));
@@ -138,6 +138,7 @@ check('it snows when the link says so', await until("window.bern3d?.rain.visible
 await send('Page.navigate', { url: 'about:blank' });
 await send('Page.navigate', { url: `${url}#time=23:00&weather=none` });
 check('the street lamps are lit at night', await until('window.bern3d?.city.lamps.lit'));
+check('and nothing throws a shadow', await page('!bern3d.city.sunShadows.shown && !bern3d.city.treeShadows.shown'));
 // a link with every option, as the button copies it (`hold=`)
 // and from high up, where no building is drawn into the close shadow maps
 const view = 'cam=1700.00,900.00,600.00,1370.00,-20.00,330.00';
@@ -150,6 +151,7 @@ const shadows = await until('bern3d.city.sunShadows.shown');
 const before = await page('bern3d.renderer.info.render.frame');
 await drawAgain();
 check('the buildings throw shadows in the sun', shadows && await until(`bern3d.renderer.info.render.frame > ${before}`));
+check('and so do the trees', await until('bern3d.city.treeShadows.shown'));
 check('without the vehicles', await page('bern3d.transit === null'));
 check('all is drawn from high up', await page(drawn) === 0);
 const again = await copyLink();

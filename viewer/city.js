@@ -24,6 +24,7 @@ import { createSignals } from './signals.js';
 import { createMasts } from './masts.js';
 import { createParkDoors } from './park-doors.js';
 import { bern } from './clock.js';
+import { createTreeShadows } from './tree-shadows.js';
 import { CLOSE, createSunShadows, sunShadow, withCloseShadows } from './sun.js';
 import { drawWindows } from './windows.js';
 
@@ -195,6 +196,7 @@ const go = ([from, to]) => `smoothstep(${from.toFixed(2)}, ${to.toFixed(2)}, cit
 const pixelAt = { value: 0 };   // the size of a pixel 1 m away, in m
 function groundMaterial(reveal, extend, map = null) {
   const material = new THREE.MeshLambertMaterial({ vertexColors: true, map });
+  material.defines = { TREE_SHADOWS: '' };   // the trees' lie on it (tree-shadows.js)
   material.customProgramCacheKey = () => 'city-ground';
   material.onBeforeCompile = (shader) => {
     dissolveIn(shader, reveal);
@@ -351,6 +353,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), keep
   // the buildings' shadows by day (sun.js)
   const sunShadows = createSunShadows({ url: new URL('shadows/', base).href, query: VERSION || base.search, frame, renderer,
     invalidate, after: firstTiles, compile: compileClose });
+  const treeShadows = createTreeShadows({ casters: () => trees.casters, renderer, invalidate });
   const materials = { buildings: buildingsMaterial(reveal, extend), ground: groundMaterial(reveal, extend), water: water.material };
   // the materials for what is close to the camera, by those for the rest, and back
   const closeOf = new Map([materials.buildings, materials.ground, ...rails.lit].map((m) => [m, withCloseShadows(m)]));
@@ -569,6 +572,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), keep
       // not while the view comes in: its first squares are so large that the camera is in them
       sunShadows.update(camera, chooseMaterials(tilesUpdated) && sharpEnough, !this.loading);
       const extrasRevealing = trees.update(camera) || lightingUp;
+      treeShadows.update(camera, sunShadows.shown);   // by the same rules: none at night, in rain or in snow
       if (revealStart === null || reveal.value >= 1) return extrasRevealing;
       reveal.value = Math.min(1, (performance.now() - revealStart) / REVEAL_MS);
       if (reveal.value >= 1) firstTilesIn();
@@ -576,7 +580,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), keep
     },
     // the tileset, tiles for the view as it is, the trees, the tracks, the shadows or the lamps'
     // light still to load or come up; not what has failed for good
-    get loading() { return tilesLoading() || failed.pending || !sharpened || !extrasIn || trees.loading || lamps.loading || sunShadows.loading; },
+    get loading() { return tilesLoading() || failed.pending || !sharpened || !extrasIn || trees.loading || lamps.loading || sunShadows.loading || treeShadows.loading; },
     // when the first view's tiles are in (or FIRST_VIEW_WAIT has passed)
     firstView,
     // when the initial view's sharp ground & houses tiles are in (or SHARP_VIEW_WAIT after firstView)
@@ -591,6 +595,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), keep
     masts,
     parkDoors,
     sunShadows,
+    treeShadows,
     // whether the water was drawn in the last frame and moves, so that another frame should follow;
     // a frame for it alone doesn't keep the view from counting as settled
     waterMoving: false,
@@ -603,7 +608,10 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), keep
     },
     // where the sun is: the direction to it in the scene and its altitude in degrees; without this
     // the buildings throw no shadows by day
-    setSun: sunShadows.setSun,
+    setSun(dir, deg) {
+      sunShadows.setSun(dir, deg);
+      treeShadows.setSun(dir);
+    },
     setAmbient(skyColor, groundColor, sunScale = 1) {
       cityAmbient.citySky.value.copy(skyColor);
       cityAmbient.cityGround.value.copy(groundColor);

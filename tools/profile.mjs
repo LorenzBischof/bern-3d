@@ -36,7 +36,7 @@ const VIEWS = {
 const ALL_ABLATIONS = [
   'buildings', 'ground', 'water', 'trees', 'trees3d', 'treesimp', 'treesnear',
   'masts', 'lamps', 'rails', 'signals', 'transit',
-  'shadows', 'closeshadows', 'lamplight', 'headlights', 'windowsnight', 'rain',
+  'shadows', 'closeshadows', 'treeshadows', 'lamplight', 'headlights', 'windowsnight', 'rain',
 ];
 
 const USAGE = 'profile.mjs (URL | --serve=DIR) [NAME=HASH ...] [--gpu | --phone | --cdp=URL] [--browser=PACKAGE] [--size=WxH] [--views=LIST] [--frames=N] [--rounds=N] [--ablate] [--only=LIST] [--perdraw] [--motion] [--warm=CELSIUS] [--out=FILE]\n       profile.mjs --compare BASE.json HEAD.json';
@@ -78,7 +78,7 @@ async function measureSteady(count, useGpuTimer) {
   const { renderer: r, controls, city, transit, rain } = bern3d;
   const gl = r.getContext();
   const ext = useGpuTimer ? gl.getExtension('EXT_disjoint_timer_query_webgl2') : null;
-  const cpu = { tiles: 0, trees: 0, rails: 0, lamps: 0, signals: 0, masts: 0, sun: 0, transit: 0, render: 0, rain: 0 };
+  const cpu = { tiles: 0, trees: 0, rails: 0, lamps: 0, signals: 0, masts: 0, sun: 0, treeShadows: 0, transit: 0, render: 0, rain: 0 };
   const wrap = (obj, method, key) => {
     if (!obj || typeof obj[method] !== 'function') return () => {};
     const orig = obj[method];
@@ -98,6 +98,7 @@ async function measureSteady(count, useGpuTimer) {
     wrap(city.signals, 'update', 'signals'),
     wrap(city.masts, 'update', 'masts'),
     wrap(city.sunShadows, 'update', 'sun'),
+    wrap(city.treeShadows, 'update', 'treeShadows'),
     wrap(transit, 'update', 'transit'),
     wrap(r, 'render', 'render'),
     wrap(rain, 'draw', 'rain'),
@@ -315,6 +316,14 @@ function applyAblation(name) {
       : { active: false };
     case 'shadows': return zeroUniform('sunShade');
     case 'closeshadows': return zeroUniform('roofShare');
+    case 'treeshadows': {
+      const u = zeroUniform('treeShare');
+      if (!u.active) return u;
+      const prevUndo = window.__undoAblation;
+      const undoUpdate = stubMethod(city.treeShadows, 'update', undefined);
+      window.__undoAblation = () => { undoUpdate(); prevUndo?.(); };
+      return u;
+    }
     case 'lamplight': return zeroUniform('lampStrength');
     case 'headlights': return zeroUniform('hlStrength');
     case 'windowsnight': return zeroUniform('windowNight');
