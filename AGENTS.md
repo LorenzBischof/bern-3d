@@ -170,7 +170,8 @@ cheaper work per object first.
   samplers and registers in shared outdoor shaders slow daytime frames too even
   behind `if (uniform > 0.0)` guards; give distant layers a separate lean shader
   (`farOnly` in viewer/lamps.js) rather than compiling every close-up feature
-  into them.
+  into them, but only from where the full one has blended to the same fallback:
+  a whole chunk switches at once.
 - Keep 3D Tiles `geometricError` ladders balanced in build/ so high-altitude
   views can stay on coarse overview/preview tiles instead of pulling dense detail
   tiles (build/land.mjs, build/build.mjs). Drop fine surface steps in coarse tiles so

@@ -118,7 +118,7 @@ const LIGHT_FAR_ONLY_GLSL = /* glsl */`
     return lampColour * lampStrength * lampFarLight(gridPos, 1.0 / vec2(size), p, n, facing, wallFactor);
   }`;
 
-const LIGHT_GLSL = /* glsl */`
+const lightGlsl = (farPx) => /* glsl */`
   ${FAR_LIGHT_GLSL}
   uniform highp usampler2D lampGrid, lampIndex;
   uniform sampler2D lampData;
@@ -174,7 +174,7 @@ const LIGHT_GLSL = /* glsl */`
     float facing = max(0.0, 1.0 - n.z - 0.25 * max(n.z, 0.0));
     float wallFactor = ${f(WALL)} + ${f(1 - WALL)} * max(n.z, 0.0);
     float meterPerPx = length(world - cameraPosition) / lampPixels;
-    float farT = smoothstep(${f(FAR_PX[0])}, ${f(FAR_PX[1])}, meterPerPx);
+    float farT = smoothstep(${f(farPx[0])}, ${f(farPx[1])}, meterPerPx);
     vec2 invSize = 1.0 / vec2(size);
     if (farT >= 1.0) {
       return lampColour * lampStrength * lampFarLight(gridPos, invSize, p, n, facing, wallFactor);
@@ -205,11 +205,12 @@ const LIGHT_GLSL = /* glsl */`
 
 // Adds the lamps' light to an outdoor MeshLambertMaterial whose fragment shader has its point in
 // the scene as vCityWorld (city.js); after outdoorAmbient, so that the sun's share doesn't dim it.
-// `farOnly` uses only the O(1) height-aware lampFar lookup (for distant tree impostors).
-export function streetLight(shader, farOnly = false) {
+// `farOnly` uses only the O(1) height-aware lampFar lookup (for distant tree impostors); `farPx` is over which
+// m/px the others go over to it.
+export function streetLight(shader, farOnly = false, farPx = FAR_PX) {
   Object.assign(shader.uniforms, lampLook);
   shader.fragmentShader = shader.fragmentShader
-    .replace('#include <common>', `#include <common>\n${farOnly ? LIGHT_FAR_ONLY_GLSL : LIGHT_GLSL}`)
+    .replace('#include <common>', `#include <common>\n${farOnly ? LIGHT_FAR_ONLY_GLSL : lightGlsl(farPx)}`)
     .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
       if (lampStrength > 0.0)
         reflectedLight.directDiffuse += streetLampIrradiance(vCityWorld, cityN) * diffuseColor.rgb;`);
