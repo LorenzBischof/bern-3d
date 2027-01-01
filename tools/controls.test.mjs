@@ -459,3 +459,19 @@ test('a pinch let go before the pick answers zooms as far, not into the hill', (
   });
   for (const y of heights) assert.ok(Math.abs(y - heights[0]) < 2, `${heights}`);
 });
+
+test('only moving the camera counts as manual, not a touch', (t) => {
+  const { controls, canvas, send } = setup(t);
+  let manual = 0;
+  controls.addEventListener('manual', () => manual++);
+  send('pointerdown', 0, [400, 300]);
+  send('pointermove', 0, [402, 301]);
+  send('pointerup', 0, [402, 301]);
+  assert.equal(manual, 0);
+  send('pointerdown', 0, [400, 300]);
+  for (let x = 401; x < 410; x++) send('pointermove', 0, [x, 300]);
+  assert.ok(manual > 0);
+  manual = 0;
+  canvas.dispatchEvent(event('wheel', { clientX: 400, clientY: 300, deltaY: 100, deltaMode: 0 }));
+  assert.equal(manual, 1);
+});

@@ -22,11 +22,12 @@ const UNSURE = 4;                   // px of two fingers followed in a frame whi
 const GLIDE = 0.2;                  // s in which the glide after a gesture slows down to 1/e
 const GLIDE_OF = 100;               // ms at a gesture's end whose speed its glide goes on with
 const WHEEL_EASE = 0.06;            // s in which 1/e of the wheel's zoom is left to do
+const MOVED = 4;                    // px a finger goes before it moves the camera for sure, and doesn't only touch it
 const GRAZING = 0.2;                // the sine of the angle the view looks down at below which a drag gets no faster
 
 // `pick(ndc, found)` calls found with the point of the scene drawn at ndc (pick.js), or null, at once or
 // some frames later; it reads the next frame drawn, and a guess stands in until then. The camera moves in update(), called before each frame;
-// 'change' says that one is needed.
+// 'change' says that one is needed, and 'manual' that the user has begun to move the camera.
 export function createControls(camera, canvas, pick) {
   // For the camera's limits, the point looked at and what moves it from a script. Its own handlers
   // stay unconnected: it gets no element.
@@ -213,6 +214,9 @@ export function createControls(camera, canvas, pick) {
     return update.apply(controls, args);
   };
 
+  // No glide or zoom goes on, for what moves the camera from a script.
+  controls.rest = () => { glide = wheel = null; };
+
   const place = (e) => {
     const { left, top } = canvas.getBoundingClientRect();
     return { x: e.clientX - left, y: e.clientY - top };
@@ -220,14 +224,16 @@ export function createControls(camera, canvas, pick) {
   canvas.addEventListener('pointerdown', (e) => {
     if (pointers.size === 2) return;   // a third finger
     canvas.setPointerCapture(e.pointerId);
-    pointers.set(e.pointerId, place(e));
+    const at = place(e);
+    pointers.set(e.pointerId, { ...at, from: at });
     glide = wheel = null;
     begin(e.pointerType !== 'touch' && (e.button > 0 || e.ctrlKey || e.shiftKey || e.metaKey));
   });
   canvas.addEventListener('pointermove', (e) => {
     if (!pointers.has(e.pointerId)) return;
-    const at = place(e);
-    pointers.set(e.pointerId, at);
+    const at = place(e), { from } = pointers.get(e.pointerId);
+    pointers.set(e.pointerId, { ...at, from });
+    if (Math.hypot(at.x - from.x, at.y - from.y) > MOVED) controls.dispatchEvent({ type: 'manual' });
     if (left && Math.hypot(at.x - left.x, at.y - left.y) > LEFT_FROM) {
       glide = null;
       begin(false);
@@ -262,6 +268,7 @@ export function createControls(camera, canvas, pick) {
 
   function zoomAt(e, zoom) {
     const at = place(e);
+    controls.dispatchEvent({ type: 'manual' });
     glide = null;
     const current = wheel ??= { zoom: 0 };
     current.zoom += zoom;

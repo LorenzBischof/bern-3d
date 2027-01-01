@@ -11,6 +11,8 @@ import { createAtmosphere, untoneMapAgX, outdoorExposure, outdoorFlat, outdoorSu
 import { createWeather, falling, PRESETS } from './weather.js';
 import { createStill } from './still.js';
 import { offerFeedback } from './feedback.js';
+import { createHeights } from './heights.js';
+import { createLocate } from './locate.js';
 import { createRain, rainVeil, rainLook, setRainLook } from './rain.js';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });   // for the vehicles over a still city (still.js)
@@ -201,6 +203,7 @@ share.onclick = async () => {
     prompt('Copy this view link', link.href);
   }
 };
+const locate = createLocate({ camera, controls, city, heightAt: createHeights(renderer, city), invalidate });
 for (const trouble of ['load-retry', 'load-error']) {
   city.tiles.addEventListener(trouble, () => {
     if (!firstShown) status.textContent = 'Could not load the map. Retrying…';
@@ -238,6 +241,7 @@ function draw(time) {
   const frameStart = performance.now();
   const frameGap = time - lastFrame;
   lastFrame = time;
+  locate.update();
   controls.update();
   camera.updateMatrixWorld();
   const revealing = city.update();
@@ -264,6 +268,7 @@ function draw(time) {
     status.textContent = 'Loading Bern…';
     pick.at(new THREE.Vector2(), () => {});   // compiles its shader before the first touch
     share.hidden = false;
+    locate.offer();
     // agents look into feedback: rain, snow and grey skies would only hide what it is about
     offerFeedback(() => {
       const view = new URLSearchParams(viewLink().hash.slice(1));

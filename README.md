@@ -23,6 +23,9 @@ Zooming, turning and tilting go about the point you touch:
 | Turn | slide two fingers sideways, or twist them | drag with the right button | drag with Ctrl or Shift |
 | Tilt | slide two fingers up or down | the same, up or down | the same, up or down |
 
+The button at the bottom right flies to where you are and follows you, turning with your phone's compass, until you move the
+map. Your position stays in the browser.
+
 ## Development
 
 To run it on your own computer, clone the repository and follow [docs/development.md](docs/development.md).
