@@ -244,18 +244,20 @@ function leaveOut(mesh, hide) {
 }
 
 // Frees a tile's arrays once the GPU has them, as nothing here reads them again: kept, every tile
-// drawn is in memory twice. The ground's corners stay, for casting a ray at (docs/embedding.md); a ray
-// passes the rest by. three.js can't make the buffers again after a lost context (createCity does).
-function freeOnceSent(mesh, layer) {
+// drawn is in memory twice. When `keepGround` is true (default, for embedded raycasting in
+// docs/embedding.md), ground positions and indices stay in CPU memory while colours and normals
+// are freed; standalone pages using depth picking (`pick.js`) pass `keepGround: false` to free all.
+function freeOnceSent(mesh, layer, keepGround) {
   // tools/budget.mjs still counts them
   const free = function () { this.byteLength = this.array.byteLength; this.array = null; };
   const { attributes, index } = mesh.geometry;
-  if (layer === 'ground') {
-    attributes.color.onUpload(free);
+  if (layer === 'ground' && keepGround) {
+    attributes.color?.onUpload(free);
+    attributes.normal?.onUpload(free);
     return;
   }
   mesh.raycast = () => {};
-  for (const a of [index, ...Object.values(attributes)]) (a.isInterleavedBufferAttribute ? a.data : a).onUpload(free);
+  for (const a of [index, ...Object.values(attributes)]) if (a) (a.isInterleavedBufferAttribute ? a.data : a).onUpload(free);
 }
 
 // build.mjs gives every tile an axis-aligned box in the city grid. The standard
@@ -308,7 +310,7 @@ class CityTiles extends TilesRenderer {
 // view's sharp ground & houses tiles are in (sharpView, capped at SHARP_VIEW_WAIT after firstView).
 const FIRST_VIEW_WAIT = 20000;   // ms
 const SHARP_VIEW_WAIT = 4000;    // ms after firstView
-export function createCity({ url, tileset, frame = FRAME, hide = new Set(), camera, renderer, invalidate, extend }) {
+export function createCity({ url, tileset, frame = FRAME, hide = new Set(), keepGround = true, camera, renderer, invalidate, extend }) {
   let viewIn, sharpIn;
   const firstView = new Promise((done) => { viewIn = done; });
   setTimeout(viewIn, FIRST_VIEW_WAIT);
@@ -393,7 +395,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
       if (layer === 'buildings') leaveOut(o, hide);
       else if (layer === 'water') water.add(o);
       else if (layer === 'ground') ground.add(o);
-      freeOnceSent(o, layer);
+      freeOnceSent(o, layer, keepGround);
     });
     revealStart ??= performance.now();
     stale = true;
@@ -488,11 +490,16 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
       await new Promise((next) => setTimeout(next, 100));
     }
   }
+  let lastClose = null, lastNear = false, materialsDirty = true;
+  rails.loaded.then(() => { materialsDirty = true; }).catch(() => {});
   // What is within CLOSE of the camera takes its close material while there are such shadows, or its other one again: at that
   // distance both look the same. Returns whether anything is close, or soon will be.
   const eye = new THREE.Vector3(), railBox = new THREE.Box3();
-  function chooseMaterials() {
+  function chooseMaterials(force) {
     const shown = sunShadows.close;
+    if (!force && !materialsDirty && shown === lastClose) return lastNear;
+    materialsDirty = false;
+    lastClose = shown;
     let near = false;
     const choose = (mesh, distance) => {
       if (distance < CLOSE + 64) near = true;
@@ -510,6 +517,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
         if (box) choose(o, railBox.copy(box).applyMatrix4(o.matrixWorld).distanceToPoint(eye));
       }
     }
+    lastNear = near;
     return near;
   }
   // Compile the textured sculpture shader on the first frame and keep its material alive so
@@ -530,7 +538,9 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
     // load. True while the first tiles dissolve in, so that the frames keep coming.
     update() {
       retireSculpture();
-      if (viewChanged() || stale) {
+      const moved = viewChanged();
+      const tilesUpdated = moved || stale;
+      if (tilesUpdated) {
         stale = false;
         tiles.setResolutionFromRenderer(camera, renderer);
         tiles.update();
@@ -551,13 +561,13 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), came
       }
       this.waterMoving = water.update();
       const height = size.y;   // from viewChanged()
-      rails.update(camera, height);
-      const lightingUp = lamps.update(camera, height);
-      signals.update(camera, height);
-      masts.update(camera, height);
-      parkDoors.update(camera);
+      rails.update(camera, height, moved);
+      const lightingUp = lamps.update(camera, height, moved);
+      signals.update(camera, height, moved);
+      masts.update(camera, height, moved);
+      parkDoors.update(camera, moved);
       // not while the view comes in: its first squares are so large that the camera is in them
-      sunShadows.update(camera, chooseMaterials() && sharpEnough, !this.loading);
+      sunShadows.update(camera, chooseMaterials(tilesUpdated) && sharpEnough, !this.loading);
       const extrasRevealing = trees.update(camera) || lightingUp;
       if (revealStart === null || reveal.value >= 1) return extrasRevealing;
       reveal.value = Math.min(1, (performance.now() - revealStart) / REVEAL_MS);

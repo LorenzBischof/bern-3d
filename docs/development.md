@@ -159,6 +159,17 @@ nix develop -c node tools/startup.mjs 'http://localhost:8000/#time=12:00&weather
 nix develop -c node tools/filmstrip.mjs 'http://localhost:8000/#time=12:00&transit=off' film --at=3,6,10,20 --throttle=4g --gpu
 ```
 
+### Profiling layers and features
+
+`tools/profile.mjs` measures steady GPU/JS frame time, per-subsystem CPU time, per-layer GPU time with Early-Z intact (`--perdraw`, desktop GPU only), interleaved A/B/B/A layer/feature ablation (`--ablate`), and camera motion (`--motion`) on a desktop GPU or an Android phone over USB (`--phone`):
+
+```sh
+node tools/profile.mjs --serve=public --gpu --perdraw --motion --out=before.json
+node tools/profile.mjs --serve=public --gpu --ablate --views=street,night,above --rounds=2
+nix shell nixpkgs#android-tools -c node tools/profile.mjs --serve=public --phone --views=above,street,night
+node tools/profile.mjs --compare before.json after.json
+```
+
 ### Power and heat on a phone
 
 A phone that gets hot lowers its clocks: on a Pixel 9a the same frame took 20 to 30% longer after some minutes.
@@ -172,8 +183,10 @@ nix-shell -p android-tools --run 'node tools/power.mjs --serve=public --hash="ti
 
 A variant is JavaScript that changes the page and returns a function that changes it back. So what an idea could
 save at most is known before it is built: leave the thing out and look. `--redraw` draws the city in every
-frame, as while the view moves; without it the numbers are for a view held still. `--browser=app.vanadium.browser` is for
-GrapheneOS. Start with a cool phone and keep runs short, with the variants in question only: once it is warm, everything
+frame, as while the view moves; without it the numbers are for a view held still. Both `tools/power.mjs` and
+`tools/profile.mjs` share `tools/phone.mjs`, which auto-detects Chrome or GrapheneOS Vanadium (`--browser=PACKAGE`
+to override), uses `127.0.0.1` over `adb reverse`, checks battery temperature and free memory, and closes its tab on
+exit. Start with a cool phone and keep runs short, with the variants in question only: once it is warm, everything
 takes less power, for fewer frames. Compare `mJ/picture` too, and with the spread of the `as is` lines.
 
 On somebody's own phone, never load the map again and again in a tab: the browser keeps each page for its back

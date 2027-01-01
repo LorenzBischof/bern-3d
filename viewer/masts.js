@@ -11,7 +11,7 @@ import * as THREE from 'three';
 import { warmMaterials, loadGzip, jsonHeader, pixelsPerMetre } from './layer.js';
 import { slice } from './slice.js';
 
-const CHUNK = 2000;       // m
+const CHUNK = 4000;       // m
 const BAR_PX = 1.2;
 // Bars narrower than a pixel are drawn stronger than their real share, or they would be lost at once; from FAINT times
 // widened that is taken back, until at GONE times nothing is left.
@@ -99,6 +99,7 @@ export function createMasts({ url, frame, query = '', shade, extend, invalidate,
   const [solid, thin] = [true, false].map((is) => material({ shade, extend }, viewport, eye, is));
   const retire = warmMaterials(group, [solid, thin]);
   const chunks = [];
+  let dirty = true;
   const loaded = Promise.resolve(after).then(() => loadGzip(url + query, 'low')).then(async (buffer) => {
     const { head, n, from, way, width, colour } = parse(buffer), byChunk = new Map();
     for (let i = 0; i < n; i++) {
@@ -149,6 +150,7 @@ export function createMasts({ url, frame, query = '', shade, extend, invalidate,
     inverse.copy(group.matrix).invert();
     group.add(...meshes);
     group.updateMatrixWorld(true);
+    dirty = true;
     invalidate?.();
   });
 
@@ -156,9 +158,10 @@ export function createMasts({ url, frame, query = '', shade, extend, invalidate,
     group,
     loaded,
     // before each frame, with the camera's matrices up to date
-    update(camera, height) {
+    update(camera, height, moved = true) {
       retire();
-      if (!chunks.length) return;
+      if (!chunks.length || (!moved && !dirty)) return;
+      dirty = false;
       viewport.value = height;
       eye.value.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(inverse);
       const pixels = pixelsPerMetre(camera, height);

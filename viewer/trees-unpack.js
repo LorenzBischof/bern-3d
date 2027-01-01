@@ -8,7 +8,7 @@
 // kindOf and packed (the crown's scale and height in steps of 1/`steps` m, the turn and the rank as shares of 65535);
 // the box round them ({ min, max }); and the grid of cells near the camera looks in, with the trees numbered as in the city
 // ({ min, w, h, start, ids, radius, tallest, maxHeight, maxTopY }).
-export function unpack({ buffer, squares, count, first, frame: e, kinds, cell, thinWidest, packed: steps, bands = 16 }) {
+export function unpack({ buffer, squares, count, first, frame: e, kinds, cell, thinWidest, packed: steps, bands = 16, tierHeights = [20, Infinity] }) {
   const u16 = new Uint16Array(buffer, 0, 6 * count), u8 = new Uint8Array(buffer, 0, 12 * count);
   const foot = new Float32Array(3 * count), size = new Float32Array(3 * count), worldCentre = new Float32Array(3 * count);
   const boundRadius = new Float32Array(count), outerRadius = new Float32Array(count), crownBaseY = new Float32Array(count);
@@ -16,27 +16,36 @@ export function unpack({ buffer, squares, count, first, frame: e, kinds, cell, t
   const packed = new Uint16Array(4 * count);
   let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity, maxHeight = 0, maxTopY = -Infinity;
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
-  // Group trees by quadratic rank band (finer at low ranks where high-altitude thinning cuts tight,
-  // wider at high ranks) and by species kind within each band for GPU texture-array L1 cache coherence.
-  const squareOf = new Uint8Array(count), rankOf = new Float32Array(count);
-  const numKinds = kinds.length, buckets = bands * numKinds;
+  // Partition trees by height tier (so short/medium trees drop to the lean 1-view far shader
+  // without a single tall tree holding the whole 2 km file on the 3-view shader), then by
+  // quadratic rank band (for high-altitude thinning) and species kind (for GPU L1 coherence).
+  const squareOf = new Uint8Array(count), rankOf = new Float32Array(count), tierOf = new Uint8Array(count);
+  const numTiers = tierHeights.length, numKinds = kinds.length, perTier = bands * numKinds, buckets = numTiers * perTier;
   const bandOf = (rk) => Math.min(bands - 1, Math.floor(Math.sqrt(rk) * bands));
   const counts = new Uint32Array(buckets + 1);
   let read = 0;
   squares.forEach(([, , , n], q) => {
     for (let s = 0; s < n; s++, read++) {
-      const rk = s / n;
+      const rk = s / n, h = u16[6 * read + 3] / 100;
+      let tr = numTiers - 1;
+      for (let ti = 0; ti < numTiers - 1; ti++) if (h <= tierHeights[ti]) { tr = ti; break; }
       squareOf[read] = q;
       rankOf[read] = rk;
-      counts[bandOf(rk) * numKinds + u8[12 * read + 9] + 1]++;
+      tierOf[read] = tr;
+      counts[tr * perTier + bandOf(rk) * numKinds + u8[12 * read + 9] + 1]++;
     }
   });
   for (let b = 0; b < buckets; b++) counts[b + 1] += counts[b];
-  const bandEnd = new Uint32Array(bands);
-  for (let b = 0; b < bands; b++) bandEnd[b] = counts[(b + 1) * numKinds];
+  const tiers = [];
+  for (let ti = 0; ti < numTiers; ti++) {
+    const start = counts[ti * perTier], end = counts[(ti + 1) * perTier];
+    const bandEnd = new Uint32Array(bands);
+    for (let b = 0; b < bands; b++) bandEnd[b] = counts[ti * perTier + (b + 1) * numKinds] - start;
+    tiers.push({ start, n: end - start, maxHeight: 0, bandEnd, min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] });
+  }
   const pos = counts.slice(0, buckets), order = new Uint32Array(count);
   for (let t = 0; t < count; t++) {
-    order[pos[bandOf(rankOf[t]) * numKinds + u8[12 * t + 9]]++] = t;
+    order[pos[tierOf[t] * perTier + bandOf(rankOf[t]) * numKinds + u8[12 * t + 9]]++] = t;
   }
   const rank = Float32Array.from(order, (t) => rankOf[t]);
   for (let i = 0; i < count; i++) {
@@ -75,6 +84,14 @@ export function unpack({ buffer, squares, count, first, frame: e, kinds, cell, t
     max[0] = Math.max(max[0], px + reach); max[1] = Math.max(max[1], py + h); max[2] = Math.max(max[2], pz + reach);
     if (h > maxHeight) maxHeight = h;
     if (py + h > maxTopY) maxTopY = py + h;
+    const tr = tiers[tierOf[t]];
+    if (h > tr.maxHeight) tr.maxHeight = h;
+    if (px - reach < tr.min[0]) tr.min[0] = px - reach;
+    if (py < tr.min[1]) tr.min[1] = py;
+    if (pz - reach < tr.min[2]) tr.min[2] = pz - reach;
+    if (px + reach > tr.max[0]) tr.max[0] = px + reach;
+    if (py + h > tr.max[1]) tr.max[1] = py + h;
+    if (pz + reach > tr.max[2]) tr.max[2] = pz + reach;
   }
   // the grid of cells over the scene's x and z
   const gridW = Math.floor((x1 - x0) / cell) + 1, gridH = Math.floor((z1 - z0) / cell) + 1;
@@ -110,7 +127,9 @@ export function unpack({ buffer, squares, count, first, frame: e, kinds, cell, t
   }
 
   for (let j = 0; j < count; j++) ids[j] += first;
-  return { foot, size, worldCentre, boundRadius, outerRadius, crownBaseY, kindOf, packed, bandEnd, box: { min, max },
+  return { foot, size, worldCentre, boundRadius, outerRadius, crownBaseY, kindOf, packed,
+    tiers: tiers.filter((tr) => tr.n > 0).map(({ start, n, maxHeight, bandEnd, min: tmin, max: tmax }) => ({ start, n, maxHeight, bandEnd, box: { min: tmin, max: tmax } })),
+    box: { min, max },
     grid: { min: [x0, z0], w: gridW, h: gridH, start, ids, radius, tallest, maxHeight, maxTopY } };
 }
 

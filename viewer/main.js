@@ -56,7 +56,7 @@ function invalidate() {
 
 // the sky, the mountains on the horizon and the haze between
 const atmosphere = createAtmosphere(renderer);
-scene.add(atmosphere.mountains);
+scene.add(atmosphere.backdrop, atmosphere.mountains);
 atmosphere.compile().then(light);
 new THREE.TextureLoader().loadAsync('mountain-relief.png').then((relief) => {
   atmosphere.setRelief(relief);
@@ -97,7 +97,7 @@ const extend = (shader, layer) => {
   atmosphere.haze(shader);
 };
 const city = createCity({ url: new URL('tileset.json', location.href).href, tileset: window.tilesetIn,
-  camera, renderer, invalidate, extend });
+  keepGround: false, camera, renderer, invalidate, extend });
 scene.add(city.group);
 // A link without vehicles needs neither the timetable nor the vehicle models.
 const transit = options.get('transit') === 'off' ? null : createTransit({
@@ -142,7 +142,7 @@ function light() {
   atmosphere.light(city, sun.intensity, outdoorFlat(day));
   // a plain colour until the sky's shaders are ready
   renderer.setClearColor(untoneMapAgX(new THREE.Color(skyColor(deg)), renderer.toneMappingExposure));
-  if (atmosphere.draw(renderer.toneMappingExposure)) scene.background = atmosphere.sky;
+  atmosphere.draw(renderer.toneMappingExposure);
   transit?.setNight(1 - day);
   city.lamps.setNight(streetLighting(deg));
   city.signals.setNight(1 - day);

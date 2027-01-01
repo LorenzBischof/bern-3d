@@ -39,11 +39,11 @@ const BOUNCE = 0.3;       // the light the lit street gives back, and the houses
 const BELOW = 2;          // m under a lamp's foot from where its light fades, to none at twice that
 const NEAR = 6;           // m², the square of the distance within which 1 / d² is eased
 const LAMP_LIGHT = new THREE.Color('#ffd49a');   // as the heads: warm white LED, some 3000 K
-const INDEX_WIDTH = 2048;   // RGBA8 texels per row (2 uint16 lamp indices per texel)
-const DATA_WIDTH = 2048;    // RGBA32F texels per row (2 texels per unique lamp, L2-resident)
-const COUNT_PACK = 256;     // packs cell count (0..255) and ceil(maxHeadZ * 10) into one float32
+const INDEX_WIDTH = 2048;   // RGBA16UI texels per row (4 uint16 lamp indices per texel)
+const DATA_WIDTH = 2048;    // RGBA32F texels per row (2 texels per unique lamp, spatially sorted)
+const COUNT_PACK = 256;     // packs cell count (0..255) and ceil(maxHeadZ * 10) into one uint32
 const FAR_Z_BASE = 500;     // m subtracted from headZ in HalfFloat lampFar for ~0.06 m precision
-const FAR_PX = [6.0, 11.0]; // m/px (~1.5–2.6 px per 16 m cell) over which streetLampIrradiance blends to lampFar
+const FAR_PX = [5.0, 9.5];  // m/px over which streetLampIrradiance blends to the 8 m lampFar field
 const f = (v) => v.toFixed(3);   // a float in GLSL
 
 const empty = () => {
@@ -51,8 +51,13 @@ const empty = () => {
   t.needsUpdate = true;
   return t;
 };
-const emptyBytes = () => {
-  const t = new THREE.DataTexture(new Uint8Array(4), 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+const emptyGrid = () => {
+  const t = new THREE.DataTexture(new Uint32Array(2), 1, 1, THREE.RGIntegerFormat, THREE.UnsignedIntType);
+  t.needsUpdate = true;
+  return t;
+};
+const emptyIndex = () => {
+  const t = new THREE.DataTexture(new Uint16Array(4), 1, 1, THREE.RGBAIntegerFormat, THREE.UnsignedShortType);
   t.needsUpdate = true;
   return t;
 };
@@ -65,9 +70,9 @@ const emptyFar = () => {
 // shared by every material that streetLight changes; `lampStrength` 0 (by day, or before the lamps
 // are in) skips it all
 const lampLook = {
-  // per cell: .r = first texel in lampIndex (2 lamps per texel), .g = count + ceil(maxHeadZ * 10) * COUNT_PACK
-  lampGrid: { value: empty() },
-  lampIndex: { value: emptyBytes() },
+  // per cell (RG32UI): .r = first texel in lampIndex (4 lamps per texel), .g = count | (ceil(maxHeadZ * 10) << 8)
+  lampGrid: { value: emptyGrid() },
+  lampIndex: { value: emptyIndex() },
   // unique lamps, two RGBA32F texels each (0.5 MB total): head (east, north, up from ORIGIN), pole height;
   // direction to street (east, north), how far its middle is in pole heights, and share (negative without street)
   lampData: { value: empty() },
@@ -105,7 +110,7 @@ const LIGHT_FAR_ONLY_GLSL = /* glsl */`
   vec3 streetLampIrradiance(vec3 world, vec3 nWorld) {
     vec3 p = (lampFrom * vec4(world, 1.0)).xyz;
     vec2 gridPos = (p.xy - lampBounds.xy) * lampBounds.z;
-    ivec2 size = textureSize(lampFar, 0);
+    ivec2 size = textureSize(lampFar, 0) >> 1;
     if (any(lessThan(gridPos, vec2(0.0))) || any(greaterThanEqual(gridPos, vec2(size)))) return vec3(0.0);
     vec3 n = normalize(mat3(lampFrom) * nWorld);
     float facing = max(0.0, 1.0 - n.z - 0.25 * max(n.z, 0.0));
@@ -115,7 +120,8 @@ const LIGHT_FAR_ONLY_GLSL = /* glsl */`
 
 const LIGHT_GLSL = /* glsl */`
   ${FAR_LIGHT_GLSL}
-  uniform sampler2D lampGrid, lampIndex, lampData;
+  uniform highp usampler2D lampGrid, lampIndex;
+  uniform sampler2D lampData;
   uniform float lampPixels;
   // fade in [0, 1] at rotated street coordinates at; direct light is fade², bounce is fade
   float lampFade(vec2 at, bool everywhere) {
@@ -125,40 +131,37 @@ const LIGHT_GLSL = /* glsl */`
     vec2 core = at / (everywhere ? vec2(2.2) : vec2(3.4, 1.8));
     return (1.0 - e2) / (1.0 + dot(core, core));
   }
-  void addLamp(int id, vec3 p, vec3 n, float facing, bool belowHead, inout float sum, inout float bounce) {
-    int j = id << 1;
-    ivec2 tc = ivec2(j & ${DATA_WIDTH - 1}, j >> 11);
-    vec4 lamp = texelFetch(lampData, tc, 0);
-    vec4 street = texelFetch(lampData, ivec2(tc.x + 1, tc.y), 0);
-    float pole = lamp.w, share = abs(street.w);
-    vec3 d = lamp.xyz - p;
-    // what lies well below its foot is under the bridge it stands on, or behind the edge of a wall
-    share *= 1.0 - smoothstep(${f(BELOW)}, ${f(2 * BELOW)}, d.z - pole);
-    if (share <= 0.0) return;
-    bool everywhere = street.w < 0.0;
-    float h2 = pole * pole;
-    vec2 rot = vec2(d.x * street.y - d.y * street.x, -(d.x * street.x + d.y * street.y));
-    if (belowHead && d.z > 0.0) {
+  // Direct lamp light from the cell's headZ-sorted lamp list (breaks once lamp.z <= p.z).
+  float lampDirectLoop(int firstTexel, int count, vec3 p, vec3 n) {
+    float sum = 0.0;
+    uvec4 quad = uvec4(0u);
+    for (int k = 0; k < count; k++) {
+      int lane = k & 3;
+      if (lane == 0) {
+        int t = firstTexel + (k >> 2);
+        quad = texelFetch(lampIndex, ivec2(t & ${INDEX_WIDTH - 1}, t >> 11), 0);
+      }
+      int id = int(lane == 0 ? quad.x : lane == 1 ? quad.y : lane == 2 ? quad.z : quad.w);
+      int j = id << 1;
+      ivec2 tc = ivec2(j & ${DATA_WIDTH - 1}, j >> 11);
+      vec4 lamp = texelFetch(lampData, tc, 0);
+      vec4 street = texelFetch(lampData, ivec2(tc.x + 1, tc.y), 0);
+      vec3 d = lamp.xyz - p;
+      if (d.z <= 0.0) break;
       float nd = dot(n, d);
-      if (nd > 0.0) {
-        float d2 = dot(d, d), d2e = d2 + 1e-4;
-        // c = d.z / sqrt(d2e) > 0.05  <=>  d.z² > 0.0025 * d2e; nd_unit / c³ = nd * d2e / d.z³
-        if (d.z * d.z > 0.0025 * d2e) {
-          float f1 = lampFade(rot / d.z - vec2(0.0, street.z), everywhere);
-          if (f1 > 0.0) {
-            sum += share * (f1 * f1) * nd * d2e / (d.z * d.z * d.z) * (h2 + ${f(NEAR)}) / (d2 + ${f(NEAR)});
-          }
-        }
+      if (nd <= 0.0) continue;
+      float pole = lamp.w, d2 = dot(d, d), d2e = d2 + 1e-4;
+      if (d.z * d.z <= 0.0025 * d2e) continue;
+      float share = abs(street.w) * (1.0 - smoothstep(${f(BELOW)}, ${f(2 * BELOW)}, d.z - pole));
+      if (share <= 0.0) continue;
+      vec2 rot = vec2(d.x * street.y - d.y * street.x, -(d.x * street.x + d.y * street.y));
+      float f1 = lampFade(rot / d.z - vec2(0.0, street.z), street.w < 0.0);
+      if (f1 > 0.0) {
+        float h2 = pole * pole;
+        sum += share * (f1 * f1) * nd * d2e / (d.z * d.z * d.z) * (h2 + ${f(NEAR)}) / (d2 + ${f(NEAR)});
       }
     }
-    // the street round p's foot, lit by this lamp, lights what faces it, less with the height
-    if (facing > 0.0) {
-      float f2 = lampFade(rot / pole - vec2(0.0, street.z), everywhere);
-      if (f2 > 0.0) {
-        float up = max(pole - d.z, 0.0);
-        bounce += share * f2 * h2 / (h2 + up * up);
-      }
-    }
+    return sum;
   }
   // irradiance at p (in the scene), on a surface facing n
   vec3 streetLampIrradiance(vec3 world, vec3 nWorld) {
@@ -172,31 +175,29 @@ const LIGHT_GLSL = /* glsl */`
     float wallFactor = ${f(WALL)} + ${f(1 - WALL)} * max(n.z, 0.0);
     float meterPerPx = length(world - cameraPosition) / lampPixels;
     float farT = smoothstep(${f(FAR_PX[0])}, ${f(FAR_PX[1])}, meterPerPx);
+    vec2 invSize = 1.0 / vec2(size);
     if (farT >= 1.0) {
-      return lampColour * lampStrength * lampFarLight(gridPos, 1.0 / vec2(size), p, n, facing, wallFactor);
+      return lampColour * lampStrength * lampFarLight(gridPos, invSize, p, n, facing, wallFactor);
     }
-    vec2 cell = texelFetch(lampGrid, ivec2(gridPos), 0).rg;
-    int packed = int(cell.y + 0.5);
-    int count = packed & ${COUNT_PACK - 1};
-    float maxHeadZ = float(packed >> 8) * 0.1;
-    bool belowHead = p.z < maxHeadZ;
+    uvec2 cell = texelFetch(lampGrid, ivec2(gridPos), 0).rg;
+    int count = int(cell.y & ${COUNT_PACK - 1}u);
+    float maxHeadZ = float(cell.y >> 8u) * 0.1;
     float nearLight = 0.0;
-    if (count > 0 && (belowHead || facing > 0.0)) {
-      int firstTexel = int(cell.x + 0.5);
-      float sum = 0.0, bounce = 0.0;
-      ivec4 pair = ivec4(0);
-      for (int k = 0; k < count; k++) {
-        if ((k & 1) == 0) {
-          int t = firstTexel + (k >> 1);
-          pair = ivec4(texelFetch(lampIndex, ivec2(t & ${INDEX_WIDTH - 1}, t >> 11), 0) * 255.0 + 0.5);
+    if (count > 0) {
+      if (p.z < maxHeadZ) nearLight = lampDirectLoop(int(cell.x), count, p, n) * wallFactor;
+      // Smooth street bounce from 8 m bilinear lampFar (continuous across maxHeadZ, O(1) on roofs & walls)
+      if (facing > 0.0) {
+        vec4 farVal = texture(lampFar, gridPos * invSize);
+        if (farVal.g > 0.0) {
+          float pole = max(farVal.a, 1.0), footZ = farVal.b + ${f(FAR_Z_BASE)} - pole;
+          float belowFade = 1.0 - smoothstep(${f(BELOW)}, ${f(2 * BELOW)}, footZ - p.z);
+          float up = max(p.z - footZ, 0.0);
+          nearLight += farVal.g * belowFade * (pole * pole) / (pole * pole + up * up) * ${f(BOUNCE / 2)} * facing;
         }
-        int id = (k & 1) == 0 ? pair.x + (pair.y << 8) : pair.z + (pair.w << 8);
-        addLamp(id, p, n, facing, belowHead, sum, bounce);
       }
-      nearLight = sum * wallFactor + bounce * ${f(BOUNCE / 2)} * facing;
     }
     if (farT > 0.0) {
-      float farLight = lampFarLight(gridPos, 1.0 / vec2(size), p, n, facing, wallFactor);
+      float farLight = lampFarLight(gridPos, invSize, p, n, facing, wallFactor);
       nearLight = mix(nearLight, farLight, farT);
     }
     return lampColour * lampStrength * nearLight;
@@ -248,8 +249,14 @@ async function lightGrid(rows, count) {
     const r = Math.hypot(long, wide), s = street ? share : -share;
     x0 = Math.min(x0, bx - r); y0 = Math.min(y0, by - r); x1 = Math.max(x1, bx + r); y1 = Math.max(y1, by + r);
     const headZ = z + pole;
-    data.set([x, y, headZ, pole, cos, sin, middle, s], 8 * i);
-    lamps[i] = { x, y, z, headZ, pole, cos, sin, middle, share: s, bx, by, long, wide, r };
+    lamps[i] = { x, y, z, headZ, pole, cos, sin, middle, share: s, bx, by, long, wide, r,
+      tile: Math.floor(x / 64) * 4096 + Math.floor(y / 64) };
+  }
+  // Spatially sort lamps so every cell's lampData fetches land in 1-2 GPU cache lines
+  lamps.sort((a, b) => a.tile - b.tile || b.headZ - a.headZ);
+  for (let i = 0; i < count; i++) {
+    const l = lamps[i];
+    data.set([l.x, l.y, l.headZ, l.pole, l.cos, l.sin, l.middle, l.share], 8 * i);
   }
   await slice();
   const w = Math.ceil((x1 - x0) / CELL) + 1, h = Math.ceil((y1 - y0) / CELL) + 1;
@@ -275,93 +282,104 @@ async function lightGrid(rows, count) {
   let texels = 0;
   for (let k = 0; k < cells.length; k++) {
     const c = cells[k];
-    if (c) texels += (Math.min(c.length, COUNT_PACK - 1) + 1) >> 1;
+    if (c) texels += (Math.min(c.length, COUNT_PACK - 1) + 3) >> 2;
   }
   const indexRows = Math.max(1, Math.ceil(texels / INDEX_WIDTH));
-  const grid = new Float32Array(2 * w * h), index = new Uint8Array(INDEX_WIDTH * indexRows * 4);
-  const farD = new Float32Array(w * h), farB = new Float32Array(w * h), farH = new Float32Array(w * h), farP = new Float32Array(w * h);
+  const grid = new Uint32Array(2 * w * h), index = new Uint16Array(INDEX_WIDTH * indexRows * 4);
+  const fw = w * 2, fh = h * 2;
+  const far = new Uint16Array(4 * fw * fh), toHalf = THREE.DataUtils.toHalfFloat;
+  const farH = new Float32Array(fw * fh), farP = new Float32Array(fw * fh);
   let atTexel = 0;
   for (let k = 0; k < cells.length; k++) {
     if ((k & 4095) === 0) await slice();
     const c = cells[k];
     if (!c) continue;
+    // Sort each cell's lamps by headZ descending so the direct loop breaks once lamp.z <= p.z
+    if (c.length > 1) c.sort((a, b) => lamps[b].headZ - lamps[a].headZ);
     const n = Math.min(c.length, COUNT_PACK - 1);
-    let maxHeadZ = 0, baseZ = 0, baseW = 0;
+    const maxHeadZ = lamps[c[0]].headZ;
+    let baseZ = 0, baseW = 0;
     const gx = k % w, gy = (k - gx) / w;
     const cx = x0 + (gx + 0.5) * CELL, cy = y0 + (gy + 0.5) * CELL;
     const startTexel = atTexel;
     for (let m = 0; m < n; m++) {
       const id = c[m], l = lamps[id];
-      if (l.headZ > maxHeadZ) maxHeadZ = l.headZ;
-      const base = (atTexel + (m >> 1)) * 4 + (m & 1) * 2;
-      index[base] = id & 255;
-      index[base + 1] = id >> 8;
+      index[startTexel * 4 + m] = id;
       const dx = l.x - cx, dy = l.y - cy;
       const rotX = dx * l.sin - dy * l.cos, rotY = -(dx * l.cos + dy * l.sin);
       const f2 = lampFadeJs(rotX / l.pole, rotY / l.pole - l.middle, l.share < 0);
       const wt = Math.abs(l.share) * (f2 + 1e-3);
       baseZ += l.z * wt; baseW += wt;
     }
-    atTexel += (n + 1) >> 1;
+    atTexel += (n + 3) >> 2;
     grid[2 * k] = startTexel;
-    grid[2 * k + 1] = n + Math.max(0, Math.ceil(maxHeadZ * 10)) * COUNT_PACK;
+    grid[2 * k + 1] = n | (Math.max(0, Math.ceil(maxHeadZ * 10)) << 8);
 
-    // Height-aware distant cell average (2×2 subsamples to avoid cell-centre spikes)
+    // 8 m height-aware lightmap (the 2×2 sub-cells of each 16 m cell, stored directly instead of averaged)
     baseZ /= baseW;
-    let sumD = 0, sumB = 0, sumW = 0, sumHead = 0, sumPole = 0;
     for (let sy = 0; sy < 2; sy++) for (let sx = 0; sx < 2; sx++) {
       const px = x0 + (gx + 0.25 + 0.5 * sx) * CELL, py = y0 + (gy + 0.25 + 0.5 * sy) * CELL;
+      // Pick the dominant upper deck at this 8 m texel so bridge deck lamps and river-bank lamps
+      // never average into a fake mid-air elevation under arches.
+      let topZ = -Infinity, sumD = 0, sumB = 0, sumW = 0, sumHead = 0, sumPole = 0;
+      for (let m = 0; m < n; m++) {
+        const l = lamps[c[m]];
+        const dx = l.x - px, dy = l.y - py;
+        const rotX = dx * l.sin - dy * l.cos, rotY = -(dx * l.cos + dy * l.sin);
+        if (Math.abs(l.share) * lampFadeJs(rotX / l.pole, rotY / l.pole - l.middle, l.share < 0) > 0.08 && l.z > topZ) topZ = l.z;
+      }
+      const refZ = topZ > -Infinity ? topZ : baseZ;
       for (let m = 0; m < n; m++) {
         const l = lamps[c[m]], everywhere = l.share < 0;
         const dx = l.x - px, dy = l.y - py, dz = l.headZ - baseZ;
-        const share = Math.abs(l.share) * (1 - smoothstep(BELOW, 2 * BELOW, dz - l.pole));
-        if (share <= 0) continue;
         const h2 = l.pole * l.pole, d2 = dx * dx + dy * dy + dz * dz, d2e = d2 + 1e-4;
         const rotX = dx * l.sin - dy * l.cos, rotY = -(dx * l.cos + dy * l.sin);
-        if (dz > 0 && dz * dz > 0.0025 * d2e) {
+        const share = Math.abs(l.share) * (1 - smoothstep(BELOW, 2 * BELOW, dz - l.pole));
+        if (share > 0 && dz > 0 && dz * dz > 0.0025 * d2e) {
           const f1 = lampFadeJs(rotX / dz, rotY / dz - l.middle, everywhere);
           if (f1 > 0) {
-            const dTerm = share * (f1 * f1) * d2e / (dz * dz) * (h2 + NEAR) / (d2 + NEAR);
-            sumD += dTerm; sumHead += l.headZ * dTerm; sumPole += l.pole * dTerm; sumW += dTerm;
+            sumD += share * (f1 * f1) * d2e / (dz * dz) * (h2 + NEAR) / (d2 + NEAR);
           }
         }
         const f2 = lampFadeJs(rotX / l.pole, rotY / l.pole - l.middle, everywhere);
         if (f2 > 0) {
-          const up = Math.max(baseZ - l.z, 0);
-          const bTerm = share * f2 * h2 / (h2 + up * up);
-          sumB += bTerm;
-          if (sumW === 0) { sumHead += l.headZ * bTerm; sumPole += l.pole * bTerm; sumW += bTerm; }
+          const bShare = Math.abs(l.share) * (1 - smoothstep(BELOW, 2 * BELOW, l.z - refZ));
+          if (bShare > 0) {
+            const up = Math.max(refZ - l.z, 0);
+            const bTerm = bShare * f2 * h2 / (h2 + up * up);
+            sumB += bTerm;
+            if (Math.abs(refZ - l.z) <= 6) { sumHead += l.headZ * bTerm; sumPole += l.pole * bTerm; sumW += bTerm; }
+          }
         }
       }
+      const fk = (gy * 2 + sy) * fw + gx * 2 + sx;
+      far[4 * fk] = toHalf(Math.min(sumD, 65000));
+      far[4 * fk + 1] = toHalf(Math.min(sumB, 65000));
+      farH[fk] = sumW > 0 ? sumHead / sumW : baseZ + 6;
+      farP[fk] = sumW > 0 ? sumPole / sumW : 6;
     }
-    farD[k] = sumD * 0.25; farB[k] = sumB * 0.25;
-    farH[k] = sumW > 0 ? sumHead / sumW : baseZ + 6;
-    farP[k] = sumW > 0 ? sumPole / sumW : 6;
   }
   await slice();
-  // Dilate headZ/pole by 1 cell into empty boundary cells so hardware bilinear filtering never blends headZ with 0
-  const far = new Uint16Array(4 * w * h), toHalf = THREE.DataUtils.toHalfFloat;
-  for (let gy = 0; gy < h; gy++) {
-    if ((gy & 31) === 0) await slice();
-    for (let gx = 0; gx < w; gx++) {
-      const k = gy * w + gx;
+  // Dilate headZ/pole by 1 texel into empty boundary texels so hardware bilinear filtering never blends headZ with 0
+  for (let gy = 0; gy < fh; gy++) {
+    if ((gy & 63) === 0) await slice();
+    for (let gx = 0; gx < fw; gx++) {
+      const k = gy * fw + gx;
       let hz = farH[k], pl = farP[k];
       if (!pl) {
         let sh = 0, sp = 0, sn = 0;
         for (let oy = -1; oy <= 1; oy++) {
           const ny = gy + oy;
-          if (ny < 0 || ny >= h) continue;
+          if (ny < 0 || ny >= fh) continue;
           for (let ox = -1; ox <= 1; ox++) {
             const nx = gx + ox;
-            if (nx < 0 || nx >= w) continue;
-            const nk = ny * w + nx;
+            if (nx < 0 || nx >= fw) continue;
+            const nk = ny * fw + nx;
             if (farP[nk]) { sh += farH[nk]; sp += farP[nk]; sn++; }
           }
         }
         if (sn) { hz = sh / sn; pl = sp / sn; }
       }
-      far[4 * k] = toHalf(Math.min(farD[k], 65000));
-      far[4 * k + 1] = toHalf(Math.min(farB[k], 65000));
       far[4 * k + 2] = toHalf(pl ? hz - FAR_Z_BASE : 0);
       far[4 * k + 3] = toHalf(pl);
     }
@@ -371,11 +389,11 @@ async function lightGrid(rows, count) {
     t.needsUpdate = true;
     return t;
   };
-  const farTex = texture(far, w, h, THREE.RGBAFormat, THREE.HalfFloatType);
+  const farTex = texture(far, fw, fh, THREE.RGBAFormat, THREE.HalfFloatType);
   farTex.minFilter = farTex.magFilter = THREE.LinearFilter;
   return {
-    grid: texture(grid, w, h, THREE.RGFormat, THREE.FloatType),
-    index: texture(index, INDEX_WIDTH, indexRows, THREE.RGBAFormat, THREE.UnsignedByteType),
+    grid: texture(grid, w, h, THREE.RGIntegerFormat, THREE.UnsignedIntType),
+    index: texture(index, INDEX_WIDTH, indexRows, THREE.RGBAIntegerFormat, THREE.UnsignedShortType),
     data: texture(data, DATA_WIDTH, dataRows, THREE.RGBAFormat, THREE.FloatType),
     far: farTex,
     bounds: new THREE.Vector3(x0, y0, invCell),
@@ -419,7 +437,7 @@ export function createLamps({ url, frame, query = '', shade, extend, invalidate,
   const retire = warmMaterials(group, [poleMaterial, headMaterial], { instanced: true });
 
   const chunks = [];
-  let meshesReady = false, failed = false, rows = null, lampCount = 0;
+  let meshesReady = false, meshesDirty = true, failed = false, rows = null, lampCount = 0;
   let gridPromise = null, gridReady = false, since = null, up = 0, night = 0;
   const light = () => {
     const strength = (gridReady ? up : 0) * night;
@@ -503,6 +521,7 @@ export function createLamps({ url, frame, query = '', shade, extend, invalidate,
     }
     group.updateMatrixWorld(true);
     meshesReady = true;
+    meshesDirty = true;
     invalidate?.();
   }).catch((err) => { failed = true; throw err; });
 
@@ -514,22 +533,25 @@ export function createLamps({ url, frame, query = '', shade, extend, invalidate,
     get loading() { return !failed && night > 0 && (!gridReady || up < 1); },
     get lit() { return lampLook.lampStrength.value > 0; },
     // before each frame, with the camera's matrices up to date; true while the light comes up
-    update(camera, height) {
+    update(camera, height, moved = true) {
       retire();
-      const pixels = pixelsPerMetre(camera, height);
-      lampLook.lampPixels.value = pixels;
-      if (meshesReady) {
-        camLocal.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(lampLook.lampFrom.value);
-        const poleFar = cullDistance(pixels, THICK, HIGH);
-        // Glowing lamp heads stay visible farther at night against dark streets than grey poles by day.
-        const headFar = night > 0 ? poleFar * 2.5 : poleFar;
-        for (const c of chunks) {
-          const away = c.box.distanceToPoint(camLocal);
-          c.poles.visible = away < poleFar;
-          c.heads.visible = away < headFar;
-          const near = away < THICK * pixels;
-          c.poles.geometry = near ? pole : farPole;
-          c.heads.geometry = near ? head : farHead;
+      if (moved || meshesDirty) {
+        const pixels = pixelsPerMetre(camera, height);
+        lampLook.lampPixels.value = pixels;
+        if (meshesReady) {
+          meshesDirty = false;
+          camLocal.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(lampLook.lampFrom.value);
+          const poleFar = cullDistance(pixels, THICK, HIGH);
+          // Glowing lamp heads stay visible farther at night against dark streets than grey poles by day.
+          const headFar = night > 0 ? poleFar * 2.5 : poleFar;
+          for (const c of chunks) {
+            const away = c.box.distanceToPoint(camLocal);
+            c.poles.visible = away < poleFar;
+            c.heads.visible = away < headFar;
+            const near = away < THICK * pixels;
+            c.poles.geometry = near ? pole : farPole;
+            c.heads.geometry = near ? head : farHead;
+          }
         }
       }
       if (!gridReady || up === 1) return false;
@@ -540,6 +562,7 @@ export function createLamps({ url, frame, query = '', shade, extend, invalidate,
     // how dark it is, 0 by day to 1 at night
     setNight(amount) {
       if (night === amount) return;
+      if ((night > 0) !== (amount > 0)) meshesDirty = true;
       night = amount;
       if (night > 0) {
         wakeNight();

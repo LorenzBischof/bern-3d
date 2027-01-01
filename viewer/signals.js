@@ -217,7 +217,7 @@ export function createSignals({ url, frame, query = '', shade, extend, invalidat
   };
 
   const chunks = [], view = new THREE.Frustum(), viewMatrix = new THREE.Matrix4(), eye = new THREE.Vector3();
-  let batch = null, shown = 0, inView = false;
+  let batch = null, shown = 0, inView = false, dirty = true;
   const loaded = Promise.resolve(after).then(() => loadBinary(url + query)).then(async (buffer) => {
     const count = fileCount(buffer, 'CSIG', 'signals'), rows = new Int32Array(buffer, 12, COLUMNS * count);
     if (!count) return;
@@ -283,6 +283,7 @@ export function createSignals({ url, frame, query = '', shade, extend, invalidat
     look.signalPhase.value = phaseTex;
     dummyPhase.dispose();
     batch = mesh;
+    dirty = true;
     group.add(mesh);
     group.updateMatrixWorld(true);
     invalidate?.();
@@ -294,9 +295,10 @@ export function createSignals({ url, frame, query = '', shade, extend, invalidat
     // whether any are near and in view, and their lights to be kept going
     get inView() { return inView; },
     // before each frame, with the camera's matrices up to date
-    update(camera, height) {
+    update(camera, height, moved = true) {
       retire();
-      if (!batch) return;
+      if (!batch || (!moved && !dirty)) return;
+      dirty = false;
       view.setFromProjectionMatrix(viewMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
       eye.setFromMatrixPosition(camera.matrixWorld);
       inView = false;

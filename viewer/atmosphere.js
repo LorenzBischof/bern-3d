@@ -142,10 +142,37 @@ export function createAtmosphere(renderer, { northAngle = 0, type = THREE.HalfFl
   };
   scene.add(model, overlay(sky));
 
+  const skyBackdrop = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.ShaderMaterial({
+    uniforms: { skyCube: { value: cube.texture } },
+    vertexShader: /* glsl */`
+      varying vec3 direction;
+      void main() {
+        direction = position;
+        vec4 clip = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0);
+        gl_Position = clip.xyww;
+      }`,
+    fragmentShader: /* glsl */`
+      uniform samplerCube skyCube;
+      varying vec3 direction;
+      void main() {
+        gl_FragColor = textureCube(skyCube, direction);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+    side: THREE.BackSide, depthTest: true, depthFunc: THREE.LessEqualDepth, depthWrite: false,
+  }));
+  skyBackdrop.name = 'skybox';
+  skyBackdrop.frustumCulled = false;
+  skyBackdrop.renderOrder = 100;   // last opaque mesh, so Early-Z skips pixels covered by the city
+  skyBackdrop.raycast = () => {};
+  skyBackdrop.visible = false;
+
   const grey = new THREE.Color(), ambientSky = new THREE.Color(), ambientGround = new THREE.Color();
   return {
-    // the sky's cube: for scene.background and the rain's veil (rainLook.rainSky)
+    // the sky's cube: for scene.background (embedding) and the rain's veil (rainLook.rainSky)
     sky: cube.texture,
+    // Early-Z skybox mesh: drawn after opaque city/trees so covered pixels skip skybox shading
+    backdrop: skyBackdrop,
     // the hills and mountains on the horizon, to be added to the scene
     mountains: makeMountainBackdrop(hills),
 
@@ -190,6 +217,7 @@ export function createAtmosphere(renderer, { northAngle = 0, type = THREE.HalfFl
       sky.overcast.value = overcast;
       untoneMapAgX(h, exposure);
       camera.update(renderer, scene);
+      skyBackdrop.visible = true;
       return true;
     },
 

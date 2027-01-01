@@ -17,8 +17,8 @@ export const mountainShader = /* glsl */`
   uniform float nightAmount;
   uniform vec2 hillEast, hillNorth;
   vec4 mountainColour(vec3 d) {
+    if (!mountainsVisible || d.y < ${Math.sin(LOW).toFixed(6)} || d.y > ${Math.sin(HIGH).toFixed(6)}) return vec4(0.0);
     float elevation = asin(d.y);
-    if (!mountainsVisible || elevation < ${LOW} || elevation > ${HIGH}) return vec4(0.0);
     float bearing = atan(dot(d.xz, hillEast), dot(d.xz, hillNorth));
     vec4 slope = texture2D(mountainRelief, vec2(bearing / 6.2831853, (${HIGH} - elevation) / ${HIGH - LOW}));
     vec2 en = slope.rg * 2.0 - 1.0;

@@ -91,7 +91,8 @@ export const KEEP_ALPHA = /* glsl */`
 // turn about its trunk; an impostor's packed with its rank, trees-unpack.js), and `treeFade` (0 = impostor, 1 = 3D model; `treeFar` on the impostor).
 const INSTANCE = /* glsl */`
   attribute vec3 treeFoot;
-  vec3 treeTurn(vec3 p) { float c = cos(treeSize.z), s = sin(treeSize.z); return vec3(c * p.x + s * p.z, p.y, -s * p.x + c * p.z); }`;
+  vec3 treeTurnCS(vec3 p, float c, float s) { return vec3(c * p.x + s * p.z, p.y, -s * p.x + c * p.z); }
+  vec3 treeTurn(vec3 p) { return treeTurnCS(p, cos(treeSize.z), sin(treeSize.z)); }`;
 
 function common(shader, { reveal, thin, extend, shade }, instance, farOnly = false) {
   Object.assign(shader.uniforms, { treeReveal: reveal, treeThin: thin });
@@ -159,7 +160,6 @@ function impostorMaterial(impostors, atlas, context, mode = 'near') {
   const material = new THREE.MeshLambertMaterial({ alphaTest: 0.5 });
   material.customProgramCacheKey = () => (isNear ? 'tree-impostor' : `tree-impostor-${mode}`);
   const LAST = FRAMES - 1;
-  const VIEWS = [['x', 'vTreeF01.xy'], ['y', 'vTreeF01.zw'], ['z', 'vTreeF2T.xy']];   // the blended ones: weight and frame
   const each = (value) => ({ value: impostors.map(value) });
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, {
@@ -176,15 +176,16 @@ function impostorMaterial(impostors, atlas, context, mode = 'near') {
       .replace('#include <common>', `#include <common>
         attribute float ${isFar ? 'treeKind' : 'treeFar, treeKind'};
         uniform float treeThin;        // m from where they are thinned out
+${isFar ? '        uniform float treeFinest, treeFinestNormal;' : ''}
         uniform vec3 treeCentres[${KINDS}];
         uniform float treeRadii[${KINDS}], treeShades[${KINDS}];
         uniform vec2 treeHalfExts[${KINDS}];
-        flat varying vec2 vTreeKind;   // the pictures' layer and the shade
-        flat varying vec4 vTreeF2T;    // frame 2 (far: the only one) (xy) and treeTurn cos/sin (zw)
+        flat varying highp uint vTreeFrames; // packed 4-bit integers: kind, f0.xy (and f1.xy, f2.xy when !far)
+        flat varying vec4 vTreeTurnShade;    // treeTurn cos/sin (xy), shade (z), and far mipGain (w)
 ${isFar ? `
+        flat varying vec4 vTreeLod;          // mipLod - treeFinest, pad, nLod - treeFinestNormal, padN
         varying vec2 vTreeUv;` : `
-        flat varying vec4 vTreeF01;    // frame 0 (xy) and frame 1 (zw) indices
-        flat varying vec4 vTreeWF;     // barycentric weights (xyz) and treeFar (w)
+        flat varying vec4 vTreeWF;     // sorted barycentric weights (w.x >= w.y >= w.z) and treeFar (w)
         varying vec4 vTreeP0;          // frame 0: baseUv (xy) and parallax step (zw)
         varying vec2 vTreeFlat;        // the place on the quad, in views, for the mip level: the same whichever view is read
         varying vec4 vTreeP1;          // frame 1: baseUv (xy) and parallax step (zw)
@@ -215,8 +216,10 @@ ${isNear ? `
         vec3 treeCentre = treeCentres[kind];
         float treeRadius = treeRadii[kind];
         vec2 treeHalfExt = treeHalfExts[kind];
-        vTreeKind = vec2(treeKind, treeShades[kind]);
-        vec3 centreBase = treeFoot + treeTurn(treeCentre * treeSize.xyx);
+        float co = cos(treeSize.z), si = sin(treeSize.z);
+        vTreeTurnShade = vec4(co, si, treeShades[kind], 1.0);
+        vTreeFrames = uint(kind);
+        vec3 centreBase = treeFoot + treeTurnCS(treeCentre * treeSize.xyx, co, si);
         float baseDist = length(cameraPosition - centreBase);
         // far off, thinned out, as thinning() has it
         float full = 1.0 / clamp(baseDist / treeThin, 1.0, ${THIN_FOR.toFixed(4)});
@@ -225,16 +228,15 @@ ${isNear ? `
         float grow = 1.0 / (full + (band * band - beyond * beyond) / (2.0 * band));
         float widen = sqrt(grow * clamp((none - treeRank) / band, 0.0, 1.0));
         vec3 scale = treeSize.xyx * vec3(widen, min(widen, 1.0), widen);
-        vec3 centre = treeFoot + treeTurn(treeCentre * scale), transformed = centre;
+        vec3 centre = treeFoot + treeTurnCS(treeCentre * scale, co, si), transformed = centre;
         float treeFront = 0.0;   // m towards the camera at which the quad's depth lies
         // a tree beside the view needs no more work: the files reach far beyond it
-        vec4 seenAt = projectionMatrix * viewMatrix * vec4(centre, 1.0);
+        vec4 seenAt = projectionMatrix * (viewMatrix * vec4(centre, 1.0));
         float around = treeRadius * max(scale.x, scale.y) * 1.5 + 7e-8 * baseDist * baseDist;   // and as far as the earth's curve lowers it (CURVE in city.js)
         vec2 slant = vec2(projectionMatrix[0][0], projectionMatrix[1][1]);
         bool inView = all(lessThan(abs(seenAt.xy), seenAt.w + around * sqrt(1.0 + slant * slant)));
         // where the 3D model stands in full, or the tree is thinned out, the quad stays folded away
         if (inView && widen > 0.0${isFar ? '' : ' && treeFar < 1.0'}) {
-        float co = cos(treeSize.z), si = sin(treeSize.z);
         vec3 c = cameraPosition - centre;
         // camera vector in unscaled, unrotated model space
         vec3 dRaw = vec3(co * c.x - si * c.z, c.y, si * c.x + co * c.z) / scale;
@@ -271,7 +273,15 @@ ${isNear ? `
         }
         // far off, the view with the most weight takes over
         vec2 most = w.y >= w.x && w.y >= w.z ? f1 : w.z >= w.x && w.z >= w.y ? f2 : f0;
-${isFar ? '' : `
+${isFar ? `
+        vTreeFrames = uint(kind) | (uint(most.x + 0.5) << 4u) | (uint(most.y + 0.5) << 8u);
+        float farPixels = treeThin * ${(THIN_PX / THIN_CROWN).toFixed(4)} / baseDist;
+        float farRawLod = log2(max(${(0.5 * FRAME).toFixed(1)} / max(treeRadius * min(scale.x, scale.y) * farPixels, 1e-4), 1e-2));
+        float farMipLod = clamp(farRawLod - 0.5, treeFinest, 4.0);
+        float farNLod = min(max(farMipLod, treeFinestNormal), 3.0);
+        vTreeLod = vec4(farMipLod - treeFinest, 0.5 * exp2(ceil(farMipLod)) * ${(1 / FRAME).toFixed(7)},
+          farNLod - treeFinestNormal, 0.5 * exp2(ceil(farNLod)) * ${(1 / FRAME).toFixed(7)});
+        vTreeTurnShade.w = 1.0 + farMipLod * 0.25;` : `
         // treeThin is where THIN_CROWN m are THIN_PX pixels
         float pixels = treeThin * ${(THIN_PX / THIN_CROWN).toFixed(4)} / baseDist;   // a metre there
         float high = treeSize.y * pixels;
@@ -279,18 +289,23 @@ ${isFar ? '' : `
         float leftOut = ${LEFT_OUT.toFixed(2)} * (1.0 - smoothstep(${LEAN_TO.toFixed(1)}, ${LEAN_FROM.toFixed(1)}, high));
         // views that weigh little beside the main one are left out, which spares reading them, and the others fade in from 0
         if (single > 0.999) {
-          f0 = most; w = vec3(1.0, 0.0, 0.0);
+          f0 = most; f1 = most; f2 = most; w = vec3(1.0, 0.0, 0.0);
         } else {
           w = max(w - mix(leftOut, 1.0, single) * max(w.x, max(w.y, w.z)), 0.0);
           w /= w.x + w.y + w.z;
+          // sort descending by weight (w.x >= w.y >= w.z) so view 0 is always heaviest for exact early alpha discard
+          if (w.x < w.y) { vec2 tf = f0; f0 = f1; f1 = tf; float tw = w.x; w.x = w.y; w.y = tw; }
+          if (w.y < w.z) { vec2 tf = f1; f1 = f2; f2 = tf; float tw = w.y; w.y = w.z; w.z = tw; }
+          if (w.x < w.y) { vec2 tf = f0; f0 = f1; f1 = tf; float tw = w.x; w.x = w.y; w.y = tw; }
         }
-        float flattened = 1.0 - smoothstep(${TENT_TO.toFixed(1)}, ${TENT_FROM.toFixed(1)}, min(treeSize.y, ${DEPTH_TALL.toFixed(1)}) * pixels);`}
+        float flattened = 1.0 - smoothstep(${TENT_TO.toFixed(1)}, ${TENT_FROM.toFixed(1)}, min(treeSize.y, ${DEPTH_TALL.toFixed(1)}) * pixels);
+        vTreeFrames = uint(kind)
+          | (uint(f0.x + 0.5) << 4u) | (uint(f0.y + 0.5) << 8u)
+          | (uint(f1.x + 0.5) << 12u) | (uint(f1.y + 0.5) << 16u)
+          | (uint(f2.x + 0.5) << 20u) | (uint(f2.y + 0.5) << 24u);
+        vTreeWF = vec4(w, treeFar);`}
 ${isNear ? `
         float depthBlend = smoothstep(${DEPTH_FROM.toFixed(1)}, ${DEPTH_TO.toFixed(1)}, baseDist / min(treeSize.y, ${DEPTH_TALL.toFixed(1)}));` : ''}
-        vTreeF2T = vec4(${isFar ? 'most' : 'f2'}, co, si);
-${isFar ? '' : `
-        vTreeF01 = vec4(f0, f1);
-        vTreeWF = vec4(w, treeFar);`}
         // billboard plane perpendicular to d; tight cylindrical half-extents cut empty-sky
         // overdraw by 30-85%, while virtual-plane projection keeps every frame roll-invariant
         vec3 right = abs(d.y) > 0.999 ? vec3(1.0, 0.0, 0.0) : normalize(cross(vec3(0.0, 1.0, 0.0), d));
@@ -304,15 +319,22 @@ ${isFar ? '' : `
 ${isFar ? `
         // so far off, every corner is seen along d
         vTreeUv = treeFrameProj(most, q, d).xy;` : `
-        // perspective view ray at this quad corner (falls back smoothly to d at infinity)
-        vec3 vRay = normalize(d * max(camDist, 2.0 * treeRadius) - q * treeRadius);
-        vTreeP0 = treeFrameProj(f0, q, vRay);
-        vTreeP1 = w.y > 0.0 ? treeFrameProj(f1, q, vRay) : vec4(0.0);
-        vTreeP2 = w.z > 0.0 ? treeFrameProj(f2, q, vRay) : vec4(0.0);
-        // for as long as views are blended: without it they don't lie on each other, and a tree changes as it turns
-        vTreeP0.zw *= 1.0 - single; vTreeP1.zw *= 1.0 - single; vTreeP2.zw *= 1.0 - single;`}
+        if (single > 0.999) {
+          vTreeP0 = vec4(treeFrameProj(f0, q, d).xy, 0.0, 0.0);
+          vTreeP1 = vec4(0.0);
+          vTreeP2 = vec4(0.0);
+        } else {
+          // perspective view ray at this quad corner (falls back smoothly to d at infinity)
+          vec3 vRay = normalize(d * max(camDist, 2.0 * treeRadius) - q * treeRadius);
+          vTreeP0 = treeFrameProj(f0, q, vRay);
+          vTreeP1 = w.y > 0.0 ? treeFrameProj(f1, q, vRay) : vec4(0.0);
+          vTreeP2 = w.z > 0.0 ? treeFrameProj(f2, q, vRay) : vec4(0.0);
+          // for as long as views are blended: without it they don't lie on each other, and a tree changes as it turns
+          float parScale = 1.0 - single;
+          vTreeP0.zw *= parScale; vTreeP1.zw *= parScale; vTreeP2.zw *= parScale;
+        }`}
         vec3 local = treeCentre + q * treeRadius;
-        transformed = treeFoot + treeTurn(local * scale);
+        transformed = treeFoot + treeTurnCS(local * scale, co, si);
 ${isFar ? '' : `
         vTreeFlat = position.xy * vec2(halfW, halfH) * 0.5;`}
 ${isNear ? `
@@ -330,11 +352,10 @@ ${isNear ? `
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
         uniform sampler2DArray treeColour, treeNormals${isFar ? '' : ', treeDepth'};
-        uniform float treeFinest, treeFinestNormal;
-        flat varying vec2 vTreeKind;
-        flat varying vec4 vTreeF2T;
-${isFar ? 'varying vec2 vTreeUv;' : `
-        flat varying vec4 vTreeF01;
+        ${isFar ? '' : 'uniform float treeFinest, treeFinestNormal;'}
+        flat varying highp uint vTreeFrames;
+        flat varying vec4 vTreeTurnShade;
+${isFar ? '        flat varying vec4 vTreeLod;\n        varying vec2 vTreeUv;' : `
         flat varying vec4 vTreeWF;
         varying vec4 vTreeP0;
         varying vec2 vTreeFlat;
@@ -346,17 +367,17 @@ ${isNear ? `
         const float FRAMES = ${FRAMES.toFixed(1)};
         const float INV_FRAMES = ${(1 / FRAMES).toFixed(7)};
         const float INV_FRAME = ${(1 / FRAME).toFixed(7)};
-        vec3 treeAtlasPad(vec2 frame, vec2 q, float pad) {
+        vec3 treeAtlasPad(vec2 frame, vec2 q, float pad, float kindLayer) {
           vec2 cq = clamp(q, pad, 1.0 - pad);
-          return vec3((frame.x + cq.x) * INV_FRAMES, 1.0 - (frame.y + 1.0 - cq.y) * INV_FRAMES, vTreeKind.x);
+          return vec3((frame.x + cq.x) * INV_FRAMES, 1.0 - (frame.y + 1.0 - cq.y) * INV_FRAMES, kindLayer);
         }
-        vec4 treeSampleColour(vec2 frame, vec2 q, float lod, float pad) {
+        vec4 treeSampleColour(vec2 frame, vec2 q, float lod, float pad, float kindLayer) {
           if (q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) return vec4(0.0);
-          return textureLod(treeColour, treeAtlasPad(frame, q, pad), lod - treeFinest);
+          return textureLod(treeColour, treeAtlasPad(frame, q, pad, kindLayer), lod${isFar ? '' : ' - treeFinest'});
         }
-        vec3 treeTurnNormal(vec3 n) { return vec3(vTreeF2T.z * n.x + vTreeF2T.w * n.z, n.y, -vTreeF2T.w * n.x + vTreeF2T.z * n.z); }
-        vec3 treeSampleNormal(vec2 frame, vec2 q, float lod, float pad) {
-          return textureLod(treeNormals, treeAtlasPad(frame, q, pad), lod - treeFinestNormal).rgb * 2.0 - 1.0;
+        vec3 treeTurnNormal(vec3 n) { return vec3(vTreeTurnShade.x * n.x + vTreeTurnShade.y * n.z, n.y, -vTreeTurnShade.y * n.x + vTreeTurnShade.x * n.z); }
+        vec3 treeSampleNormal(vec2 frame, vec2 q, float lod, float pad, float kindLayer) {
+          return textureLod(treeNormals, treeAtlasPad(frame, q, pad, kindLayer), lod${isFar ? '' : ' - treeFinestNormal'}).rgb * 2.0 - 1.0;
         }`)
       .replace('void main() {', `void main() {
 ${isFar ? 'if (treeReveal < 1.0 && cityDither() >= treeReveal) discard;' : `
@@ -364,10 +385,17 @@ ${isFar ? 'if (treeReveal < 1.0 && cityDither() >= treeReveal) discard;' : `
           float cut = cityDither();
           if (cut >= treeReveal || cut < vTreeWF.w) discard;
         }`}
-        vec2 frame0 = ${isFar ? 'vTreeF2T.xy' : 'vTreeF01.xy'}, uv0 = ${isFar ? 'vTreeUv' : 'vTreeP0.xy'};
+        float treeKindLayer = float(vTreeFrames & 15u);
+        vec2 frame0 = vec2(float((vTreeFrames >> 4u) & 15u), float((vTreeFrames >> 8u) & 15u));
+        vec2 uv0 = ${isFar ? 'vTreeUv' : 'vTreeP0.xy'};
+${isFar ? `
+        vec4 treeAlbedo = treeSampleColour(frame0, uv0, vTreeLod.x, vTreeLod.y, treeKindLayer);
+        float treeAlpha = treeAlbedo.a * vTreeTurnShade.w;
+        if (treeAlpha < 0.5) discard;
+        vec3 treeNormal = treeSampleNormal(frame0, uv0, vTreeLod.z, vTreeLod.w, treeKindLayer);` : `
         // Smooth LOD from un-displaced UV (eliminates parallax derivative blur) and cap at mip 4
         // (1440 / 16 = 90 = 9 x 10 px/tile, exact integer tile boundaries, zero cross-tile bleed).
-        vec2 texel0 = ${isFar ? 'uv0' : 'vTreeFlat'} * ${FRAME.toFixed(1)};
+        vec2 texel0 = vTreeFlat * ${FRAME.toFixed(1)};
         vec2 ddx0 = dFdx(texel0), ddy0 = dFdy(texel0);
         float rawLod = 0.5 * log2(max(max(dot(ddx0, ddx0), dot(ddy0, ddy0)), 1e-4));
         float mipLod = clamp(rawLod - 0.5, treeFinest, 4.0);
@@ -377,36 +405,54 @@ ${isFar ? 'if (treeReveal < 1.0 && cityDither() >= treeReveal) discard;' : `
         float treeAlpha;
         vec3 treeNormal;
 ${isNear ? 'float leafD;' : ''}
-        ${isFar ? '' : 'if (vTreeP0.z == 0.0 && vTreeP0.w == 0.0 && vTreeWF.x >= 1.0) '}{
+        if (vTreeWF.y <= 0.0 && vTreeP0.z == 0.0 && vTreeP0.w == 0.0) {
           // Distant 1-frame fast path: colour first so empty pixels discard in 1 texture fetch
-          treeAlbedo = treeSampleColour(frame0, uv0, mipLod, pad);
+          treeAlbedo = treeSampleColour(frame0, uv0, mipLod, pad, treeKindLayer);
           treeAlpha = treeAlbedo.a * mipGain;
           if (treeAlpha < 0.5) discard;
           float nLod = min(max(mipLod, treeFinestNormal), 3.0);
           float padN = 0.5 * exp2(ceil(nLod)) * INV_FRAME;
-          treeNormal = treeSampleNormal(frame0, uv0, nLod, padN);
+          treeNormal = treeSampleNormal(frame0, uv0, nLod, padN, treeKindLayer);
           ${isNear ? 'leafD = vTreeQd;' : ''}
-        }${isFar ? '' : ` else {
-          // 3-frame barycentric blend with 1-tap depth parallax; normals fetched only after alpha discard
+        } else {
+          // 3-frame barycentric blend (sorted w.x >= w.y >= w.z) with 1-tap depth parallax;
+          // exact upper-bound alpha discard after view 0 & view 1 skips fetches on empty pixels.
           float nLod = min(max(mipLod, treeFinestNormal), 3.0);
           float padN = 0.5 * exp2(ceil(nLod)) * INV_FRAME;
-          float a0 = 0.0, a1 = 0.0, a2 = 0.0;
-          vec2 q0 = vTreeP0.xy, q1 = vTreeP1.xy, q2 = vTreeP2.xy;
-          treeAlbedo = vec4(0.0);
-          ${isNear ? 'leafD = 0.0;' : ''}
-${VIEWS.map(([k, frame], n) => `
-          if (vTreeWF.${k} > 0.0) {
-            float d = textureLod(treeDepth, treeAtlasPad(${frame}, vTreeP${n}.xy, padN), nLod - treeFinestNormal).r * 2.0 - 1.0;
-            q${n} += d * vTreeP${n}.zw;
-            vec4 c = treeSampleColour(${frame}, q${n}, mipLod, pad);
-            a${n} = vTreeWF.${k} * c.a;
-            treeAlbedo += vTreeWF.${k} * c;
-            ${isNear ? `leafD += a${n} * d;` : ''}
-          }`).join('')}
+          float d0 = textureLod(treeDepth, treeAtlasPad(frame0, uv0, padN, treeKindLayer), nLod - treeFinestNormal).r * 2.0 - 1.0;
+          vec2 q0 = uv0 + d0 * vTreeP0.zw;
+          vec4 c0 = treeSampleColour(frame0, q0, mipLod, pad, treeKindLayer);
+          float a0 = vTreeWF.x * c0.a;
+          if ((a0 + vTreeWF.y + vTreeWF.z) * mipGain < 0.5) discard;
+          treeAlbedo = vTreeWF.x * c0;
+          ${isNear ? 'leafD = a0 * d0;' : ''}
+          float a1 = 0.0, a2 = 0.0;
+          vec2 f1 = vec2(0.0), f2 = vec2(0.0), q1 = vTreeP1.xy, q2 = vTreeP2.xy;
+          if (vTreeWF.y > 0.0) {
+            f1 = vec2(float((vTreeFrames >> 12u) & 15u), float((vTreeFrames >> 16u) & 15u));
+            float d1 = textureLod(treeDepth, treeAtlasPad(f1, q1, padN, treeKindLayer), nLod - treeFinestNormal).r * 2.0 - 1.0;
+            q1 += d1 * vTreeP1.zw;
+            vec4 c1 = treeSampleColour(f1, q1, mipLod, pad, treeKindLayer);
+            a1 = vTreeWF.y * c1.a;
+            if ((a0 + a1 + vTreeWF.z) * mipGain < 0.5) discard;
+            treeAlbedo += vTreeWF.y * c1;
+            ${isNear ? 'leafD += a1 * d1;' : ''}
+          }
+          if (vTreeWF.z > 0.0) {
+            f2 = vec2(float((vTreeFrames >> 20u) & 15u), float((vTreeFrames >> 24u) & 15u));
+            float d2 = textureLod(treeDepth, treeAtlasPad(f2, q2, padN, treeKindLayer), nLod - treeFinestNormal).r * 2.0 - 1.0;
+            q2 += d2 * vTreeP2.zw;
+            vec4 c2 = treeSampleColour(f2, q2, mipLod, pad, treeKindLayer);
+            a2 = vTreeWF.z * c2.a;
+            treeAlbedo += vTreeWF.z * c2;
+            ${isNear ? 'leafD += a2 * d2;' : ''}
+          }
           treeAlpha = treeAlbedo.a * mipGain;
           if (treeAlpha < 0.5) discard;
           treeNormal = vec3(0.0);
-          ${VIEWS.map(([, frame], n) => `if (a${n} > 0.0) treeNormal += a${n} * treeSampleNormal(${frame}, q${n}, nLod, padN);`).join('\n          ')}
+          if (a0 > 0.0) treeNormal += a0 * treeSampleNormal(frame0, q0, nLod, padN, treeKindLayer);
+          if (a1 > 0.0) treeNormal += a1 * treeSampleNormal(f1, q1, nLod, padN, treeKindLayer);
+          if (a2 > 0.0) treeNormal += a2 * treeSampleNormal(f2, q2, nLod, padN, treeKindLayer);
           treeNormal /= max(treeAlbedo.a, 1e-4);
           ${isNear ? 'leafD = mix(leafD / max(treeAlbedo.a, 1e-4), vTreeQd, vTreeZ.w);' : ''}
         }`}${isNear ? `
@@ -414,7 +460,7 @@ ${VIEWS.map(([k, frame], n) => `
         float zQuad = -vTreeZ.y / (vTreeZ.x + gl_FragCoord.z * 2.0 - 1.0);
         float zLeaf = zQuad + (leafD - vTreeQd) * vTreeZ.z;
         gl_FragDepth = 0.5 * (vTreeZ.x * zLeaf + vTreeZ.y) / -zLeaf + 0.5;` : ''}`)
-      .replace('#include <map_fragment>', `diffuseColor *= vec4(treeColourOf(treeAlbedo) * vTreeKind.y, treeAlpha);`)
+      .replace('#include <map_fragment>', `diffuseColor *= vec4(treeColourOf(treeAlbedo) * vTreeTurnShade.z, treeAlpha);`)
       .replace('#include <normal_fragment_begin>', `
         float faceDirection = 1.0;
         vec3 normal = (viewMatrix * vec4(treeTurnNormal(treeNormal), 0.0)).xyz;
@@ -589,6 +635,8 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
   // Free each decoded ImageBitmap right after copyTextureToTexture (~150 MB across the 18 full atlases);
   // on WebGL context restore, re-upload small bitmaps or reload full atlases from browser cache.
   let made = [], savedSmall = null, savedKinds = null, savedFull = false;
+  let modelTextures = null;   // { barks, kindBarks, leaves } for webglcontextrestored reload after closing ImageBitmaps
+  const freeOnUpload = (attr) => attr.onUpload(function () { this.byteLength = this.array.byteLength; this.array = null; });
   const layered = (pictures, { keep = false } = {}) => {
     const [first] = pictures, last = pictures.length - 1;
     const texture = new THREE.DataArrayTexture(null, first.image.width, first.image.height, pictures.length);
@@ -619,8 +667,25 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
   };
   // three.js makes the other textures again after a lost context
   renderer?.domElement?.addEventListener?.('webglcontextrestored', () => {
-    if (savedFull && savedKinds) loadImpostors(savedKinds).catch(() => {});
-    else if (savedSmall) {
+    if (savedFull && savedKinds) {
+      loadImpostors(savedKinds).catch(() => {});
+      if (modelTextures) {
+        const reload = async (map, clones, file, kind) => Promise.all(Object.entries(map).map(async ([name, tex]) => {
+          const fresh = await picture(file(name), kind);
+          if (!fresh) return;
+          const targets = clones ? clones.filter((c) => c.source === tex.source) : [tex];
+          for (const t of targets) {
+            t.image = fresh.image;
+            t.flipY = fresh.flipY;
+            t.premultiplyAlpha = fresh.premultiplyAlpha;
+            t.needsUpdate = true;
+          }
+          await uploaded([...targets.map((t) => () => renderer.initTexture(t)), () => closeBitmap(tex)]);
+        }));
+        reload(modelTextures.barks, modelTextures.kindBarks, (n) => `bark-${n}.jpg`, { srgb: true, bitmap: true, anisotropy: 4 }).catch(() => {});
+        reload(modelTextures.leaves, null, (n) => `leaves-${n}.webp`, { multiplied: true, bitmap: true, anisotropy: 4 }).catch(() => {});
+      }
+    } else if (savedSmall) {
       for (const { send } of savedSmall) for (const layer of send) layer();
       invalidate?.();
     }
@@ -737,9 +802,9 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       const g = new THREE.InstancedBufferGeometry();
       g.index = flatIndex;
       for (const name of ['position', 'normal', 'uv']) g.setAttribute(name, quad.attributes[name]);
-      g.setAttribute('treeFoot', new THREE.InstancedBufferAttribute(sFoot, 3));
-      g.setAttribute('treePacked', new THREE.InstancedBufferAttribute(sPacked, 4, true));
-      g.setAttribute('treeKind', new THREE.InstancedBufferAttribute(sKind, 1));
+      g.setAttribute('treeFoot', freeOnUpload(new THREE.InstancedBufferAttribute(sFoot, 3)));
+      g.setAttribute('treePacked', freeOnUpload(new THREE.InstancedBufferAttribute(sPacked, 4, true)));
+      g.setAttribute('treeKind', freeOnUpload(new THREE.InstancedBufferAttribute(sKind, 1)));
       const far = new THREE.InstancedBufferAttribute(new Uint8Array(m), 1, true).setUsage(THREE.DynamicDrawUsage);
       g.setAttribute('treeFar', far);
       g.instanceCount = m;
@@ -793,23 +858,28 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     chunkOf.fill(chunks.length, first, first + u.kindOf.length);
     const m = u.kindOf.length, box = new THREE.Box3(new THREE.Vector3(...u.box.min), new THREE.Vector3(...u.box.max));
     grids.push({ ...u.grid, box });
-    const g = new THREE.InstancedBufferGeometry();
-    g.index = flatIndex;
-    for (const name of ['position', 'normal', 'uv']) g.setAttribute(name, quad.attributes[name]);
-    g.setAttribute('treeFoot', new THREE.InstancedBufferAttribute(u.foot, 3));
-    g.setAttribute('treePacked', new THREE.InstancedBufferAttribute(u.packed, 4, true));
-    g.setAttribute('treeKind', new THREE.InstancedBufferAttribute(u.kindOf, 1));
-    g.setAttribute('treeFar', noModels);
-    g.instanceCount = m;
-    g.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
-    g.boundingBox = box;
-    const mesh = new THREE.Mesh(g, materials[2]);
-    mesh.name = 'trees: far';
-    mesh.userData.outside = true;
-    mesh.raycast = () => {};
-    mesh.visible = stage.start !== null;   // else once its stage shows
-    group.add(mesh);
-    chunks.push({ mesh, packed: u.packed, materials, maxHeight: u.grid.maxHeight, bandEnd: u.bandEnd, start: first, n: m, sphere: g.boundingSphere, box, stage, subs: null, splitting: null, split: false, usedAt: 0 });
+    const tiers = u.tiers.map((tr) => {
+      const tbox = new THREE.Box3(new THREE.Vector3(...tr.box.min), new THREE.Vector3(...tr.box.max));
+      const g = new THREE.InstancedBufferGeometry();
+      g.index = flatIndex;
+      for (const name of ['position', 'normal', 'uv']) g.setAttribute(name, quad.attributes[name]);
+      // Subarrays share the unpacked buffers; treeFoot and treeKind are already copied into global arrays and freed once uploaded.
+      g.setAttribute('treeFoot', freeOnUpload(new THREE.InstancedBufferAttribute(u.foot.subarray(3 * tr.start, 3 * (tr.start + tr.n)), 3)));
+      g.setAttribute('treePacked', new THREE.InstancedBufferAttribute(u.packed.subarray(4 * tr.start, 4 * (tr.start + tr.n)), 4, true));
+      g.setAttribute('treeKind', freeOnUpload(new THREE.InstancedBufferAttribute(u.kindOf.subarray(tr.start, tr.start + tr.n), 1)));
+      g.setAttribute('treeFar', noModels);
+      g.instanceCount = tr.n;
+      g.boundingSphere = tbox.getBoundingSphere(new THREE.Sphere());
+      g.boundingBox = tbox;
+      const mesh = new THREE.Mesh(g, materials[2]);
+      mesh.name = 'trees: far';
+      mesh.userData.outside = true;
+      mesh.raycast = () => {};
+      mesh.visible = stage.start !== null;   // else once its stage shows
+      group.add(mesh);
+      return { mesh, box: tbox, n: tr.n, maxHeight: tr.maxHeight, bandEnd: tr.bandEnd };
+    });
+    chunks.push({ tiers, packed: u.packed, materials, maxHeight: u.grid.maxHeight, start: first, n: m, box, stage, subs: null, splitting: null, split: false, usedAt: 0 });
     stale = true;
     invalidate?.();
   }
@@ -888,7 +958,12 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       bark.repeat.set(1, kind.barkRepeat);
       return bark;
     });
-    await uploaded([...Object.values(barks), ...Object.values(leaves)].map((texture) => () => renderer.initTexture(texture)));
+    modelTextures = { barks, kindBarks, leaves };
+    await uploaded([
+      ...kindBarks.map((texture) => () => renderer.initTexture(texture)),
+      ...Object.values(leaves).map((texture) => () => { renderer.initTexture(texture); closeBitmap(texture); }),
+      () => { for (const texture of Object.values(barks)) closeBitmap(texture); },
+    ]);
     addModels(kinds, kindBarks, leaves);
   }
 
@@ -1059,13 +1134,13 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
         if (d <= splitDist) {
           stepSplit(chunk);
           chunk.split = true;
-          chunk.mesh.visible = false;
+          for (const tr of chunk.tiers) tr.mesh.visible = false;
           for (let s = 0; s < chunk.subs.length; s++) {
             const sub = chunk.subs[s];
             const sd = Math.max(sub.box.distanceToPoint(eye), 1);
             const mode = sd <= sub.depthAlone ? 0 : sd <= Math.max(singleFrom * sub.maxHeight, modelReach * sub.maxHeight + slack) ? 1 : 2;
             sub.mesh.material = chunk.materials[mode];
-            sub.mesh.geometry.index = indexAt(sd, sub.maxHeight);
+            sub.mesh.geometry.index = mode === 2 ? flatIndex : indexAt(sd, sub.maxHeight);
             // Front-to-back in 200 m bands after ground/buildings/3D models so Early-Z culls occluded canopy
             sub.mesh.renderOrder = 0.1 + 0.01 * Math.min(Math.floor(sd / 200), 20);
             sub.mesh.visible = shown;
@@ -1079,13 +1154,17 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
             stepSplit(chunk, 3);
             preSplit = true;
           }
-          chunk.mesh.material = chunk.materials[d <= singleFrom * chunk.maxHeight ? 1 : 2];
-          chunk.mesh.geometry.index = indexAt(d, chunk.maxHeight);
-          const { none } = thinning(d / from);
-          chunk.mesh.renderOrder = 0.4 + 0.05 * Math.min(Math.floor(d / 1500), 7);
-          const count = none >= 1 ? chunk.n : chunk.bandEnd[Math.min(RANK_BANDS - 1, Math.floor(Math.sqrt(none) * RANK_BANDS))];
-          chunk.mesh.geometry.instanceCount = count;
-          if (shown) chunk.mesh.visible = count > 0;
+          for (const tr of chunk.tiers) {
+            const td = Math.max(tr.box.distanceToPoint(eye), 1);
+            const farMode = td > singleFrom * tr.maxHeight;
+            tr.mesh.material = chunk.materials[farMode ? 2 : 1];
+            tr.mesh.geometry.index = farMode ? flatIndex : indexAt(td, tr.maxHeight);
+            const { none } = thinning(td / from);
+            tr.mesh.renderOrder = 0.4 + 0.05 * Math.min(Math.floor(td / 1500), 7);
+            const count = none >= 1 ? tr.n : tr.bandEnd[Math.min(RANK_BANDS - 1, Math.floor(Math.sqrt(none) * RANK_BANDS))];
+            tr.mesh.geometry.instanceCount = count;
+            if (shown) tr.mesh.visible = count > 0;
+          }
         }
       }
       evictSplits();

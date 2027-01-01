@@ -109,11 +109,13 @@ const HEADLIGHT_GLSL = /* glsl */`
 // own). Zero cost by day (hlStrength == 0).
 export function vehicleHeadlights(shader, worldVar = 'vCityWorld') {
   Object.assign(shader.uniforms, headlightLook);
+  const normalExpr = worldVar === 'vCityWorld' && shader.fragmentShader.includes('vec3 cityN =')
+    ? 'cityN' : '(vec4(geometryNormal, 0.0) * viewMatrix).xyz';
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', `#include <common>\n${HEADLIGHT_GLSL}`)
     .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
       if (hlStrength > 0.0) {
-        reflectedLight.directDiffuse += vehicleHeadlightIrradiance(${worldVar}, (vec4(geometryNormal, 0.0) * viewMatrix).xyz) * diffuseColor.rgb;
+        reflectedLight.directDiffuse += vehicleHeadlightIrradiance(${worldVar}, ${normalExpr}) * diffuseColor.rgb;
       }`);
 }
 

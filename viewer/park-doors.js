@@ -105,7 +105,7 @@ export function createParkDoors({ frame, material }) {
   const inverse = new THREE.Matrix4().copy(group.matrix).invert();
   const eye = new THREE.Vector3(), anchor = new THREE.Vector3();
   const leaves = [];
-  let loaded = false, isOpen = null;
+  let loaded = false, dirty = true, isOpen = null;
 
   function apply() {
     for (const { mesh, side } of leaves) mesh.rotation.z = isOpen ? -side * OPEN_ANGLE : 0;
@@ -118,6 +118,7 @@ export function createParkDoors({ frame, material }) {
     load(doors) {
       if (loaded || !doors?.length) return;
       loaded = true;
+      dirty = true;
       const geos = new Map();
       const geom = (w, h, side) => {
         const key = `${w},${h},${side}`;
@@ -150,8 +151,9 @@ export function createParkDoors({ frame, material }) {
       if (loaded) apply();
       return group.visible;
     },
-    update(camera) {
-      if (!loaded) return;
+    update(camera, moved = true) {
+      if (!loaded || (!moved && !dirty)) return;
+      dirty = false;
       eye.copy(camera.position).applyMatrix4(inverse);
       group.visible = eye.distanceToSquared(anchor) <= FAR * FAR;
     },

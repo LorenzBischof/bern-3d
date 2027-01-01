@@ -341,9 +341,9 @@ const SHADOW_GLSL = /* glsl */`
   uniform vec2 sunCorner, sunFall;
   uniform float sunRise, sunShade, sunSlope, sunStep;
   ${HEIGHT_GLSL}
-  // from the grid, at a point in LV95 from ORIGIN
+  // from the grid, at a point in LV95 from ORIGIN (n is already a unit vector)
   float distantSun(vec3 p, vec3 n, vec2 wide) {
-    vec2 off = ${f(OUT * CELL)} * normalize(n).xy, at = (p.xy + off) / ${f(CELL)} - 0.5;
+    vec2 off = ${f(OUT * CELL)} * n.xy, at = (p.xy + off) / ${f(CELL)} - 0.5;
     float spread = clamp(floor(max(wide.x, wide.y)), 1.0, ${f(WIDEST)});
     vec2 tile = floor((at + (spread == 1.0 ? 0.5 : 0.0)) / ${f(SIDE)});
     ivec2 k = ivec2(tile - sunCorner);

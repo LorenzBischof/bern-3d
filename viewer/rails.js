@@ -561,7 +561,7 @@ export function createRails({ url, frame, query = '', shade, extend, invalidate,
 
   const retire = warmMaterials(group, [materials.bed, materials.rail, materials.street]);
 
-  let cells = null, gauges = null;   // cells once the tracks are drawn
+  let cells = null, gauges = null, dirty = true;   // cells once the tracks are drawn
   const chunkMeshes = [];
   const loaded = Promise.all([Promise.resolve(after).then(() => loadBinary(url + query)), stonesLoaded]).then(async ([buffer, picture]) => {
     stones.image = picture;
@@ -627,6 +627,7 @@ export function createRails({ url, frame, query = '', shade, extend, invalidate,
     group.add(...meshes);
     group.updateMatrixWorld(true);
     cells = segments;
+    dirty = true;
     invalidate?.();
   });
 
@@ -686,9 +687,10 @@ export function createRails({ url, frame, query = '', shade, extend, invalidate,
     // the materials of what lies on the ground
     lit: [materials.bed, materials.rail, materials.street],
     // before each frame, with the camera's matrices up to date
-    update(camera, height) {
+    update(camera, height, moved = true) {
       retire();
-      if (!cells) return;
+      if (!cells || (!moved && !dirty)) return;
+      dirty = false;
       viewport.value = height;
       camLocal.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(inverse);
       const pixels = pixelsPerMetre(camera, height), detail = RAIL.height * pixels;
