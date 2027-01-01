@@ -9,8 +9,10 @@
 //   building's foot (the street's side of a house on a slope), whose rows start from the ground in front of it;
 // - the columns are spaced as is usual for the building's period, centred on each wall, clear of its corners;
 // - a wall that a neighbour's stands against has none, as far up as the neighbour reaches (most of the old town's
-//   side walls), nor has one too short for a window, nor a building the register has no storeys for, or that is a
-//   garage, a shed, a workshop or a store;
+//   side walls), nor has one too short for a window, nor a building the register has no storeys for (but an
+//   office, a school or a hospital, whose height tells them), or that is a garage, a shed, a workshop or a store;
+// - a wall whose top steps, as where a tall house and its low wing share a front, is cut at the step, and either
+//   side has the rows that fit under its own eaves;
 // - a building's fronts face the way its longest wall does, or the other way; its ends have fewer windows, if any:
 //   rather too few windows than too many;
 // - the shops of a building with dwellings and something else in it are on its ground floor, where it faces a street;
@@ -25,6 +27,7 @@
 // surfaces have zeros there, which draw no windows.
 import { BACK, DOWN, NO_WINDOWS, buildArcades, groundUnderArcades, overArcade, readArcades } from './arcades.mjs';
 import { Cells } from './bridges.mjs';
+import { betweenArrays, clip } from './tunnels.mjs';
 
 // A wall here is a plane with its normal n ([x, z], pointing out of the building, as
 // tiles/made/buildings winds its walls) and offset d, reaching from u0 to u1 along it.
@@ -35,6 +38,7 @@ const wallPoint = (w, u, off, y = 0) => {
 };
 // Where a point [x, z] is in a wall's frame: [u along it, off out of it].
 const inWall = (w, x, z) => [-w.n[1] * x + w.n[0] * z, w.n[0] * x + w.n[1] * z - w.d];
+const alongWall = (w, [x, , z]) => inWall(w, x, z)[0];   // of a point [x, y, z]
 
 const UP = 0.2;            // a triangle is a wall's when its normal is within some 12° of level
 const SAME_WAY = 0.9985;   // walls whose normals are within some 3° of each other are of one plane...
@@ -47,8 +51,11 @@ const SHORTEST = 3.5;      // m, a wall's length with windows in it: shorter pie
 const SHOP = 2.0;          // m, the same of a wall behind an arcade: none there is without shop windows (building code, Art. 85)
 const FIT = 0.3;           // m that a window's storey may reach above the eaves (their line is rarely exact)
 const STOREY = [2.6, 4.4]; // m, the height a storey may have; the register's storeys within the walls' height
+const USUAL = 3.6;         // m, an office's, school's or hospital's storey where the register doesn't say how many there are
 const LOWEST = 2.2;        // m, the lowest storey with windows: a building lower than that has none
 const END = [6, 1.6];      // a building's end walls: the shortest with windows (m), and how much wider spaced they are
+const STEP = 1.5;          // m that a wall's top goes up or down at once, for its sides to have rows of their own
+const SLIVER = 0.3;        // m, what is narrower doesn't count for how high a wall is
 const LOWER = 1.5;         // m the ground in front of a wall is above the building's foot for its rows to count from there
 
 // The styles' windows: width, height and sill in m, and the columns' usual spacing. The register's period (GBAUP,
@@ -66,6 +73,10 @@ const styleOf = (period, cls) => (OFFICE.has(cls) ? 5 : period === 8011 ? 0 : pe
 const OFFICE = new Set([1220, 1230, 1263, 1264]);   // offices, shops, schools, hospitals: hotels and museums keep their period's look
 // the classes with no windows to guess: garages, industry, stores, stations, farm buildings, sheds, monuments
 const BLIND = new Set([1241, 1242, 1251, 1252, 1271, 1272, 1273, 1274, 1275, 1276, 1277, 1278]);
+// homes, by themselves or with something else beside them (GKAT)
+const HOMES = new Set([1020, 1030]);
+// offices, schools and hospitals: with more than one storey, rooms on all of their height (OFFICE without the shops, which may be halls)
+const ROOMS = new Set([1220, 1263, 1264]);
 // a home with something else in it: shops on its ground floor (GKAT)
 const SHOPS = new Set([1030, 1040]);
 
@@ -111,18 +122,78 @@ function wallsOf(b, plane) {
       last.u1 = Math.max(last.u1, s.u1);
     } else walls.push({ ...s, corners: [...s.corners] });
   }
-  for (const w of walls) {
-    let bottom = Infinity, top = -Infinity, left = -Infinity, right = -Infinity;
-    for (const i of w.corners) {
-      const y = p[3 * i + 1], u = along(i);
-      bottom = Math.min(bottom, y);
-      top = Math.max(top, y);
-      if (u < w.u0 + 0.3) left = Math.max(left, y);
-      if (u > w.u1 - 0.3) right = Math.max(right, y);
+  return walls.flatMap((run) => {
+    const w = { ...run, n: plane.n, d: plane.d, back: plane.back };
+    const corners = w.corners.map((i) => [along(i), p[3 * i + 1]]);
+    w.bottom = Math.min(...corners.map((c) => c[1]));
+    // `run`: the whole wall that a section is of
+    return sectionsOf(w, corners).map((section) => ({ ...w, ...section, run: w }));
+  });
+}
+
+// A wall's sections, from step to step of its top: [{ u0, u1, bottom, eaves }], the eaves as high as the lower of
+// a section's two ends (a gable's too). `corners` are its triangles', as [u, height]. What is too short for windows
+// and stands higher than what is beside it (a dormer, a chimney) goes with that.
+function sectionsOf({ u0, u1 }, corners) {
+  const at = [u0];
+  for (const [u] of corners.toSorted((a, c) => a[0] - c[0])) if (u > at.at(-1) + 0.01) at.push(u);
+  if (at.length > 1) at[at.length - 1] = u1;
+  // between each two corners along the wall: how high its top is at either end, and its bottom
+  const pieces = at.slice(1).map((end, i) => ({ u0: at[i], u1: end, left: -Infinity, right: -Infinity, bottom: Infinity }));
+  for (let t = 0; t < corners.length; t += 3) {
+    const c = corners.slice(t, t + 3).sort((a, e) => a[0] - e[0]);
+    for (const piece of pieces) {
+      const middle = (piece.u0 + piece.u1) / 2;
+      if (c[0][0] >= middle || c[2][0] <= middle) continue;
+      // the triangle's two sides over the piece: the one between its ends, and the one by its middle corner
+      const sides = [[c[0], c[2]], middle < c[1][0] ? [c[0], c[1]] : [c[1], c[2]]];
+      const [l, r] = [piece.u0, piece.u1].map((u) => sides.map(([a, e]) => a[1] + (e[1] - a[1]) * Math.min(1, Math.max(0, (u - a[0]) / (e[0] - a[0])))));
+      piece.left = Math.max(piece.left, ...l);
+      piece.right = Math.max(piece.right, ...r);
+      piece.bottom = Math.min(piece.bottom, ...l, ...r);
     }
-    Object.assign(w, { n: plane.n, d: plane.d, back: plane.back, bottom, top, eaves: Math.min(left, right), along });
   }
-  return walls;
+  const sections = pieces.filter((s) => s.left > -Infinity);
+  const join = (i) => {   // a section and the next
+    const [a, c] = sections.slice(i, i + 2);
+    sections.splice(i, 2, { u0: a.u0, u1: c.u1, left: a.left, right: c.right, bottom: Math.min(a.bottom, c.bottom) });
+  };
+  const joinLevel = () => {
+    for (let i = sections.length - 2; i >= 0; i--) if (Math.abs(sections[i].right - sections[i + 1].left) < STEP) join(i);
+  };
+  // slivers are as high as what is beside them
+  for (let i = 0; i < sections.length && sections.length > 1;) {
+    const s = sections[i];
+    if (s.u1 - s.u0 >= SLIVER) { i++; continue; }
+    const before = sections[i - 1]?.right ?? -Infinity, after = sections[i + 1]?.left ?? -Infinity;
+    if (before >= after) { s.right = before; join(i - 1); } else { s.left = after; join(i); }
+  }
+  joinLevel();
+  // the short ones, from the highest down, as high as the higher of the sections beside them that they stand over
+  const eaves = (s) => Math.min(s.left, s.right);
+  for (;;) {
+    const over = sections.flatMap((s, i) => {
+      if (s.u1 - s.u0 >= SHORTEST) return [];
+      const lower = [sections[i - 1]?.right, sections[i + 1]?.left].filter((h) => h <= Math.max(s.left, s.right));
+      return lower.length ? [{ s, to: Math.max(...lower) }] : [];
+    });
+    if (!over.length) break;
+    const { s, to } = over.reduce((m, o) => (eaves(o.s) > eaves(m.s) ? o : m));
+    s.left = s.right = to;
+    joinLevel();
+  }
+  // one that is lower stays without windows, or takes those over its eaves from the one beside it, whichever is less
+  for (let i = 0; i < sections.length; i++) {
+    const s = sections[i], width = s.u1 - s.u0, to = eaves(s);
+    if (width >= SHORTEST) continue;
+    const loss = (o) => (o ? (o.u1 - o.u0) * (eaves(o) - to) : Infinity);
+    const o = loss(sections[i - 1]) < loss(sections[i + 1]) ? sections[i - 1] : sections[i + 1];
+    if (loss(o) >= width * (to - s.bottom)) continue;
+    o.left = o.right = s.left = s.right = Math.min(to, eaves(o));
+    joinLevel();
+    i = -1;   // from the start, with fewer of them
+  }
+  return sections.map((s) => ({ u0: s.u0, u1: s.u1, bottom: s.bottom, eaves: eaves(s) }));
 }
 
 // The ground at points [x, z] (as the buildings have them), from the squares of ground (build.mjs, readGround):
@@ -204,25 +275,32 @@ function groundBefore(w, height) {
 const rowsIn = (height, storeys) => Math.max(1, Math.min(storeys, Math.floor(height / STOREY[0] + 0.25)));
 
 // A building's storeys as its walls have room for them: its foot, the rows of windows and a storey's height; null
-// for one the register has no storeys for, or that is of a class with no windows to guess, or a hall.
+// for one the register has no storeys for (but offices, schools and hospitals), or that is of a class with no windows to guess, or a hall.
 function layout(entry, own) {
   if (!entry || !own.length) return null;
-  const [storeys, , , cls] = entry;
-  if (!storeys || BLIND.has(cls)) return null;
-  // the building's foot, and the eaves of most of the length of its walls from there up (not a dormer's or a chimney's)
-  const foot = Math.min(...own.map((w) => w.bottom));
-  const up = own.filter((w) => w.bottom < foot + STOREY[1]);
-  const byLength = up.toSorted((a, c) => a.eaves - c.eaves), total = up.reduce((s, w) => s + w.u1 - w.u0, 0);
-  let run = 0, eaves = byLength.at(-1).eaves;
-  for (const w of byLength) if ((run += w.u1 - w.u0) >= total / 2) { eaves = w.eaves; break; }
-  const height = eaves - foot;
+  const [storeys, , category, cls] = entry;
+  const unknown = !storeys && ROOMS.has(cls);   // the register needs storeys of homes only
+  if ((!storeys && !unknown) || BLIND.has(cls)) return null;
+  const foot = Math.min(...own.map((w) => w.bottom)), up = own.filter((w) => w.bottom < foot + STOREY[1]);
+  // the height from there to the eaves of most of its walls (not a dormer's or a chimney's), by `share` of each
+  const heightBy = (share) => {
+    const byEaves = up.toSorted((a, c) => a.eaves - c.eaves), half = up.reduce((s, w) => s + share(w), 0) / 2;
+    let sum = 0;
+    return byEaves.find((w) => (sum += share(w)) >= half).eaves - foot;
+  };
   // the register's storeys, but no more than fit at the lowest height a storey has (the rest are in the roof)
-  const rows = rowsIn(height, storeys);
-  const storey = height / rows;
+  const shape = (height, rows = rowsIn(height, storeys)) => ({ foot, rows, storey: height / rows, storeys: Math.max(storeys, rows) });
+  // most of the walls' area, as the register counts the storeys of the house, not of its low wing
+  const height = heightBy((w) => (w.u1 - w.u0) * (w.eaves - w.bottom));
+  let found = unknown ? shape(height, Math.max(1, Math.round(height / USUAL))) : shape(height);
+  if (!unknown && found.storey > 2 * STOREY[0]) {
+    // room for two storeys in each of the register's: a home, or an office, has floors there that it doesn't count (a cellar's on a
+    // slope), at least so many; of anything else the high part is a hall, and the storeys are those of the rest
+    found = HOMES.has(category) || (storeys > 1 && ROOMS.has(cls)) ? shape(height, Math.ceil(height / STOREY[1])) : shape(heightBy((w) => w.u1 - w.u0));
+  }
   // a hall, a church: not storeys of rooms; and what is lower than a storey isn't a house
-  return storey > STOREY[1] * 1.5 || storey < LOWEST ? null : { foot, rows, storey, storeys };
+  return found.storey <= STOREY[1] * 1.5 && found.storey >= LOWEST ? found : null;
 }
-
 
 // Every wall of every building, by where it is, for the walls that stand against each other.
 const CELL = 50;
@@ -235,20 +313,29 @@ function wallGrid(all) {
   return cells;
 }
 
-// How high another wall that faces the other way stands in front of `w` over at least COVERED of its length (to its
-// eaves: a gable above them is narrow): the highest of those, or -Infinity.
+// How high other walls that face the other way stand in front of `w` over at least COVERED of its length (to their
+// eaves: a gable above them is narrow), or -Infinity.
 function coveredTo(w, cells) {
-  const [x0, z0, x1, z1] = w.ends, length = w.u1 - w.u0;
-  let height = -Infinity;
+  const [x0, z0, x1, z1] = w.ends, length = w.u1 - w.u0, others = [];
   for (const o of cells.near((x0 + x1) / 2, (z0 + z1) / 2, AGAINST + length / 2)) {
-    if (o === w || o.n[0] * w.n[0] + o.n[1] * w.n[1] > -SAME_WAY) continue;
+    if (o === w || o.bottom >= w.eaves || o.n[0] * w.n[0] + o.n[1] * w.n[1] > -SAME_WAY) continue;
     // the other's ends on this wall's line: how far in front of it, and where along it
     const [a, offA] = inWall(w, o.ends[0], o.ends[1]), [c, offC] = inWall(w, o.ends[2], o.ends[3]);
     if (Math.abs(offA) > AGAINST || Math.abs(offC) > AGAINST) continue;
-    const overlap = Math.min(w.u1, Math.max(a, c)) - Math.max(w.u0, Math.min(a, c));
-    if (overlap > COVERED * length) height = Math.max(height, o.eaves);
+    const from = Math.max(w.u0, Math.min(a, c)), to = Math.min(w.u1, Math.max(a, c));
+    if (to > from) others.push({ from, to, eaves: o.eaves });
   }
-  return height;
+  // the highest first, until they cover enough of it together
+  others.sort((a, c) => c.eaves - a.eaves);
+  for (let i = 0; i < others.length; i++) {
+    let covered = 0, end = -Infinity;
+    for (const { from, to } of others.slice(0, i + 1).sort((a, c) => a.from - c.from)) {
+      covered += Math.max(0, to - Math.max(from, end));
+      end = Math.max(end, to);
+    }
+    if (covered > COVERED * length) return others[i].eaves;
+  }
+  return -Infinity;
 }
 
 // The buildings with windows on their walls: each that `register` ({EGID: [storeys, period, category, class]}) has
@@ -279,7 +366,7 @@ export function addWindows(buildings, register, { grounds = [], kinds = [], arca
     const style = styleOf(period, cls), look = STYLES[style], shops = SHOPS.has(category);
     // its fronts: the walls that face the same way as its longest, or the other way; the others are its ends,
     // which have fewer windows, if any (rather too few windows than too many); but one over an arcade is a front, however narrow the house
-    const main = own.reduce((m, w) => (w.u1 - w.u0 > m.u1 - m.u0 ? w : m));
+    const main = own.map((w) => w.run).reduce((m, w) => (w.u1 - w.u0 > m.u1 - m.u0 ? w : m));
     // a number for the building, the same in every build: its frames' colour and how its rooms span the windows
     const seed = Math.imul(b.egid, 2654435761) >>> 0, variant = seed >>> 29;
     const windows = [];
@@ -288,16 +375,17 @@ export function addWindows(buildings, register, { grounds = [], kinds = [], arca
       // the wall's rows from the ground in front of it, where that is higher up than the building's foot (on a
       // slope, the street's side of a house whose back goes down a storey or more, whose walls go down into the
       // ground to its foot): its ground floor is the street's
-      const ground = groundBefore(w, groundAt);
+      // (of the whole wall, so that the rows of its sections meet)
+      const ground = (w.run.ground ??= groundBefore(w.run, groundAt));
       // over an arcade they begin at its ceiling: it is one of the register's storeys, and the others share the height that is left. The
       // shops' fronts under one are one storey, from its floor to its ceiling
       const { back } = w, ceiling = back ? null : overArcade(w, arcades), over = ceiling !== null;
-      const base = back ? w.bottom + DOWN : over ? ceiling : Math.max(w.bottom, Number.isFinite(ground) && ground - foot > LOWER ? ground : foot);
+      const base = back ? w.run.bottom + DOWN : over ? ceiling : Math.max(w.run.bottom, Number.isFinite(ground) && ground - foot > LOWER ? ground : foot);
       const height = w.eaves - base, rows = back ? 1 : over ? rowsIn(height, shape.storeys - 1) : shape.rows;
       const storey = back ? height : over ? Math.min(STOREY[1], height / rows) : shape.storey;
       if (length < (back ? SHOP : SHORTEST) || height < LOWEST || height < storey * 0.8) continue;
       const front = over || Math.abs(w.n[0] * main.n[0] + w.n[1] * main.n[1]) > 0.8;
-      if (!front && !back && length < END[0]) continue;
+      if (!front && !back && w.run.u1 - w.run.u0 < END[0]) continue;
       // whether the wall comes down to the ground in front of it (not one over an arcade)
       const reaches = !over && w.bottom - (Number.isFinite(ground) ? ground : foot) < 1.0;
       const usable = length - 2 * CORNER;
@@ -307,7 +395,9 @@ export function addWindows(buildings, register, { grounds = [], kinds = [], arca
       columns = Math.min(columns, 255);   // as a byte
       const column = usable / columns;
       const top = Math.min(rows, Math.floor((w.eaves - base + FIT) / storey), 255);
-      const covered = back ? -Infinity : coveredTo(w, grid), first = covered > -Infinity ? Math.max(0, Math.ceil((covered - base) / storey - 0.1)) : 0;
+      // (a section that starts higher up than its wall does, from there)
+      const from = Math.max(back ? -Infinity : coveredTo(w, grid), w.bottom > w.run.bottom + SLIVER ? w.bottom : -Infinity);
+      const first = Math.max(0, Math.ceil((from - base) / storey - 0.1));
       if (first >= top) continue;
       const width = Math.min(look.w, 0.8 * column), high = Math.min(look.h, 0.7 * storey), sill = Math.min(look.sill, storey - high - 0.25);
       // shops on the ground floor where the building has some, on a side that faces a street (or in an arcade)
@@ -321,34 +411,54 @@ export function addWindows(buildings, register, { grounds = [], kinds = [], arca
     if (!windows.length) continue;
     windowed++;
     // the corners again, those of each wall with windows its own
-    const p = b.position, colour = b.colour, wallOf = new Map();
-    for (const x of windows) for (const t of x.w.triangles) wallOf.set(t, x);
-    const ids = new Map(), position = [], colours = [], window = [], facade = [], facade2 = [];
-    const index = new Uint32Array(b.index.length);
-    for (let t = 0; t < b.index.length; t += 3) {
-      const x = wallOf.get(t);
-      for (let k = 0; k < 3; k++) {
-        const c = b.index[t + k], key = x ? `${c},${x.w.ends.join()}` : `${c}`;
-        if (!ids.has(key)) {
-          ids.set(key, ids.size);
-          position.push(p[3 * c], p[3 * c + 1], p[3 * c + 2]);
-          colours.push(colour[4 * c], colour[4 * c + 1], colour[4 * c + 2], colour[4 * c + 3]);
-          if (x) {
-            window.push((x.w.along(c) - x.w.u0 - CORNER) / x.column, (p[3 * c + 1] - x.base) / x.storey);
-            facade.push(...x.facade);
-            facade2.push(...x.facade2);
-          } else {
-            window.push(0, 0);
-            facade.push(0, 0, 0, 0);
-            facade2.push(0, 0, 0, 0);
-          }
+    const p = b.position, colour = b.colour, sections = new Map(), windowsOf = new Map(windows.map((x) => [x.w, x]));
+    for (const w of own) for (const t of w.triangles) sections.set(t, [...(sections.get(t) ?? []), w]);
+    const ids = new Map(), position = [], colours = [], window = [], facade = [], facade2 = [], index = [];
+    // the number of a corner [x, y, z, r, g, b, a] of a wall with windows (or not, x undefined), `name` telling it from others
+    const corner = (c, name, x) => {
+      const key = x ? `${name},${x.w.ends.join()}` : name;
+      if (!ids.has(key)) {
+        ids.set(key, ids.size);
+        position.push(c[0], c[1], c[2]);
+        colours.push(...c.slice(3).map(Math.round));
+        if (x) {
+          window.push((alongWall(x.w, c) - x.w.u0 - CORNER) / x.column, (c[1] - x.base) / x.storey);
+          facade.push(...x.facade);
+          facade2.push(...x.facade2);
+        } else {
+          window.push(0, 0);
+          facade.push(0, 0, 0, 0);
+          facade2.push(0, 0, 0, 0);
         }
-        index[t + k] = ids.get(key);
+      }
+      return ids.get(key);
+    };
+    const cornerOf = (c) => [...p.subarray(3 * c, 3 * c + 3), ...colour.subarray(4 * c, 4 * c + 4)];
+    for (let t = 0; t < b.index.length; t += 3) {
+      const corners = [...b.index.subarray(t, t + 3)];
+      let at = sections.get(t) ?? [];
+      if (at.length > 1) {   // of its wall's sections, those it reaches into
+        const u = corners.map((c) => alongWall(at[0], cornerOf(c)));
+        at = at.filter((w) => Math.min(...u) < w.u1 - 0.001 && Math.max(...u) > w.u0 + 0.001);
+      }
+      if (at.length < 2 || !at.some((w) => windowsOf.has(w))) {
+        for (const c of corners) index.push(corner(cornerOf(c), `${c}`, windowsOf.get(at[0])));
+        continue;
+      }
+      // a triangle over more than one section is cut between them
+      for (const [i, w] of at.entries()) {
+        let piece = corners.map(cornerOf);
+        if (i > 0) piece = clip(piece, (c) => alongWall(w, c) - w.u0, betweenArrays);
+        if (i < at.length - 1) piece = clip(piece, (c) => at[i + 1].u0 - alongWall(w, c), betweenArrays);
+        const ring = piece.map((c) => corner(c, c.map(Math.fround).join(), windowsOf.get(w)));
+        for (let k = 2; k < ring.length; k++) {
+          if (ring[0] !== ring[k - 1] && ring[k - 1] !== ring[k] && ring[k] !== ring[0]) index.push(ring[0], ring[k - 1], ring[k]);
+        }
       }
     }
     // `plain`: the building as it was, for what is drawn from too far for its windows (the preview's squares)
     Object.assign(b, { plain: { position: b.position, colour: b.colour, index: b.index },
-      position: new Float32Array(position), colour: new Uint8Array(colours), index,
+      position: new Float32Array(position), colour: new Uint8Array(colours), index: new Uint32Array(index),
       window: new Float32Array(window), facade: new Uint8Array(facade), facade2: new Uint8Array(facade2) });
   }
   const ground = groundUnderArcades(grounds, built, cellars, groundAt, kinds.indexOf('Gebaeude'));
