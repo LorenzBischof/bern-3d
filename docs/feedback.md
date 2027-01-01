@@ -1,7 +1,8 @@
 # The feedback form
 
 **Feedback** on the map opens a form that needs no login. What is written there, at most 500 characters, becomes a public issue with the
-label `feedback`, with a link to the view shown when it was sent.
+label `feedback`, with a link to the view shown when it was sent. The link has `weather=none`, as rain or snow would hide what the feedback is
+about from the agents that look into it. **Share** keeps the weather.
 
 The page is static, so a small Cloudflare Worker ([`feedback/worker.js`](../feedback/worker.js)) takes the form and opens
 the issue as a GitHub App. An issue is opened only when

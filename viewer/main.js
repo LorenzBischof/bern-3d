@@ -176,7 +176,7 @@ function showCopied(copied) {
   share.classList.toggle('copied', copied);
   document.getElementById('copied').textContent = copied ? 'View link copied' : '';
 }
-// a link to what is shown now
+// a link to what is shown now, its weather included: the date and time bring it back, or the option that fixed it
 function viewLink() {
   const link = new URL(location.href);
   link.search = '';
@@ -264,7 +264,12 @@ function draw(time) {
     status.textContent = 'Loading Bern…';
     pick.at(new THREE.Vector2(), () => {});   // compiles its shader before the first touch
     share.hidden = false;
-    offerFeedback(() => viewLink().hash.slice(1));
+    // agents look into feedback: rain, snow and grey skies would only hide what it is about
+    offerFeedback(() => {
+      const view = new URLSearchParams(viewLink().hash.slice(1));
+      view.set('weather', 'none');
+      return view.toString();
+    });
   }
   if (!status.hidden && firstShown && city.tiles.root && !city.loading && !transit?.loading) {
     status.hidden = true;
