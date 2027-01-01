@@ -19,7 +19,7 @@ function written(t, buildings) {
   const { buffer } = Uint8Array.from(gunzipSync(readFileSync(join(out, 'shadows', 'heights.bin.gz'))));
   const file = readHeights(buffer);
   const names = file.head.casters.map(({ e, n }) => `${e}-${n}.bin.gz`);
-  assert.deepEqual(readdirSync(join(out, 'shadows')).sort(), [...names, 'heights.bin.gz'].sort());
+  assert.deepEqual(readdirSync(join(out, 'shadows')).sort(), [...names, 'contact.bin.gz', 'heights.bin.gz'].sort());
   file.meshes = names.map((name, i) => {
     const data = gunzipSync(readFileSync(join(out, 'shadows', name)));
     return casterGeometries(Uint8Array.from(data).buffer, file.head.casters[i]);

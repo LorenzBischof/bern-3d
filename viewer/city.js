@@ -19,6 +19,8 @@ import { TilesRenderer } from '3d-tiles-renderer';
 import { createWater } from './water.js';
 import { createTrees } from './trees.js';
 import { createRails } from './rails.js';
+import { createContact, contactShadow } from './contact.js';
+import { daylight } from './sky.js';
 import { createLamps, streetLight } from './lamps.js';
 import { createSignals } from './signals.js';
 import { createMasts } from './masts.js';
@@ -105,6 +107,7 @@ function buildingsMaterial(reveal, extend) {
         diffuseColor.rgb *= vColor.a > 0.5 ? sRGBTransferEOTF(vec4(vColor.rgb, 1.0)).rgb : cityWall;`);
     outdoorsLit(shader);
     extend?.(shader, 'buildings');
+    contactShadow(shader);   // last, so that it goes before the lamps' and the headlights' light
   };
   return material;
 }
@@ -226,6 +229,7 @@ function groundMaterial(reveal, extend, map = null) {
         diffuseColor.rgb *= cityCover;`);
     outdoorsLit(shader);
     extend?.(shader, 'ground');
+    contactShadow(shader);   // last, so that it goes before the lamps' and the headlights' light
   };
   return material;
 }
@@ -353,6 +357,8 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), keep
   // the buildings' shadows by day (sun.js)
   const sunShadows = createSunShadows({ url: new URL('shadows/', base).href, query: VERSION || base.search, frame, renderer,
     invalidate, after: firstTiles, compile: compileClose });
+  // and the shade among them (contact.js)
+  const contact = createContact({ url: new URL('shadows/', base).href, query: VERSION || base.search, frame, renderer, invalidate, after: firstTiles });
   const treeShadows = createTreeShadows({ casters: () => trees.casters, renderer, invalidate });
   const materials = { buildings: buildingsMaterial(reveal, extend), ground: groundMaterial(reveal, extend), water: water.material };
   // the materials for what is close to the camera, by those for the rest, and back
@@ -572,6 +578,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), keep
       // not while the view comes in: its first squares are so large that the camera is in them
       sunShadows.update(camera, chooseMaterials(tilesUpdated) && sharpEnough, !this.loading);
       const extrasRevealing = trees.update(camera) || lightingUp;
+      contact.update();
       treeShadows.update(camera, sunShadows.shown);   // by the same rules: none at night, in rain or in snow
       if (revealStart === null || reveal.value >= 1) return extrasRevealing;
       reveal.value = Math.min(1, (performance.now() - revealStart) / REVEAL_MS);
@@ -580,7 +587,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), keep
     },
     // the tileset, tiles for the view as it is, the trees, the tracks, the shadows or the lamps'
     // light still to load or come up; not what has failed for good
-    get loading() { return tilesLoading() || failed.pending || !sharpened || !extrasIn || trees.loading || lamps.loading || sunShadows.loading || treeShadows.loading; },
+    get loading() { return tilesLoading() || failed.pending || !sharpened || !extrasIn || trees.loading || lamps.loading || sunShadows.loading || contact.loading || treeShadows.loading; },
     // when the first view's tiles are in (or FIRST_VIEW_WAIT has passed)
     firstView,
     // when the initial view's sharp ground & houses tiles are in (or SHARP_VIEW_WAIT after firstView)
@@ -607,9 +614,11 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), keep
       return [...ground].filter(drawn);
     },
     // where the sun is: the direction to it in the scene and its altitude in degrees; without this
-    // the buildings throw no shadows by day
-    setSun(dir, deg) {
+    // the buildings throw no shadows by day. `day` is how light it is, 0 to 1, where the altitude doesn't say: under a
+    // grey sky, without shadows, `deg` is 0
+    setSun(dir, deg, day = daylight(deg)) {
       sunShadows.setSun(dir, deg);
+      contact.setDay(day);
       treeShadows.setSun(dir);
     },
     setAmbient(skyColor, groundColor, sunScale = 1) {

@@ -66,6 +66,31 @@ export async function loadGzip(url, priority) {
   return new Response(new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
 }
 
+// Something of a layer's that is loaded once it is needed, by `load`, and if that fails asked for again LOAD_AGAIN_MS later at the earliest.
+const LOAD_AGAIN_MS = 60000;
+export function onceNeeded(name, load, invalidate) {
+  let asked = false, retryAt = 0, waiting = false;
+  return {
+    // whether it is still to come; not while it is asked for again, without the view counting as loading
+    get waiting() { return waiting; },
+    need() {
+      if (asked || performance.now() < retryAt) return;
+      asked = true;
+      waiting = !retryAt;
+      load().catch((e) => {
+        console.warn(`no ${name}: ${e.message}`);
+        asked = false;
+        retryAt = performance.now() + LOAD_AGAIN_MS;
+      }).finally(() => {
+        waiting = false;
+        invalidate?.();
+      });
+    },
+    // it is gone: loaded again the next time it is needed
+    forget() { asked = false; },
+  };
+}
+
 // Version 1 starts with four magic bytes, the version and a count or JSON length.
 export function fileCount(buffer, magic, name, version = 1) {
   const view = new DataView(buffer);
