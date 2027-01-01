@@ -156,4 +156,6 @@ test('a marking that the ground lacks stops the build, but not one that is joine
   assert.throws(check(long, mark(box(20, 30, 20, 20.2))), /1 crossings and markings/);
   // two that the ground lacks don't vouch for each other
   assert.throws(check(long, mark(box(20, 30, 20, 20.2)), mark(box(30, 40, 20, 20.2))), /2 crossings and markings/);
+  // the middles of both are in the next square
+  assert.throws(check(mark(box(980, 1200, 20, 20.5)), mark(box(990, 1100, 20, 20.5))), /2 crossings and markings/);
 });

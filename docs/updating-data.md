@@ -80,7 +80,8 @@ from `tiles/crossings` and the other street markings from `tiles/markings`, so m
 the markings keep clear of the crossings, so those come first). What the ground is made of it takes from
 OpenStreetMap's `surface` tags (`ground_surfaces.py`); a material's colour is in `build/ground.mjs`, measured by
 `cover_colours.py`. `bernmarkings.py` keeps the lane
-lines off the rails in `transit_network.py`'s file, so run that first. It finds the bus
+lines off the rails in `transit_network.py`'s file, so run that first. For the motorway's paint (`motorway.py`) and the lanes on
+bridges (`bridge_lanes.py`) it reads the laser scan too, whose reflection shows paint (`road_scan.py`). It finds the bus
 stops' zigzags at the timetable's platforms: the newest, which it downloads as `transit.py` does, or
 `--gtfs`. `bernstructures.py` reads the scan too, for
 the squares of the ground, so it runs after the ground.

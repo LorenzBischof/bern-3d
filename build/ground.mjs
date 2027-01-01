@@ -6,6 +6,7 @@ import { MeshoptSimplifier } from 'meshoptimizer';
 import { inRings, onLine, trianglesOf } from './arcades.mjs';
 import { Cells } from './bridges.mjs';
 import { ORIGIN, cornerOf } from './grid.mjs';
+import { betweenArrays, clip } from './tunnels.mjs';
 import { WATER_KINDS } from './water.mjs';
 
 // The colour of each kind of cover (the survey's, as KINDS in source/swissground.py and the
@@ -98,8 +99,10 @@ export function checkCrossings(read, grounds, kinds) {
           paints.addBox(Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y), { ring, kind: kinds[g.cover[t]] });
         }
       }
-      const middles = outlines.flatMap(trianglesOf).map((t) => [0, 1].map((a) => (t[0][a] + t[1][a] + t[2][a]) / 3 - [e, n][a] * 1000))
-        .filter((p) => Math.min(...p) > 0 && Math.max(...p) < 1000);
+      // of its parts in the square
+      const inside = [(p) => p[0], (p) => 1000 - p[0], (p) => p[1], (p) => 1000 - p[1]];
+      const middles = outlines.flatMap(trianglesOf).map((t) => inside.reduce((part, f) => clip(part, f, betweenArrays), t.map(([x, y]) => [x - e * 1000, y - n * 1000])))
+        .filter((part) => part.length).map((part) => [0, 1].map((a) => part.reduce((sum, p) => sum + p[a], 0) / part.length));
       return middles.filter((p) => paints.near(...p).some((t) => t.kind === `Markierung_${PAINTS[paint]}` && inRings(p, [t.ring]))).length >= middles.length / 2;
     };
     // but for their corners near the square's edge, where the ground cuts them

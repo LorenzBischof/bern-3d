@@ -72,6 +72,11 @@ The same rules for every street in the city:
    parallel white stop line 2–6 m behind it. Use the measured spans, a 50 cm yellow line and
    the same white bar as above. Keep a lone confirmed rear stop bar. Fill only where the photo
    shows red. Keep lane lines outside the entire box. Resolve overlapping approaches across ways before assigning them to squares.
+8. The motorway, expressways and their ramps: motorway.py's lane and edge lines, hatching and arrows, where the laser
+   scan shows the lines; edge lines stop at the streets the ramps come from and go into.
+9. On bridges, whose streets the survey doesn't have: rule 2's lane lines from kerb to kerb as the scan shows
+   them (bridge_lanes.py). A marking on a bridge's deck has the `height` in m it lies at; the ground leaves it out and the
+   build paints it on the deck. Red bike lanes, stop lines and crossings aren't painted on decks.
 
 OpenStreetMap is read from osm.py's extract, as for swisscrossings.py; the streets and sidewalks are
 the cadastral survey's, as for the ground. Downloads are kept in ~/.cache/bern-3d/downloads."""
@@ -84,6 +89,9 @@ import shapely
 from scipy import ndimage
 from shapely.ops import split, substring
 
+import bridge_lanes
+import motorway
+import road_scan
 from street_paint import PAVED, read_crossings
 from ground_walls import surveyed
 from survey import SOURCE as SURVEY, objects as survey_objects
@@ -154,6 +162,8 @@ SOURCES = {
     'OpenStreetMap': {'url': 'https://www.openstreetmap.org/copyright',
                       'licence': '© OpenStreetMap contributors, ODbL'},
     'Cadastral survey, land cover (amtliche Vermessung)': SURVEY,
+    'swissSURFACE3D (the motorway\'s paint, the kerbs on bridges)': {
+        'url': 'https://www.swisstopo.admin.ch/en/height-model-swisssurface3d', 'licence': '© swisstopo, open geodata'},
 }
 
 
@@ -656,7 +666,8 @@ def painted_line(at, corners, width, solid, gap, clear, cut, box):
 def lane_lines(roads, room, clear, within, box, photo=None, avoid=(), tracks=()):
     """The lane lines (dashed and solid, white and yellow) and confirmed red bike lane surfaces
     of `roads` [(line, layout)], as [(kind, paint, polygon)]. `avoid`, if given, is a sequence of
-    approach footprints (stop/yield lines, bike boxes) that lane lines keep clear of. `tracks`: street_tracks()."""
+    approach footprints (stop/yield lines, bike boxes) that lane lines keep clear of. `tracks`: street_tracks().
+    A layout's `deck`: where the road is on a bridge, over the ground that is painted."""
     out = []
     tracks = np.array(tracks, object)
     rails = shapely.union_all([track.offset_curve(side * GAUGE / 2) for track in tracks for side in (1, -1)])
@@ -696,7 +707,7 @@ def lane_lines(roads, room, clear, within, box, photo=None, avoid=(), tracks=())
                 breaks = np.flatnonzero(~(moved < KINK)) + 1
                 for piece in np.split(np.arange(len(at)), breaks):
                     if len(piece) > 1:
-                        out += [('lane', colour, poly) for poly in
+                        out += [('lane', colour, poly if 'deck' not in lay else shapely.difference(poly, lay['deck'])) for poly in
                                 painted_line(at[piece], line_at[piece], width, solid, BIKE_GAP if bike else GAP, bare, cut_avoid, box)]
             # 2. Red-painted bike lanes confirmed in the square's aerial photo
             if photo is not None:
@@ -1291,9 +1302,82 @@ def bus_stops(platforms, kerbs, room, crossings):
 
 # ---- the squares ---------------------------------------------------------------------------------
 
-def build_square(square, roads, platforms, approaches=(), tracks=()):
+def axis_of(ids, nodes):
+    """A way's axis, or None where less than two of its nodes are known."""
+    corners = [nodes[i] for i in ids if i in nodes]
+    return shapely.LineString(corners) if len(corners) > 1 else None
+
+
+def on_bridge(tags):
+    return tags.get('bridge', 'no') != 'no' and tags.get('highway') in ROADS and not motorway.its(tags)
+
+
+def scanned(nodes, ways, chosen, mapped, tracks):
+    """The paint placed with the laser scan (rules 8 and 9), for the `chosen` squares and round them: [(kind, paint, polygon, its
+    height on a deck or None for the ground)], and {way: the area of the bridge that an ordinary road is on}. The scan is read in
+    all the `mapped` squares that these roads go through, so that it says the same whichever are chosen."""
+    # a road just outside a square can have paint in it
+    wanted = shapely.union_all([shapely.box(e * 1000, n * 1000, e * 1000 + 1000, n * 1000 + 1000) for e, n in chosen]).buffer(MARGIN)
+    shapely.prepare(wanted)
+    motorways = motorway.read(nodes, ways)
+    streets = [(way, axis, motorway.level(tags), lay) for way, tags, ids in ways
+               if on_bridge(tags) and (lay := layout(tags)) and (axis := axis_of(ids, nodes))]
+    # the extracts of the scan are kept by these lines, so always all of them
+    scan = road_scan.Scan(mapped, [shapely.LineString(w.corners) for w in motorways if not w.tunnel] + [axis for _, axis, _, _ in streets])
+    bridges = [(axis, motorway.level(tags)) for _, tags, ids in ways
+               if tags.get('bridge', 'no') != 'no' and tags.get('highway') in ROADS and (axis := axis_of(ids, nodes))]
+    tree = shapely.STRtree([axis for axis, _ in bridges])
+    above = lambda axis, layer: [bridges[i][0] for i in tree.query(axis, 'intersects') if bridges[i][1] > layer]
+    marks, on_deck = bridge_marks([s for s in streets if wanted.intersects(s[1])], above, scan, wanted, tracks)
+    return motorway_marks(motorways, nodes, ways, above, scan, wanted) + marks, on_deck
+
+
+def motorway_marks(motorways, nodes, ways, above, scan, wanted):
+    """scanned()'s paint of the motorway; `above(axis, level)`: the axes of the bridges over a road."""
+    city = [w for w in motorways if wanted.intersects(shapely.LineString(w.p))]
+    near = list(dict.fromkeys(w for v in city for w in (v, *motorway.near_ways(v))))
+    motorway.measure(near, scan)
+    motorway.join(motorways)
+    motorway.chain(motorways)
+    # the other streets that the ramps come from and go into
+    ends = {i for w in city for i in (w.ids[0], w.ids[-1])}
+    streets = [(axis.buffer(max(2, int(tags['lanes']) if tags.get('lanes', '').isdigit() else 2) * 1.6, cap_style='flat'), motorway.level(tags), ids)
+               for _, tags, ids in ways if tags.get('highway') in ROADS and not motorway.its(tags) and not ends.isdisjoint(ids)
+               and (axis := axis_of(ids, nodes))]
+    deck_of, out = {}, []
+    for w, kind, polygon in motorway.paint(city, scan, streets):
+        if w not in deck_of:
+            # a road often is on a deck that OpenStreetMap has no bridge for, or a shorter one
+            axis = shapely.LineString(w.p)
+            deck_of[w] = bridge_lanes.Deck(axis, scan.squares, above(axis, w.layer), None if w.bridge else shapely.LineString(w.with_neighbours()))
+        ground, over = deck_of[w].split(polygon)
+        out += [(kind, 'white', shape, z) for shape, z in [(ground, None), *over] if not shape.is_empty]
+    return out
+
+
+def bridge_marks(streets, above, scan, wanted, tracks):
+    """scanned()'s paint of the other `streets` on bridges, [(way, axis, level, layout)], and the area of each one's bridge."""
+    out, on_deck = [], {}
+    tracks = np.array(tracks, object)
+    track_tree = shapely.STRtree(tracks)
+    everywhere = shapely.box(*wanted.buffer(2000).bounds)
+    for way, axis, layer, lay in streets:
+        over, kerbs = above(axis, layer), bridge_lanes.kerbs(lay, scan.road(axis))
+        # the deck's model can go on past OpenStreetMap's bridge
+        axis = bridge_lanes.longer(axis)
+        deck = bridge_lanes.Deck(axis, scan.squares, over)
+        if deck.heights is None:
+            continue
+        on_deck[way] = deck.area
+        area = bridge_lanes.lanes_area(axis, *kerbs)
+        for kind, colour, shape in lane_lines([(axis, lay)], area, area.buffer(-0.1), everywhere, everywhere, tracks=tracks[track_tree.query(area)]):
+            out += [(kind, colour, painted, height) for painted, height in deck.split(shape)[1]]
+    return out, on_deck
+
+
+def build_square(square, roads, platforms, approaches, tracks, more):
     """The square's markings: [{kind, paint, polygon: [outline, holes...] in LV95 m}], each in the
-    square its middle is in."""
+    square its middle is in, those on a bridge's deck with its `height`. `more`: scanned()'s."""
     e, n = square
     box = shapely.box(e * 1000, n * 1000, e * 1000 + 1000, n * 1000 + 1000)
     reach = (e * 1000 - MARGIN, n * 1000 - MARGIN, e * 1000 + 1000 + MARGIN, n * 1000 + 1000 + MARGIN)
@@ -1327,24 +1411,47 @@ def build_square(square, roads, platforms, approaches=(), tracks=()):
     avoid.extend(shape.convex_hull for shape, _, _ in fields)
     zigzags = [z for z in fields if box.contains(z[0].centroid)]
     marks += lane_lines(roads, room, clear, within, box, photo=photo, avoid=avoid, tracks=tracks)
-
-    ring = lambda r: [[round(x, 3), round(y, 3)] for x, y in r.coords[:-1]]
-    polygons = lambda shape: [[ring(p.exterior)] + [ring(h) for h in p.interiors]
-                              for p in shapely.get_parts(shape) if p.area > 1e-4]
-    items = [{'kind': kind, 'paint': paint, 'polygon': polygon} for kind, paint, shape in marks for polygon in polygons(shape)]
+    items = pieces(marks)
     items += [{'kind': 'bus stop', 'paint': 'yellow', 'polygon': polygon, 'stop': stop, 'past front': past}
               for shape, stop, past in zigzags for polygon in polygons(shape)]
+    items += placed(more, clear, avoid, box)
     return items, [(stop, past) for _, stop, past in zigzags]
 
 
-def write_square(square, roads, platforms, approaches=(), tracks=()):
-    items, zigzags = build_square(square, roads, platforms, approaches, tracks)
+def polygons(shape):
+    ring = lambda r: [[round(x, 3), round(y, 3)] for x, y in r.coords[:-1]]
+    return [[ring(p.exterior)] + [ring(h) for h in p.interiors] for p in shapely.get_parts(shape) if p.geom_type == 'Polygon' and p.area > 1e-4]
+
+
+def pieces(marks):
+    """The file's items for [(kind, paint, shape)]."""
+    return [{'kind': kind, 'paint': paint, 'polygon': polygon} for kind, paint, shape in marks for polygon in polygons(shape)]
+
+
+def placed(more, clear, avoid, box):
+    """The file's items for scanned()'s paint whose middle is in a square, what is on the ground cut to the street that is `clear`
+    and kept off `avoid`."""
+    block = shapely.buffer(shapely.union_all(list(avoid)), 0.25, quad_segs=2)
+    items = []
+    for kind, paint, shape, height in more:
+        if not box.contains(shape.centroid):
+            continue
+        if height is None:
+            shape = shapely.difference(shapely.intersection(shape, clear), block)
+        # the ground needs no corner every STEP m of a straight line
+        parts = [(kind, paint, shapely.simplify(part, 0.01)) for part in shapely.get_parts(shape) if part.area > 0.02]
+        items += [item | ({} if height is None else {'height': round(height, 1)}) for item in pieces(parts)]
+    return items
+
+
+def write_square(square, roads, platforms, approaches, tracks, more):
+    items, zigzags = build_square(square, roads, platforms, approaches, tracks, more)
     name = '{}-{}'.format(*square)
     data = write_rows(TILES / 'markings' / f'{name}.json', items)
-    count = lambda kind: sum(i['kind'] == kind for i in items)
-    return name, {'parking lines': count('parking'), 'lane dashes': count('lane'), 'yield triangles': count('yield'),
-                  'stop lines': count('stop'), 'bike boxes': count('bike box'), 'red lanes': count('red lane'),
-                  'bus stops': len(zigzags), 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}, zigzags
+    count = lambda *kinds: sum(i['kind'] in kinds for i in items)
+    return name, {'parking lines': count('parking'), 'lane dashes': count('lane', 'edge', 'arrow', 'hatching'), 'yield triangles': count('yield'),
+                  'stop lines': count('stop'), 'bike boxes': count('bike box'), 'red lanes': count('red lane'), 'bus stops': len(zigzags),
+                  'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}, zigzags
 
 
 def platforms(gtfs):
@@ -1372,19 +1479,21 @@ def main():
     if (used := read_index().get('transit', {}).get('squares', {}).get('all', {}).get('feed')) not in (None, version):
         print(f'warning: the bus stops are of the timetable {version} ({gtfs.name}), tiles/made/transit.bin of {used}: '
               'where a stop moved, the buses stand elsewhere than its zigzag', file=sys.stderr)
-    nodes, tagged, ways = read_highways()
-    roads = []
-    for _, tags, ids in ways:
-        if tags.get('highway') in ROADS and (lanes := layout(tags)):
-            if len(line := [nodes[i] for i in ids if i in nodes]) >= 2:
-                roads.append((shapely.LineString(line), lanes))
-    tree = shapely.STRtree([line for line, _ in roads])
     if not TRACKS.exists():
         sys.exit(f'no {TRACKS}: make it first with source/transit_network.py')
     tracks = street_tracks()
+    nodes, tagged, ways = read_highways()
+    more, on_deck = scanned(nodes, ways, chosen, {tuple(map(int, s.split('-'))) for s in have} | set(chosen), tracks)
+    roads = []
+    for way, tags, ids in ways:
+        if tags.get('highway') in ROADS and not motorway.its(tags) and (lanes := layout(tags)):
+            if line := axis_of(ids, nodes):
+                roads.append((line, lanes | ({'deck': on_deck[way]} if way in on_deck else {})))
+    tree = shapely.STRtree([line for line, _ in roads])
     track_tree = shapely.STRtree(tracks)
     approaches = extract_approaches(nodes, tagged, ways)
     ap_tree = shapely.STRtree([shapely.Point(a['point']) for a in approaches]) if approaches else None
+    more_tree = shapely.STRtree([shape for _, _, shape, _ in more])
     (TILES / 'markings').mkdir(parents=True, exist_ok=True)
     if whole:
         for old in (TILES / 'markings').glob('*.json'):
@@ -1401,7 +1510,7 @@ def main():
             # the platforms whose zigzag's middle can be in the square (STOP_ALONG of it, within MARGIN)
             around = [(i, p) for i, p in stops if reach[0] <= p[0] <= reach[2] and reach[1] <= p[1] <= reach[3]]
             pending.append(pool.submit(write_square, (e, n), [roads[i] for i in near], around, near_ap,
-                                       [tracks[i] for i in track_tree.query(reach_box)]))
+                                       [tracks[i] for i in track_tree.query(reach_box)], [more[i] for i in more_tree.query(reach_box)]))
         for job in as_completed(pending):
             name, entry, fronts = job.result()
             done[name] = entry
