@@ -123,7 +123,9 @@ and hedges. It checks what the buildings and structures already draw, sits barri
 or bridge deck, and colors the ground's upright faces along walls.
 
 Each wall is drawn once: by the buildings' model where that has it, else by `barriers.py`, from its foot to the higher ground
-behind it. The ground draws none: it steps up behind the survey's walls, out of sight (`ground_walls.py`). `barriers.py` ends
+behind it. The ground draws none: it steps up behind the survey's walls, out of sight (`ground_walls.py`).
+Walls that the survey lacks, of 1 m or more along its edges of paving and underground buildings, and of 0.6 m near OpenStreetMap's,
+are found with the ground (`ground_edges.py`) and kept in its files. Paving is level up to its edges. `barriers.py` ends
 with a check for walls that two sources draw just in front of each other, and stops when there are too many; it lists the
 places with most. `nix develop .#data -c python3 source/doubled_walls.py 2600-1199` runs it for some squares.
 

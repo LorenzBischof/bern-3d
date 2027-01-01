@@ -552,7 +552,7 @@ def main():
                   for (e, n), z in zip(lights[sunk], ground.heights(lights[sunk]))]
     print(f'{sunk.sum()} lights in an underpass that is not drawn', file=sys.stderr)
     lights, numbers = lights[~sunk], numbers[~sunk]
-    streets = bernlamps.Streets(list(survey_objects(box, 'LCSF')), [wall for wall, _ in survey_walls(survey_objects(box, 'SOSF'), survey_objects(box, 'SOLI'))])
+    streets = bernlamps.Streets(list(survey_objects(box, 'LCSF')), [*(wall for wall, _ in survey_walls(survey_objects(box, 'SOSF'), survey_objects(box, 'SOLI'))), *ground.walls])
     outlines = under_bridges.outlines(box, under_bridges.BRIDGE)
     on, decked = bernlamps.on_deck(lights, numbers, outlines, [line for line in walked if line.wkb in bridges],
                                    [line for line in walked if line.wkb not in bridges])

@@ -22,6 +22,7 @@ import osm
 import survey
 from city_ground import Ground
 from ground_tin import areas_only
+from ground_edges import OFF
 from ground_walls import AROUND, ASIDE, STEP, footprint, surveyed as survey_walls, through
 from pack import pack, unpack
 from swissdata import MADE, TILES, write_index
@@ -43,6 +44,7 @@ DEEP = 0.35      # m from a surveyed wall to a model's face along it that is the
 ALONG = 0.35     # the cosine between that face's normal and the wall's side, at most
 TO_FOOT = 0.6    # m over the wall's foot: a model's wall that begins higher has only the upper part of it
 ON_STEP = 0.15   # m: a surveyed wall between two heights, over the higher one, where the scan doesn't tell: half of those it sees have no parapet
+SAME = 0.65      # m between a mapped wall and the survey's that it is
 MODELLED = 0.1   # of a wide wall's area at faces of a model: that has it, and what sticks out is no wall of its own
 COLOURS = {'wall': (148, 143, 131), 'retaining_wall': (140, 134, 122), 'fence': (91, 87, 77), 'hedge': (77, 98, 55)}
 FILTER = 'w/barrier=' + ','.join(SIZES)
@@ -302,8 +304,9 @@ def meshes(folder):
 
 
 def cut_lines(line, blockers):
-    """Remove just the part covered by a higher-priority source, including tiny remainders."""
-    for part in shapely.get_parts(line.difference(shapely.union_all(blockers))):
+    """Remove just the part covered by a higher-priority source, including tiny remainders. On a grid of 1 mm, as
+    GEOS can fail on outlines that nearly touch."""
+    for part in shapely.get_parts(line.difference(shapely.union_all(blockers, grid_size=0.001))):
         if part.geom_type == 'LineString' and part.length >= MIN_LENGTH:
             yield part
 
@@ -363,8 +366,9 @@ def main():
     bounds = box_of(ground)
     measured = dict(json.loads((TILES / 'barrier-heights.json').read_text()))
     barriers = list(mapped(bounds, osm.only('barriers', FILTER)))
-    survey_shapes = list(surveyed(bounds))
-    print(f'barriers: {len(survey_shapes)} survey footprints and {dict(Counter(kind for kind, _, _ in barriers))} mapped objects', flush=True)
+    survey_shapes = list(surveyed(bounds)) + [(wall, False) for wall in ground.walls]
+    scanned = {key(wall) for wall in ground.walls}
+    print(f'barriers: {len(survey_shapes) - len(scanned)} survey footprints, {len(scanned)} only in the scan and {dict(Counter(kind for kind, _, _ in barriers))} mapped objects', flush=True)
     retaining = [line for kind, line, _ in barriers if kind == 'retaining_wall']
     steps, step_faces = ground_steps(ground, retaining + [shape for shape, _ in survey_shapes])
     print(f'barriers: {sum(map(len, steps.values()))} ground triangles at walls', flush=True)
@@ -408,10 +412,11 @@ def main():
     def step_overlap(shape):
         return [step_faces.geometries[i] for i in step_faces.query(shape, 'intersects')]
 
-    retained, retained_tops, heads = [], [], []   # and the ground's height on them, as a function
+    retained, retained_tops, heads, reached = [], [], [], []   # and the ground's height on them, as a function, and how far from them a mapped wall is the same
 
-    def retain(shape, top, head):
+    def retain(shape, top, head, reach=SAME):
         retained.append(shape)
+        reached.append(reach)
         retained_tops.append(top)
         heads.append(head)
 
@@ -441,10 +446,14 @@ def main():
             shape = shape.difference(shapely.union_all(surveyed_areas.geometries[i]))
         for part in shapely.get_parts(areas_only(shape)):
             wall = Wall(part, heights)
+            alone = key(poly) in scanned
+            if alone and not wall.steps:
+                continue   # the ground's own shape came out otherwise
+            same = OFF if alone else SAME
             top = ON_STEP if wall.wide else measured.get(key(poly)) or (ON_STEP if wall.steps else SIZES['wall'][1])
-            aliases = tags_tree.query(part, 'dwithin', 0.65)
+            aliases = tags_tree.query(part, 'dwithin', SAME)
             if len(aliases):
-                reach = part.buffer(0.65)
+                reach = part.buffer(SAME)
                 spans = [(line.intersection(reach).length, height) for i in aliases for line, height in [tagged[i]]]
                 length, height = max(spans)
                 if height and length > max(MIN_LENGTH, part.length * 0.25):
@@ -458,7 +467,7 @@ def main():
                 there = shapely.MultiPolygon([part])
             # what the model has stands for the map's walls and carries its fences as well
             for piece in shapely.get_parts(there):
-                retain(piece, top, wall.head)
+                retain(piece, top, wall.head, same)
             left = part
             if not there.is_empty:   # without slivers along what is cut off
                 left = part.difference(there).buffer(-0.02, join_style='mitre').buffer(0.02, join_style='mitre')
@@ -469,7 +478,7 @@ def main():
                     if piece.area >= 0.005 and math.hypot(c - a, d - b) >= MIN_LENGTH:
                         most = min(z for area, z in upper if area.intersects(piece)) if below else math.inf
                         add('wall', piece.representative_point(), wall.solid(piece, top, most))
-                        retain(piece, top, wall.head)
+                        retain(piece, top, wall.head, same)
     survey_index = shapely.STRtree(retained)
     walls = None
     bridge_ends = {line.coords[k] for _, line, tags in barriers if line.geom_type == 'LineString' and tagged_bridge(tags) for k in (0, -1)}
@@ -498,7 +507,7 @@ def main():
                 base = seat(xy)[0]
                 masks = overlap + blockers(part, base, base + top, marked and base > heights(xy)[0] + ON_DECK)
                 if kind in ('wall', 'retaining_wall'):
-                    masks.extend(retained[i].buffer(0.65) for i in survey_index.query(part, 'dwithin', 0.65)
+                    masks.extend(retained[i].buffer(reached[i]) for i in survey_index.query(part, 'dwithin', OFF)
                                  if reaches(i, xy[0], base))
                 for poly in shapely.get_parts(areas_only(part.difference(shapely.union_all(masks)))):
                     add(kind, poly.representative_point(), solid(poly, seat, (-0.08, top)))
@@ -526,10 +535,12 @@ def main():
                 if kind in ('fence', 'wall'):
                     railed.extend(mask.intersection(limit) for mask in railings.along(segment, base, base + top))
                 if kind in ('wall', 'retaining_wall'):
-                    for i in survey_index.query(segment, 'dwithin', 0.65):
+                    for i in survey_index.query(segment, 'dwithin', OFF):
                         if grade < base + top and reaches(i, (a + b) / 2, base):
-                            # Limit a blocker to the stretch evaluated at this elevation.
-                            cuts.append(retained[i].buffer(0.65).intersection(limit))
+                            # Limit a blocker to the stretch evaluated at this elevation. What comes up to it, not along it, goes up to it.
+                            far = shapely.distance(retained[i], shapely.points([a, b]))
+                            same = reached[i] if abs(far[0] - far[1]) < 0.5 * segment.length and not retained[i].intersects(segment) else SAME
+                            cuts.append(retained[i].buffer(same).intersection(limit))
             for run in cut_lines(piece, [*cuts, *railed, *openings(piece, railed)]):
                 if kind == 'fence':
                     for span, support in fence_runs(run, walls):

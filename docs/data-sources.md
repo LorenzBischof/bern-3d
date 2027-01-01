@@ -46,6 +46,6 @@ téléchargées sur [geoservices.ign.fr/rgealti](https://geoservices.ign.fr/rgea
 mise à jour du juillet 2023.
 
 `transit.bin`, `transit-network.npz`, `rails.bin`, `signals.bin`, `tiles/signals.json`, `tiles/street-items.json`, `tiles/arcades.json`, `tiles/bridges.json`, `tiles/made/structures`, `masts.bin`, `tiles/masts.json`, `tiles/made/furniture`, `tiles/fountains`, `tiles/sports.json`, `tiles/crossings`, `tiles/markings`, `tiles/water/weirs.json` and the crossings' stripes, lane
-lines, sports pitches' lines and materials in `tiles/made/ground` contain data derived from OpenStreetMap and are available under the
+lines, sports pitches' lines, materials and walls in `tiles/made/ground` contain data derived from OpenStreetMap and are available under the
 [ODbL](https://opendatacommons.org/licenses/odbl/). So are the lamps in `lamps.bin` that ewb has not
 and the streets the lamps face; most lamps are ewb's.
