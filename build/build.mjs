@@ -170,12 +170,13 @@ async function build(tilesDir, out, cache, layers) {
   const tunnelsFile = join(tilesDir, 'tunnels.json');
   let tunnels = null;
   if (existsSync(tunnelsFile)) {
-    tunnels = prepareTunnels(grounds, [...JSON.parse(readFileSync(tunnelsFile, 'utf8')), ...parkTunnels(rails)], ORIGIN, structures, rails.tracks);
+    tunnels = prepareTunnels(grounds, [...JSON.parse(readFileSync(tunnelsFile, 'utf8')), ...parkTunnels(rails)], ORIGIN, structures, rails.tracks,
+      JSON.parse(readFileSync(join(tilesDir, 'tunnel-outlines.json'), 'utf8')));
     const solids = cutSolids([...leaves.values()].flatMap((leaf) => leaf.buildings), tunnels);
     const fronts = cutFronts(barriers, tunnels);
     for (const b of tunnels.buildings) leafOf(...b.middle).buildings.push(b);
     console.log(`tunnels: ${tunnels.mouths.length} mouths (${tunnels.mouths.map((m) => m.name).filter(Boolean).join(', ')}), `
-      + `${tunnels.cut} ground and ${solids} buildings' triangles cut, and ${fronts} of walls and fences in front; no mouth at ${tunnels.skipped.length} open ends`);
+      + `${tunnels.fitted} lines' ends where the survey has them, ${tunnels.cut} ground and ${solids} buildings' triangles cut, and ${fronts} of walls and fences in front; no mouth at ${tunnels.skipped.length} open ends`);
     for (const why of tunnels.skipped) console.log(`  ${why}`);
   } else console.warn(`no ${tunnelsFile}: no tunnels' mouths (source/swisstunnels.py makes it)`);
   // the windows on their walls, from what the federal register says about each (facades.mjs), once the tunnels

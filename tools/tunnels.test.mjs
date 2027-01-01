@@ -133,6 +133,31 @@ test('a wide joined park railway arch keeps its voussoirs on the opening profile
   assert.ok(Math.abs(Math.min(...crown) - m.height) < 1e-3, `inner crown ${Math.min(...crown)} != ${m.height}`);
 });
 
+// the survey's outline of a cover over the road from x0 to x1 and n0 to n1, in cm
+const cover = (x0, x1, n0, n1) => [[[x0, n0], [x1, n0], [x1, n1], [x0, n1]].map((p) => p.map((v) => v * 100))];
+const surveyedUnder = (line, surveyed) => prepareTunnels([embankments([40, 60])], line ? [{ class: '2m Weg', kind: 'road', name: '',
+  line: [[0, 300, ROAD * 100], [1000, 300, ROAD * 100]] }] : [], [0, 0], [], [], { lines: [], ...surveyed });
+
+test('the openings are where the survey has them, as wide as there, and no others', () => {
+  for (const [line, lines] of [[true, []], [false, [{ class: '2m Weg', kind: 'road', name: '', line: [[2000, 3000], [8000, 3000]] }]]]) {
+    const { mouths, fitted } = surveyedUnder(line, { outlines: [cover(41, 58, 28, 33)], lines });
+    assert.equal(fitted, 2);
+    assert.equal(mouths.length, 2);
+    for (const m of mouths) {
+      assert.ok(Math.abs(m.width - 5) < 0.01 && Math.abs(m.n - 30.5) < 0.01, `${m.width} m wide at ${m.n}`);
+      assert.ok(Math.abs(m.e - m.d[0] * m.wall - (m.d[0] > 0 ? 41 : 58)) < 0.01, `the portal's face at ${m.e - m.d[0] * m.wall}`);
+      assert.ok(m.height <= BANK - ROAD && Math.abs(m.z - ROAD) < 0.1);
+    }
+  }
+});
+
+test('an outline much wider than the road keeps the width of its class, and one without ground over it has no opening', () => {
+  assert.deepEqual(surveyedUnder(true, { outlines: [cover(41, 58, 15, 45)] }).mouths.map((m) => m.width), [3, 3]);
+  const open = surveyedUnder(true, { outlines: [cover(10, 20, 28, 33)] });
+  assert.equal(open.fitted, 0);
+  assert.equal(open.mouths.length, 2);   // the embankment's, which the survey doesn't have
+});
+
 // a wall across the road from n = `from` to `to`, its foot and top at z0 and z1, as build.mjs has the barriers
 function wallAcross(x, from, to, z0, z1) {
   return { position: Float32Array.of(x, z0, -from, x, z0, -to, x, z1, -to, x, z1, -from), index: Uint32Array.of(0, 2, 1, 0, 3, 2),
