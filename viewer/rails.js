@@ -5,7 +5,8 @@
 // Made cheap far off by the shaders:
 // - the bed is a strip with sloping sides, in a photo of crushed stone (ambientCG Rocks006, CC0)
 //   mapped in plan, so that two beds overlapping at a switch show the same stones; its mean is the
-//   track area's colour in the ground (COVER.Bahn in build/ground.mjs), so from afar the bed is what the ground shows there.
+//   track area's colour (COVER.Bahn in build/ground.mjs), which the ground and the bridges' decks have under the beds
+//   (build/beds.mjs), so from afar the bed is what they show there.
 //   The sleepers are painted into it, box-filtered along the track, so that far off they become
 //   their share of the colour instead of flickering stripes. Where two beds overlap (a switch), the
 //   main line's is drawn over the siding's: each line is moved a little towards the camera by its
@@ -64,7 +65,7 @@ const RAIL_GAIN = /* glsl */`
     return mix(sqrt(widened), 1.0, smoothstep(${Math.log2(FAINT[0]).toFixed(3)}, ${Math.log2(FAINT[1]).toFixed(3)}, log2(widened)));
   }`;
 const farOf = (width) => FAINT[1] * width / RAIL_PX;   // m a pixel is large from which rails are left out
-const BED_FAR = 2500;         // m beyond which track beds drop out (ground COVER.Bahn matches TRACK_AREA)
+const BED_FAR = 2500;         // m beyond which track beds drop out (what is under them is as TRACK_AREA: build/beds.mjs)
 const STREET = 2;             // the rank of a track in the street (source/swissrails.py)
 // a park's small railway, a funicular's track on ballast with steel sleepers, and one on a steel frame, whose
 // rails' tops are the line

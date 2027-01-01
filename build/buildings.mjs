@@ -99,7 +99,7 @@ export function fromAfar(b, error, shape, part) {
     if (upward(p, ...corners) <= FAR_ROOF) for (const c of corners) steep.add(c);
   }
   const isRoof = (...corners) => +(upward(p, ...corners) > FAR_ROOF || corners.every((c) => steep.has(c)));
-  return cutPieces(p, index, b.egid, Infinity, isRoof, [wall, roof]).get('0,0') ?? null;   // in one piece
+  return cutPieces(p, index, b.egid, Infinity, (t) => isRoof(...index.subarray(3 * t, 3 * t + 3)), [wall, roof]).get('0,0') ?? null;   // in one piece
 }
 
 // ---- the bridges and other structures ------------------------------------------------------------
@@ -112,7 +112,7 @@ export function fromAfar(b, error, shape, part) {
 // along the squares' borders.
 export const CLEAN = 0.01;   // m: ten times finer than the data's own ±10 cm; a railing's post rounds within it
 const UP = 0.7;       // a face is the deck's when its normal is within some 45° of straight up
-const DECK = rgb(COVER.Strasse_Weg);
+const DECK = rgb(COVER.Strasse_Weg), TRACK = rgb(COVER.Bahn);
 const BAR = 0.25;     // m: what faces up and is narrower is a railing's bar or a post's top, in the railing's colour and not the deck's
 
 // A structure as a shape (x east, y up, z south, in m from ORIGIN): its sheets (kept once, drawn
@@ -233,7 +233,8 @@ function squareCutter(p, size) {
 // be drawn in to nothing without an error, which made holes in the bridges. A side of its own has an open border, which
 // the simplifier holds. A sheet is drawn both ways; where the parts meet they may part by the error, which a square
 // is only drawn at when it is less than a pixel (holding their borders kept twice the triangles).
-export function structurePieces(s, error, size) {
+// Under the tracks' `beds` (beds.mjs), if given, the deck has the track area's colour.
+export function structurePieces(s, error, size, beds) {
   const p = s.position;
   // what faces up, what faces down and the sides, by the part of the normal that is up
   const facing = (index) => {
@@ -251,11 +252,13 @@ export function structurePieces(s, error, size) {
     ? [...MeshoptSimplifier.simplify(new Uint32Array(part), p, 3, 0, error, ['ErrorAbsolute', 'Prune'])[0]] : []));
   const sheet = shape(s.sheet), tris = shape(s.solid);
   for (let t = 0; t < sheet.length; t += 3) tris.push(sheet[t], sheet[t + 1], sheet[t + 2], sheet[t], sheet[t + 2], sheet[t + 1]);
-  return cutPieces(p, tris, s.egid, size, (a, b, c) => {
-    const up = upward(p, a, b, c);
-    return +(Math.abs(up) > UP && !bars[up > 0 ? 0 : 1].has(a));
-  },
-    [[0, 0, 0, 0], [...s.deck, 255]]);
+  const upOf = (t) => upward(p, tris[3 * t], tris[3 * t + 1], tris[3 * t + 2]);
+  const style = Array.from({ length: tris.length / 3 }, (_, t) => +(Math.abs(upOf(t)) > UP && !bars[upOf(t) > 0 ? 0 : 1].has(tris[3 * t])));
+  const colours = [[0, 0, 0, 0], [...s.deck, 255], [...TRACK, 255]];
+  const laid = beds?.cut({ count: p.length / 3, at: (c) => [p[3 * c], -p[3 * c + 2], p[3 * c + 1]], tris, takes: (t) => style[t] && upOf(t) > 0 }, error);
+  if (!laid) return cutPieces(p, tris, s.egid, size, (t) => style[t], colours);
+  const corners = new Float32Array([...p, ...laid.added.flatMap(([e, n, h]) => [e, h, -n])]);
+  return cutPieces(corners, laid.tris, s.egid, size, (t) => (laid.inBed[t] ? 2 : style[laid.from[t]]), colours);
 }
 
 // The triangles of a structure's decks: what faces up and is no bar.
@@ -273,12 +276,12 @@ export function barrierPieces(barrier, size) {
   return cutPieces(barrier.position, barrier.index, barrier.egid, size, () => 0, [barrier.colour.subarray(0, 4)]);
 }
 
-// Triangles cut along the borders of the squares of `size` m, each in the one of `colours` whose number faceStyle(its corners)
+// Triangles cut along the borders of the squares of `size` m, each in the one of `colours` whose number styleOf(its place in `tris`)
 // gives: {"i,j": piece}. With `normals` of the corners `p`, where the corners of a triangle have the same one, the pieces have theirs.
-export function cutPieces(p, tris, egid, size, faceStyle, colours, normals = null) {
+export function cutPieces(p, tris, egid, size, styleOf, colours, normals = null) {
   const pieces = new Map(), cut = squareCutter(p, size);
   for (let t = 0; t < tris.length; t += 3) {
-    const style = faceStyle(tris[t], tris[t + 1], tris[t + 2]);
+    const style = styleOf(t / 3);
     for (const [square, corners] of cut.triangle(tris[t], tris[t + 1], tris[t + 2])) {
       if (!pieces.has(square)) pieces.set(square, { egid, ids: new Map(), position: [], normal: [], colour: [], index: [] });
       const piece = pieces.get(square);

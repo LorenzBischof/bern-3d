@@ -41,6 +41,7 @@ import { GRID, ORIGIN, inSquares, squareOf } from './grid.mjs';
 import { deckMarkings, deckPaintPieces, paintDecks } from './deck_paint.mjs';
 import { cutFronts, cutSolids, parkTunnels, prepareTunnels, railsInTubes, transitInTubes } from './tunnels.mjs';
 import { drawnTwice } from './duplicates.mjs';
+import { TrackBeds, coverUnderBeds } from './beds.mjs';
 import { bedsOverDecks, bedsOverGround, readRails } from './rails.mjs';
 import { emptyOutput, whyNotReplace } from './output.mjs';
 import { TilePool } from './pool.mjs';
@@ -136,13 +137,13 @@ async function build(tilesDir, out, cache, layers) {
     }
   }
   if (sculptures.length) console.log(`sculptures: ${sculptures.map((sc) => sc.name).join(', ')}, for ${replaced} of the survey's fountain parts`);
-  const levels = new Map();
+  const levels = new Map(), beds = new TrackBeds(rails);
   const structuresIn = (size, i, j) => {
     if (!levels.has(size)) {
       const level = new Map();
       for (const s of structures) {
         const err = size === LEAF ? CLEAN : size === PREVIEW ? PREVIEW_ERROR : size === OVERVIEW ? OVERVIEW_ERROR : SHAPE[size];
-        for (const [square, piece] of structurePieces(s, err, size)) {
+        for (const [square, piece] of structurePieces(s, err, size, beds)) {
           if (!level.has(square)) level.set(square, []);
           level.get(square).push(piece);
         }
@@ -205,6 +206,10 @@ async function build(tilesDir, out, cache, layers) {
     + `${windowed.cellars} cellars' doors built, ${windowed.lowered} ground corners lowered and ${windowed.cut} triangles cut under them`);
   // the ground kept under the tracks' beds
   console.log(`rails: ${bedsOverGround(grounds, rails)} ground corners lowered under the tracks' beds`);
+  // and in the track area's colour under the beds as the page has them, also in the tunnels' mouths
+  const tracks = tunnels && railsInTubes(rails, tunnels);
+  const colouredBeds = tracks ? new TrackBeds(readRails(tracks.data, ORIGIN)) : beds;
+  console.log(`rails: ${coverUnderBeds(grounds, colouredBeds, index.ground.kinds)} triangles of other ground cut along the tracks' beds`);
   for (const g of grounds) finishGround(g, index.ground.kinds, painted(g).crossings, materials);
   const paint = index.ground.kinds.indexOf(PAINTED);
   const inRhythm = grounds.reduce((s, g) => s + g.crossing.reduce((a, x) => a + x, 0), 0);
@@ -423,7 +428,7 @@ async function build(tilesDir, out, cache, layers) {
   // shown in the tunnels' mouths
   const transitFile = join(tilesDir, 'made', 'transit.bin');
   if (tunnels) {
-    const tracks = railsInTubes(rails, tunnels), ways = transitInTubes(readFileSync(transitFile), tunnels, rails.head.railTop);
+    const ways = transitInTubes(readFileSync(transitFile), tunnels, rails.head.railTop);
     writeFileSync(join(out, 'rails.bin'), tracks.data);
     writeFileSync(join(out, 'transit.bin'), ways.data);
     console.log(`in the tunnels' mouths: ${tracks.shown} points of the tracks and ${ways.shown} of the vehicles' ways shown`);

@@ -109,7 +109,7 @@ export function deckPaintPieces(decks, error, size, thin) {
   for (const { position, normal, index, style, colours } of decks) {
     const lifted = new Float32Array(position.map((v, k) => (k % 3 === 1 ? v + LIFT + error : v)));
     const shown = thin ? index : index.filter((v) => style[v] % 3 !== 0);
-    for (const [square, piece] of cutPieces(lifted, shown, 0, size, (a) => style[a], colours, normal)) {
+    for (const [square, piece] of cutPieces(lifted, shown, 0, size, (t) => style[shown[3 * t]], colours, normal)) {
       if (!squares.has(square)) squares.set(square, []);
       squares.get(square).push(piece);
     }

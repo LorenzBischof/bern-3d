@@ -25,9 +25,9 @@ const CELL = 25;
 export const NO_WINDOWS = 1, BACK = 2;
 const STONE = [0, 0, 0, NO_WINDOWS], SHOPS = [0, 0, 0, BACK], FLOOR = [138, 136, 131, 255], OAK = [122, 96, 68, 255];
 
-const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+export const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+export const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+export const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
 
 // Whether a point [east, north] is in rings (the outer first, then holes).
@@ -120,7 +120,7 @@ const area = (poly) => {
 
 // A convex polygon cut by the half planes f >= 0 of `sides`: { inside, outside }, what is in all of them and the pieces that aren't;
 // nothing where none of it is inside. What lies on the line of one is outside: a wall there is the next shape's to cut.
-function cutOut(poly, sides) {
+export function cutOut(poly, sides) {
   const outside = [];
   let inside = poly;
   for (const f of sides) {

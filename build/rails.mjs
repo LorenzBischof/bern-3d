@@ -15,7 +15,7 @@ const CELL = 4;
 const HILL = 4;                 // a funicular's track on ballast
 const FRAME = 5;                // rails on a steel frame over the ground
 export const PARK = 3;
-const PARK_HALF = 0.32;   // a park's small railway (PARK_BED in viewer/rails.js)
+const PARK_BED = [0.32, 0.12, 0.08];   // a park's small railway: its bed's half-width, side and height
 const PARK_OVER = 1.5;          // m: as OVER, for it: it runs through a cutting in front of its tunnel's mound
 const STREET = 2;               // the rank of a track in the street (source/swissrails.py)
 // m from its middle: a tram's rails lie in the street, which is no higher from one rail to the other than their line
@@ -36,6 +36,14 @@ export function readRails(buffer, origin) {
   return { head, first, meta: buffer.subarray(metaAt, pointsAt), points, seen, tracks };
 }
 
+// The bed of a track of that gauge and rank in m, as viewer/rails.js draws it: its top's half-width, how far its sides go out,
+// and its top and foot over the line; or null for one without.
+export function bedOf(gauge, rank) {
+  if (rank === STREET || rank === FRAME) return null;
+  if (rank === PARK) return { half: PARK_BED[0], side: PARK_BED[1], top: PARK_BED[2], foot: -0.1 };
+  return { half: BED[gauge] ?? BED[1435], side: SIDE, top: BALLAST, foot: BALLAST - 0.5 };
+}
+
 // For a corner at (east, north, height) in a seen track's bed (`rails` as readRails returns it), the height that
 // keeps it under the bed, or Infinity where it isn't in one. `ranks`, if given, takes only tracks of those.
 function underBeds(rails, ranks) {
@@ -45,7 +53,7 @@ function underBeds(rails, ranks) {
   for (let l = 0; l < head.lines; l++) {
     const rank = meta[2 * l + 1];
     if (rank === FRAME || (ranks && !ranks.includes(rank))) continue;
-    const street = rank === STREET, half = rank === PARK ? PARK_HALF : BED[head.gauges[meta[2 * l]]] ?? BED[1435];
+    const street = rank === STREET, half = bedOf(head.gauges[meta[2 * l]], rank)?.half;
     for (let i = first[l]; i + 1 < first[l + 1]; i++) {
       if (!seen[i]) continue;
       const a = tracks[l][i - first[l]], b = tracks[l][i + 1 - first[l]], reach = street ? STREET_REACH : half + SIDE;
