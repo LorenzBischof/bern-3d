@@ -569,13 +569,15 @@ export function createSunShadows({ url, query = '', frame, renderer, invalidate,
   let share = 0;        // how much of the shadows to show, 0 with the sun down
   let close = null;     // the depth map
   let tiles = null;     // [{ e, n, number, box in the scene, sun: where it was when its ceilings were made }]
-  let heights, cells, roofs, between, ceilings;
+  let heights, heightsHead = null, cells, roofs, between, ceilings;
+  const heightListeners = [];
   const file = onceNeeded('sun shadows', () => (
     Promise.resolve(after).then(() => loadGzip(`${url}heights.bin.gz${query}`, 'high')).then((buffer) => {
       const read = readHeights(buffer), found = read.head.tiles;
       if (!found.length) return;
       close = closeShadows(renderer, url, query, invalidate, read.head.casters, compile);
       heights = read.heights;
+      heightsHead = read.head;
       cells = new Uint16Array(AREA * AREA);
       roofs = cellTexture(cells, AREA, AREA);
       between = [0, 1].map(() => new THREE.WebGLRenderTarget(AREA, AREA, { ...targets, type: THREE.UnsignedIntType }));
@@ -590,6 +592,7 @@ export function createSunShadows({ url, query = '', frame, renderer, invalidate,
       });
       sunLook.sunTiles.value = cellTexture(numbers, width, high[1] - low[1] + 1);
       sunLook.sunCorner.value.set(...low);
+      for (const listener of heightListeners) listener(heights, heightsHead);
     })), invalidate);
 
   // a tile's ceilings
@@ -636,6 +639,15 @@ export function createSunShadows({ url, query = '', frame, renderer, invalidate,
   return {
     // the heights or the shadows of the view still to come
     get loading() { return share > 0 && (file.waiting || making || close?.loading); },
+    get heightsWaiting() { return file.waiting; },
+    // Share heights.bin.gz with other daytime layers (contact.js) without downloading a second file.
+    needHeights(onReady) {
+      if (onReady && !heightListeners.includes(onReady)) {
+        heightListeners.push(onReady);
+        if (heights) onReady(heights, heightsHead);
+      }
+      file.need();
+    },
     // whether they are drawn
     get shown() { return sunLook.sunShade.value > 0; },
     // whether those close by are drawn from the buildings themselves

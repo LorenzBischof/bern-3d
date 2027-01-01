@@ -14,15 +14,15 @@ import { makeMountainBackdrop, mountainShader } from './mountains.js';
 // m from the camera where the land starts to fade into the sky and the hills on the horizon, and
 // where it is gone: the hills (mountains.js) are drawn from 24 km on
 const HAZE = [2000, 23760];
-// and the thin air before that, which sets the city's parts apart: its most, and the m from which and over which it grows
-const AIR = 0.2, AIR_FROM = 250, AIR_LENGTH = 4500;
+// and the thin daytime air before that, which gives aerial depth towards the horizon: skipped at night and close up
+const AIR = 0.16, AIR_FROM = 300, AIR_LENGTH = 5000;
 // The sun's disc is some 10⁵ in the Preetham sky, past a half float's 65504: infinite in the cube on
 // some GPUs, which would spread into the haze that reads it. So the sky is capped; the disc still shows white.
 const SKY_MAX = 64;
 
 // Low down the sun shines through so much air that it is warm, and below about 8° also weak;
-// below the horizon it is gone.
-const SUN_LOW = new THREE.Color(0xff7a2c), SUN_HIGH = new THREE.Color(0xffe9c8);
+// at midday it stays close to crisp natural daylight (~5400 K).
+const SUN_LOW = new THREE.Color(0xff8438), SUN_HIGH = new THREE.Color(0xfff2de);
 const OVERCAST_SUN = 0.9;   // the share of the sun gone when overcast
 
 const CLOUD_DAY = new THREE.Color(0.75, 0.78, 0.84), CLOUD_NIGHT = new THREE.Color(0.012, 0.012, 0.015);
@@ -32,16 +32,16 @@ const HORIZON_DAY = new THREE.Color(0xcbd9e8), HORIZON_DUSK = new THREE.Color(0x
 // SUN_SCALE times over. The sky's light on flat ground is `flat` less what that adds to the sun, and
 // SKY_FLOOR of `flat` at least. So flat ground gets `flat` and the sun once on top: at a clear noon some
 // 1.3 times `flat` in midwinter and twice in midsummer.
-const SKY_DAY = new THREE.Color(0xccdcf0), GROUND_DAY = new THREE.Color(0x8e8674);
-const SUN_SCALE = 2.2, SKY_FLOOR = 0.5, GROUND_SHARE = 0.25;
+const SKY_DAY = new THREE.Color(0xd2e0ee), GROUND_DAY = new THREE.Color(0x8e8674);
+const SUN_SCALE = 2.2, SKY_FLOOR = 0.48, GROUND_SHARE = 0.25;
 
 // A page that shows only the city (main.js) takes these: the sun's strength at its highest, the
 // light on flat ground besides the sun's by day and at night (`flat` above), and the exposure, which rises once the
 // daylight is mostly gone, like eyes getting used to the dark.
-const FLAT_DAY = 0.55, FLAT_NIGHT = 0.016, EXPOSURE_DAY = 2.4, EXPOSURE_NIGHT = 3.15;
+const FLAT_DAY = 0.56, FLAT_NIGHT = 0.008, EXPOSURE_DAY = 2.4, EXPOSURE_NIGHT = 3.15;
 export const outdoorExposure = (day) => EXPOSURE_DAY + (EXPOSURE_NIGHT - EXPOSURE_DAY) * (1 - day) ** 2;
 export const outdoorFlat = (day) => FLAT_NIGHT + (FLAT_DAY - FLAT_NIGHT) * day;
-export const outdoorSun = 1.6;
+export const outdoorSun = 1.5;
 
 const luminance = (c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
 // 1 with the sun on the horizon, 0 from 8° above and below it
@@ -129,6 +129,7 @@ export function createAtmosphere(renderer, { northAngle = 0, type = THREE.HalfFl
   const hills = {
     mountainRelief: { value: null }, mountainsVisible: { value: false },
     sunDir: sky.sunDir, nightAmount: sky.nightAmount, horizonColor: sky.horizonColor,
+    airAmount: { value: 1 },
     // east and north in the scene, as (x, z)
     hillEast: { value: new THREE.Vector2(Math.cos(north), Math.sin(north)) },
     hillNorth: { value: new THREE.Vector2(Math.sin(north), -Math.cos(north)) },
@@ -186,6 +187,8 @@ export function createAtmosphere(renderer, { northAngle = 0, type = THREE.HalfFl
       day = daylight(deg);
       overcast = cover;
       sunColour.lerpColors(SUN_LOW, SUN_HIGH, smoothstep(0, 30, deg));
+      // clear-day aerial perspective only: skip at night and when rainVeil already adds precipitation mist
+      hills.airAmount.value = day * (1 - overcast);
       showHills();
     },
     // The sun as a light: its colour, and its strength as a share of the strongest.
@@ -256,13 +259,19 @@ export function createAtmosphere(renderer, { northAngle = 0, type = THREE.HalfFl
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>
           uniform samplerCube hazeSky;
+          uniform float airAmount;
           ${mountainShader}`)
         .replace('#include <opaque_fragment>', `
           float haze = smoothstep(${HAZE[0].toFixed(1)}, ${HAZE[1].toFixed(1)}, length(vCityWorld.xz - cameraPosition.xz));
-          // the air between, towards the horizon only: looked down on, the city stays clear
-          float airLong = distance(vCityWorld, cameraPosition), level = 1.0 - abs(vCityWorld.y - cameraPosition.y) / airLong;
-          float air = ${AIR.toFixed(2)} * (1.0 - exp(-max(airLong - ${AIR_FROM.toFixed(1)}, 0.0) / ${AIR_LENGTH.toFixed(1)})) * level * level;
-          outgoingLight = mix(outgoingLight, horizonColor, air);
+          // daytime aerial perspective towards the horizon only: skipped at night, close up, and looking straight down
+          if (airAmount > 0.0) {
+            float airLong = distance(vCityWorld, cameraPosition);
+            if (airLong > ${AIR_FROM.toFixed(1)}) {
+              float level = 1.0 - abs(vCityWorld.y - cameraPosition.y) / airLong;
+              float air = airAmount * ${AIR.toFixed(2)} * (1.0 - exp(-(airLong - ${AIR_FROM.toFixed(1)}) / ${AIR_LENGTH.toFixed(1)})) * level * level;
+              outgoingLight = mix(outgoingLight, horizonColor, air);
+            }
+          }
           if (haze > 0.0) {
             vec3 direction = normalize(vCityWorld - cameraPosition);
             vec4 mountains = mountainColour(direction);

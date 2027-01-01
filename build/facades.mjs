@@ -338,6 +338,99 @@ function coveredTo(w, cells) {
   return -Infinity;
 }
 
+// Subtle, historically grounded Bernese wall colours (sRGB) by building period/style:
+// pre-1919 Molasse sandstone & warm historic plaster, 1919-1980 Swiss residential plaster,
+// post-1980 / institutional light plaster & concrete, and a neutral fallback.
+const WALL_PALETTES = {
+  old: [[222, 216, 203], [228, 221, 208], [216, 210, 198], [230, 223, 210], [214, 207, 194], [225, 215, 198], [229, 224, 213], [218, 213, 202]],
+  mid: [[231, 227, 218], [224, 220, 210], [234, 229, 219], [218, 214, 205], [232, 223, 209], [222, 219, 211], [228, 224, 214], [216, 213, 204]],
+  modern: [[230, 230, 227], [222, 223, 224], [236, 235, 232], [216, 218, 219], [227, 225, 220], [232, 231, 228], [213, 215, 216], [225, 226, 224]],
+  other: [[227, 223, 215], [222, 218, 209], [230, 226, 218], [218, 215, 207]],
+};
+
+function wallRgbOf(b, entry) {
+  const key = b.egid || ((Math.round((b.middle?.[0] ?? 0) * 10) * 73856093) ^ (Math.round((b.middle?.[1] ?? 0) * 10) * 19349663));
+  const seed = Math.imul(key, 2654435761) >>> 0;
+  let palette = WALL_PALETTES.other;
+  if (entry) {
+    const [, period, , cls] = entry;
+    palette = OFFICE.has(cls) || period >= 8016 ? WALL_PALETTES.modern : period === 8011 ? WALL_PALETTES.old : WALL_PALETTES.mid;
+  }
+  return palette[seed % palette.length];
+}
+
+// Colours each house's wall vertices (a < 128) with its subtle Bernese plaster/sandstone tone in RGB
+// (kept on `plain` too so coarse preview tiles match), and encodes vertical distance below pitched
+// eaves in alpha (127 = 0 m at eaves, 1 = 31.5 m below, 0.25 m steps; 0 = flat roof / no eaves).
+function decorateBuilding(b, entry) {
+  const rgb = wallRgbOf(b, entry);
+  // Collect pitched roof corners and edges (0.15 < normal.y < 0.96) for exact vertical distance below eaves/verges.
+  const pitchedEaves = new Map(), pitchedEdges = [];
+  const p = b.position, index = b.index, colour = b.colour;
+  for (let t = 0; t < index.length; t += 3) {
+    const a = index[t], c = index[t + 1], e = index[t + 2];
+    if (colour[4 * a + 3] < 128) continue;
+    const ux = p[3 * c] - p[3 * a], uy = p[3 * c + 1] - p[3 * a + 1], uz = p[3 * c + 2] - p[3 * a + 2];
+    const vx = p[3 * e] - p[3 * a], vy = p[3 * e + 1] - p[3 * a + 1], vz = p[3 * e + 2] - p[3 * a + 2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz);
+    if (len < 1e-6) continue;
+    const up = ny / len;
+    if (up <= 0.15 || up >= 0.96) continue;
+    const tri = [a, c, e];
+    for (let j = 0; j < 3; j++) {
+      const i = tri[j], next = tri[(j + 1) % 3];
+      const x = p[3 * i], y = p[3 * i + 1], z = p[3 * i + 2];
+      const k = `${Math.round(x * 20)},${Math.round(z * 20)}`;
+      const prev = pitchedEaves.get(k);
+      if (prev === undefined || y < prev) pitchedEaves.set(k, y);
+      pitchedEdges.push([x, y, z, p[3 * next], p[3 * next + 1], p[3 * next + 2]]);
+    }
+  }
+
+  const eavesAbove = (x, y, z) => {
+    const k = `${Math.round(x * 20)},${Math.round(z * 20)}`;
+    const exact = pitchedEaves.get(k);
+    if (exact !== undefined) return exact;
+    // Clipped/arcade wall vertex: find lowest pitched roof edge passing within 8 cm in (x, z)
+    let best = Infinity;
+    for (const [ax, ay, az, bx, by, bz] of pitchedEdges) {
+      const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz;
+      if (l2 < 1e-6) continue;
+      const t = Math.min(Math.max(((x - ax) * dx + (z - az) * dz) / l2, 0), 1);
+      const ex = ax + t * dx - x, ez = az + t * dz - z;
+      if (ex * ex + ez * ez > 0.0064) continue;
+      const ey = ay + t * (by - ay);
+      if (ey >= y - 0.15 && ey < best) best = ey;
+    }
+    return best < Infinity ? best : undefined;
+  };
+
+  const paintMesh = (pos, col, useEaves) => {
+    const n = pos.length / 3;
+    for (let v = 0; v < n; v++) {
+      if (col[4 * v + 3] >= 128) continue;   // roof / floor / door keeps its colour
+      col[4 * v] = rgb[0];
+      col[4 * v + 1] = rgb[1];
+      col[4 * v + 2] = rgb[2];
+      if (!useEaves || !pitchedEaves.size) {
+        col[4 * v + 3] = 0;
+        continue;
+      }
+      const x = pos[3 * v], y = pos[3 * v + 1], z = pos[3 * v + 2];
+      const eavesY = eavesAbove(x, y, z);
+      if (eavesY !== undefined && eavesY >= y - 0.15) {
+        const d = Math.min(Math.max(eavesY - y, 0), 31.5);
+        col[4 * v + 3] = 127 - Math.round(d * 4);
+      } else {
+        col[4 * v + 3] = 0;
+      }
+    }
+  };
+  paintMesh(b.position, b.colour, true);
+  if (b.plain) paintMesh(b.plain.position, b.plain.colour, false);
+}
+
 // The buildings with windows on their walls: each that `register` ({EGID: [storeys, period, category, class]}) has
 // storeys for gets `window`, `facade` and `facade2` on its corners, which are split where walls meet, as they are
 // at different places in their grids. `grounds` are the squares of ground (readGround), for the ground's height
@@ -460,6 +553,9 @@ export function addWindows(buildings, register, { grounds = [], kinds = [], arca
     Object.assign(b, { plain: { position: b.position, colour: b.colour, index: b.index },
       position: new Float32Array(position), colour: new Uint8Array(colours), index: new Uint32Array(index),
       window: new Float32Array(window), facade: new Uint8Array(facade), facade2: new Uint8Array(facade2) });
+  }
+  for (const { b } of shapes) {
+    decorateBuilding(b, register.get(b.egid));
   }
   const ground = groundUnderArcades(grounds, built, cellars, groundAt, kinds.indexOf('Gebaeude'));
   return { buildings: windowed, walls, arcades: built.length, cellars: cellars.length, ...ground };

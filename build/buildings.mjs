@@ -84,17 +84,22 @@ export function fromAfar(b, error, shape, part) {
   if (!large.length) return null;
   // Sparse: the corners joined to others are still in `p`, and would hold it back as a seam does
   const [index] = MeshoptSimplifier.simplify(large, p, 3, 0, shape, ['ErrorAbsolute', 'Prune', 'Sparse']);
-  // the roof's colour, and the corners of its faces as steep as a wall (a spire's)
-  let roof = [0, 0, 0, 0];
+  // the roof's colour, the wall's colour (if decorated), and the corners of its faces as steep as a wall (a spire's)
+  let roof = [0, 0, 0, 0], wall = [0, 0, 0, 0];
   const steep = new Set();
   for (let t = 0; t < joined.length; t += 3) {
     const v = b.index[t], corners = joined.subarray(t, t + 3);
-    if (b.colour[4 * v + 3] !== 255) continue;
+    if (b.colour[4 * v + 3] !== 255) {
+      if (!wall[0] && !wall[1] && !wall[2] && (b.colour[4 * v] || b.colour[4 * v + 1] || b.colour[4 * v + 2])) {
+        wall = [b.colour[4 * v], b.colour[4 * v + 1], b.colour[4 * v + 2], 0];
+      }
+      continue;
+    }
     if (!roof[3]) roof = b.colour.subarray(4 * v, 4 * v + 4);
     if (upward(p, ...corners) <= FAR_ROOF) for (const c of corners) steep.add(c);
   }
   const isRoof = (...corners) => +(upward(p, ...corners) > FAR_ROOF || corners.every((c) => steep.has(c)));
-  return cutPieces(p, index, b.egid, Infinity, isRoof, [[0, 0, 0, 0], roof]).get('0,0') ?? null;   // in one piece
+  return cutPieces(p, index, b.egid, Infinity, isRoof, [wall, roof]).get('0,0') ?? null;   // in one piece
 }
 
 // ---- the bridges and other structures ------------------------------------------------------------

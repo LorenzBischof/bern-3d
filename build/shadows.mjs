@@ -21,7 +21,6 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { writeHead } from './binary.mjs';
-import { writeContact } from './contact.mjs';
 
 const FLOOR = 450, SPAN = 450;   // m above the sea: Bern's buildings are between 478 and 687, those on the Gurten up to 866
 const STEPS = 4095, REACH = 8;   // the heights' steps (0.11 m), and m a step of a shadow's reach
@@ -37,7 +36,6 @@ export function writeShadows(out, buildings, origin) {
   const dir = join(out, 'shadows');
   mkdirSync(dir, { recursive: true });
   const squares = roofHeights(buildings);
-  writeContact(dir, squares, { origin, square: SQUARE, floor: FLOOR, span: SPAN, steps: STEPS });
   const roofs = roofTiles(squares), size = CELL * SIDE, near = new Set();
   for (const [key, cells] of roofs) {
     const [e, n] = key.split(',').map(Number);

@@ -1,139 +1,228 @@
-// Contact shadows: less of the sky's light reaches a lane, a courtyard or the foot of a wall. A pixel reads how built on its
-// surroundings are from a map that the build has made (build/contact.mjs).
+// Close-range sky occlusion (contact shadows) from the already-loaded 2 m roof heights (heights.bin.gz):
+// less of the sky's diffuse light reaches narrow lanes, courtyards and the foot of walls.
+// Computed once per 128 m camera snap in a single 512x512 GPU pass (~1 MB VRAM, 0 extra downloads),
+// using 8-direction short-range horizon angles and building foot heights so uphill buildings don't
+// darken valley floors and roofs never shade themselves. Never dims direct sunlight.
 import * as THREE from 'three';
-import { jsonHeader, loadGzip, onceNeeded } from './layer.js';
+import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 
-const SIDE = 250, PAD = 1, EDGE = SIDE + 2 * PAD;   // cells of a tile, and round it, as in build/contact.mjs
-const RANGES = EDGE / 2;   // rows in the first layer, more than the city has tiles
-const CLEAR = 1;      // m that the roofs have to be higher, or a flat roof or a garage's top would shade itself, as the map is coarse
-const DEEP = 5;       // m below that for most of the shade
-const STRENGTH = 0.9, MOST = 0.6;   // of the sky's light, what it takes where all round is built on, and at most
-const OF_SUN = 0.25;  // it takes this much as much of the sun's light
-const OUT = 3;        // m in front of a wall that it is looked up, or its own roof would count
-const LAYERS_A_FRAME = 3;            // unpacked and given to the GPU in a frame, of some 120
-const REVEAL_MS = 250;               // it fades in once, as it is first there
+const ORIGIN = [2600000, 1200000];
+const FLOOR = 450, SPAN = 450, STEPS = 4095, REACH = 8, SLOPE = 16;   // as in build/shadows.mjs
+const CELL = 2;             // m per texel of heights.bin.gz
+const RES = 512;            // texels per side (1024 m x 1024 m around camera/target; 1 MB RGBA8)
+const WIDTH = RES * CELL;   // 1024 m
+const SNAP = 128;           // m camera movement before redrawing the 2D AO map
+const PAD = 7;              // cells margin for 14 m neighbor reach
+const AREA = RES + 2 * PAD;
+const AHEAD = 420;          // m max ahead of camera to center the map
+const STRENGTH = 0.50;      // max sky-light occlusion in tight courtyards/lanes (indirectDiffuse only)
+const MOST = 0.42;
+const CLEAR_GROUND = 0.6;   // m height margin above surface before a roof occludes
+const OUT_WALL = 2.4;       // m in front of a vertical wall (past its own 2 m roof cell)
+const SELF_WALL = 0.36;     // fraction of the 8-way compass occupied by the wall's own building behind it
+const ALT_FADE = [700, 1100];   // m camera height above ground over which AO fades out (0 fetches in high-altitude views)
+const REVEAL_MS = 250;
 const f = (v) => v.toFixed(3);
 
-const mapOf = (data, side, layers) => Object.assign(new THREE.DataArrayTexture(data, side, side, layers),
-  { format: THREE.RGFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, unpackAlignment: 1, needsUpdate: true });
-const NONE = mapOf(new Uint8Array(2), 1, 1);
-// Shared by every material that contactShadow changes. One texture, a layer for each tile, as the materials use nearly all of the 16 that WebGL
-// promises: its first layer says which of them is where, 0 for none, and RANGES rows further north the range of that one's heights.
+const NONE = Object.assign(new THREE.DataTexture(new Uint8Array(4), 1, 1),
+  { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, needsUpdate: true });
+
+// Shared by ground and building wall shaders (reuses sunFrom from sun.js — zero extra mat4 uniform).
 const look = {
   contactMap: { value: NONE },
-  contactFrom: { value: new THREE.Matrix4() },   // the scene to the map: cells east and north, and m above its floor
-  contactStep: { value: 1 },                     // m of a step of a tile's range
-  contactShare: { value: 0 },                    // how much of it to show; 0 skips it
+  contactCentre: { value: new THREE.Vector2() },   // map center in LV95 m from ORIGIN
+  contactShare: { value: 0 },                      // 0 at night, high altitude, or before ready -> skips fetch
 };
 
-// Into an outdoor MeshLambertMaterial's shader, after all that adds light to it, as what is replaced last comes first there:
-// the sun's and the sky's light is dimmed, not the lamps'. Its fragment shader has vCityWorld and cityN (city.js).
-export function contactShadow(shader) {
+// Into an outdoor MeshLambertMaterial's shader (after outdoorsLit & extend, so lamps/headlights stay unaffected).
+// `buildings`: roofs (vColor.a > 0.5) skip the texture fetch completely; walls sample OUT_WALL m in front of the face.
+export function contactShadow(shader, { buildings = false } = {}) {
   Object.assign(shader.uniforms, look);
   shader.fragmentShader = shader.fragmentShader
-    .replace('#include <common>', `#include <common>
-      uniform highp sampler2DArray contactMap;
-      uniform mat4 contactFrom;
-      uniform float contactShare, contactStep;
-      // the share of the sky's light that reaches a point of the scene on a surface facing n
+    .replace('void main() {', `
+      uniform sampler2D contactMap;
+      uniform vec2 contactCentre;
+      uniform float contactShare;
+      // Sky-light visibility [1 - MOST, 1] at a world point; 1 single bilinear fetch from the 1 MB 2D map.
       float contactAt(vec3 world, vec3 n) {
-        vec3 p = (contactFrom * vec4(world + ${f(OUT)} * vec3(n.x, 0.0, n.z), 1.0)).xyz;
-        vec2 tile = floor(p.xy / ${f(SIDE)});
-        if (any(lessThan(tile, vec2(0.0))) || any(greaterThanEqual(tile, vec2(${f(RANGES)})))) return 1.0;
-        float layer = floor(texelFetch(contactMap, ivec3(tile, 0), 0).r * 255.0 + 0.5);
-        if (layer == 0.0) return 1.0;
-        vec2 range = texelFetch(contactMap, ivec3(tile + vec2(0.0, ${f(RANGES)}), 0), 0).rg * 255.0 * contactStep;
-        vec2 built = textureLod(contactMap, vec3((p.xy - tile * ${f(SIDE)} + ${f(PAD)}) / ${f(EDGE)}, layer), 0.0).rg;
-        float below = max(range.x + built.g * range.y - p.z - ${f(CLEAR)}, 0.0) / ${f(DEEP)};
-        return 1.0 - min(${f(STRENGTH)} * built.r, ${f(MOST)}) * (1.0 - exp(-below * below));
-      }`)
+        vec3 p = (sunFrom * vec4(world${buildings ? ` + ${f(OUT_WALL)} * vec3(n.x, 0.0, n.z)` : ''}, 1.0)).xyz;
+        vec2 uv = (p.xy - contactCentre) / ${f(WIDTH)} + 0.5;
+        vec2 edge = abs(uv - 0.5);
+        float inMap = 1.0 - smoothstep(0.41, 0.49, max(edge.x, edge.y));
+        if (inMap <= 0.0) return 1.0;
+        vec4 c = textureLod(contactMap, uv, 0.0);
+        if (c.r <= 0.004) return 1.0;
+        float occ = ${buildings ? `max(c.r - ${f(SELF_WALL)}, 0.0) / ${f(1 - SELF_WALL)}` : 'c.r'};
+        if (occ <= 0.004) return 1.0;
+        float hNear = ${f(FLOOR)} + c.g * ${f(SPAN)};
+        float zFloor = ${f(FLOOR)} + c.a * ${f(SPAN)};
+        float dEff = max(1.0 + c.b * 15.0, 2.5);
+        float h = max(hNear - p.z - ${f(CLEAR_GROUND)}, 0.0);
+        // Ignore buildings sitting on an upper plateau/cliff well above this point
+        float terrainOk = smoothstep(zFloor - 10.0, zFloor - 1.0, p.z);
+        // Physical cosine-weighted horizon occlusion h^2 / (h^2 + d^2)
+        float horizon = (h * h) / (h * h + dEff * dEff);
+        return 1.0 - min(${f(STRENGTH)} * occ * horizon * terrainOk, ${f(MOST)}) * inMap;
+      }
+      void main() {`)
     .replace('#include <lights_fragment_end>', `
       #include <lights_fragment_end>
-      if (contactShare > 0.0) {
+      if (contactShare > 0.0${buildings ? ' && vColor.a <= 0.5' : ''}) {
         float contact = mix(1.0, contactAt(vCityWorld, cityN), contactShare);
         reflectedLight.indirectDiffuse *= contact;
-        reflectedLight.directDiffuse *= mix(1.0, contact, ${f(OF_SUN)});
       }`);
 }
 
-// The build's file: its head, and `tile(number, layer)`, which unpacks the tile of this number from 0 into a layer of the map.
-export function readContact(buffer) {
-  const { head, at } = jsonHeader(buffer, 'CTCT', 'shadows/contact'), { tiles, side, pad } = head;
-  if (side !== SIDE || pad !== PAD || tiles.length > 255) throw new Error('shadows/contact.bin: another map than contact.js reads');
-  const bytes = new Uint8Array(buffer, at), plane = EDGE * EDGE;
-  return { head, tile(number, layer) {
-    for (let k = 0; k < 2; k++) {
-      const from = (2 * number + k) * plane;
-      for (let i = 0, v = 0; i < plane; i++) layer[2 * i + k] = v = ((i % EDGE ? v : 0) + bytes[from + i]) & 255;
-    }
-  } };
+// GPU pass: 8-direction short-range horizon summary per 2 m cell from heights.bin.gz.
+// R = proximity-weighted blocked azimuth fraction (tight 2..12 m),
+// G = surrounding roof top elevation (valid out to 14 m so bilinear filtering never blends with 0),
+// B = effective distance to surrounding walls (1..16 m),
+// A = lowest valid building foot elevation (prevents uphill cliff bleed into valleys).
+function bakeMaterial() {
+  return new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false,
+    uniforms: { roofs: { value: null } },
+    vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: /* glsl */`
+      precision highp float;
+      uniform highp usampler2D roofs;
+      out vec4 result;
+      void main() {
+        ivec2 p = ivec2(gl_FragCoord.xy) + ${PAD};
+        const ivec2 DIRS[8] = ivec2[8](
+          ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1),
+          ivec2(1, 1), ivec2(-1, 1), ivec2(1, -1), ivec2(-1, -1)
+        );
+        const int RAD[5] = int[5](1, 2, 3, 5, 7);
+        float occ = 0.0, sumW = 0.0, sumTop = 0.0, sumDist = 0.0, sumFoot = 0.0;
+        for (int k = 0; k < 8; k++) {
+          ivec2 dir = DIRS[k];
+          float stepM = k < 4 ? ${f(CELL)} : ${f(CELL * Math.SQRT2)};
+          for (int i = 0; i < 5; i++) {
+            int r = RAD[i];
+            highp uint v = texelFetch(roofs, p + dir * r, 0).r;
+            if (v == 0u) continue;
+            float distM = float(r) * stepM;
+            float top = ${f(FLOOR)} + float(v >> 4) * ${(SPAN / STEPS).toExponential(8)};
+            float reach = float(v & 15u) * ${f(REACH)};
+            float foot = top - max(reach - ${f(SLOPE)}, 4.0);
+            // Tight contact radius (full right against walls, smoothly gone by 10 m)
+            float nearW = 1.0 - smoothstep(2.0, 10.0, distM);
+            occ += nearW;
+            // Height/foot averages extend slightly further (out to ~15 m) so bilinear edges never blend toward 0
+            float hw = 1.0 / (distM + 1.0);
+            sumW += hw;
+            sumTop += hw * top;
+            sumDist += hw * distM;
+            sumFoot += hw * foot;
+            break;   // nearest building along this azimuth blocks the horizon behind it
+          }
+        }
+        if (sumW <= 0.0) {
+          result = vec4(0.0);
+        } else {
+          float avgTop = sumTop / sumW;
+          float avgDist = sumDist / sumW;
+          float avgFoot = sumFoot / sumW;
+          result = vec4(
+            clamp(occ / 8.0, 0.0, 1.0),
+            clamp((avgTop - ${f(FLOOR)}) / ${f(SPAN)}, 0.0, 1.0),
+            clamp((avgDist - 1.0) / 15.0, 0.0, 1.0),
+            clamp((avgFoot - ${f(FLOOR)}) / ${f(SPAN)}, 0.0, 1.0)
+          );
+        }
+      }`,
+  });
 }
 
-// `after` is waited for before the map is downloaded, and setDay for the day.
-export function createContact({ url, query = '', frame, renderer, invalidate, after }) {
-  let day = 0, shownAt = 0;
-  let file = null, map = null, next = 0;   // what is being unpacked, into what, and its next layer
-  function drop() {
-    look.contactShare.value = shownAt = 0;
-    look.contactMap.value = NONE;
-    map?.dispose();
-    map = file = null;
-  }
-  const download = onceNeeded('contact shadows', () => (
-    Promise.resolve(after).then(() => loadGzip(`${url}contact.bin.gz${query}`, 'high')).then((buffer) => {
-      const read = readContact(buffer), { tiles, origin, cell, floor, step } = read.head;
-      drop();
-      if (!tiles.length) return;
-      const low = [0, 1].map((k) => Math.min(...tiles.map((tile) => tile[k])));
-      map = mapOf(new Uint8Array(2 * EDGE * EDGE * (1 + tiles.length)), EDGE, 1 + tiles.length);
-      tiles.forEach(([e, n, ...range], i) => {
-        const at = (n - low[1]) * EDGE + e - low[0];
-        map.image.data[2 * at] = i + 1;
-        map.image.data.set(range, 2 * (at + RANGES * EDGE));
-      });
-      map.addLayerUpdate(0);
-      next = 1;
-      file = read;
-      look.contactStep.value = step;
-      look.contactFrom.value.makeScale(1 / cell, 1 / cell, 1)
-        .multiply(new THREE.Matrix4().makeTranslation(-origin[0] - low[0] * SIDE * cell, -origin[1] - low[1] * SIDE * cell, -floor))
-        .multiply(frame.clone().invert());
-    })), invalidate);
-  function unpack() {
-    const { depth, data } = map.image, layer = 2 * EDGE * EDGE;
-    for (const end = Math.min(next + LAYERS_A_FRAME, depth); next < end; next++) {
-      file.tile(next - 1, data.subarray(next * layer, (next + 1) * layer));
-      map.addLayerUpdate(next);
-    }
-    map.needsUpdate = true;
-    renderer.initTexture(map);
-    if (next < depth) return;
-    map.image.data = file = null;   // the GPU has it
-    look.contactMap.value = map;
-  }
-  // a lost context takes the map with it
-  renderer.domElement.addEventListener('webglcontextrestored', () => {
-    drop();
-    download.forget();
-    if (day) download.need();
+export function createContact({ frame, renderer, invalidate, sunShadows }) {
+  const from = new THREE.Matrix4().makeTranslation(-ORIGIN[0], -ORIGIN[1], 0).multiply(frame.clone().invert());
+  const cells = new Uint16Array(AREA * AREA);
+  const roofs = Object.assign(new THREE.DataTexture(cells, AREA, AREA, THREE.RedIntegerFormat, THREE.UnsignedShortType),
+    { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, needsUpdate: true });
+  const target = new THREE.WebGLRenderTarget(RES, RES, {
+    minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false,
   });
+  const quad = new FullScreenQuad(bakeMaterial());
+  quad.material.uniforms.roofs.value = roofs;
+
+  // Pre-compile bake pass so first daytime snap never stalls
+  const prev = renderer.getRenderTarget();
+  renderer.setRenderTarget(target);
+  quad.render(renderer);
+  renderer.setRenderTarget(prev);
+
+  let day = 0, active = false, heights = null, dirty = false, ready = false, shownAt = 0;
+  const centre = new THREE.Vector2(Infinity, Infinity);
+  const eye = new THREE.Vector3(), ahead = new THREE.Vector3(), want = new THREE.Vector2();
+
+  const onHeights = (fn) => {
+    heights = fn;
+    centre.set(Infinity, Infinity);
+    dirty = true;
+    invalidate?.();
+  };
+
+  function bake(cx, cy) {
+    const x0 = Math.round(cx / CELL) - RES / 2 - PAD;
+    const y0 = Math.round(cy / CELL) - RES / 2 - PAD;
+    heights(cells, AREA, AREA, x0, y0);
+    roofs.needsUpdate = true;
+    const previous = renderer.getRenderTarget(), { autoClear } = renderer;
+    renderer.autoClear = false;
+    renderer.setRenderTarget(target);
+    quad.render(renderer);
+    renderer.autoClear = autoClear;
+    renderer.setRenderTarget(previous);
+    look.contactCentre.value.set(cx, cy);
+    look.contactMap.value = target.texture;
+    ready = true;
+    dirty = false;
+  }
+
+  renderer.domElement.addEventListener('webglcontextrestored', () => {
+    ready = false;
+    shownAt = 0;
+    look.contactShare.value = 0;
+    look.contactMap.value = NONE;
+    centre.set(Infinity, Infinity);
+    if (day > 0) sunShadows.needHeights(onHeights);
+  });
+
   return {
-    get loading() { return day > 0 && (download.waiting || !!file); },
-    // how light it is, 0 to 1: at night there is too little of the sky's light for it to show, and no time to spare for it
+    get loading() { return day > 0 && active && (sunShadows.heightsWaiting || (heights && !ready)); },
     setDay(amount) {
       day = amount;
-      if (day) download.need();
+      if (day > 0) sunShadows.needHeights(onHeights);
+      else look.contactShare.value = 0;
       invalidate?.();
     },
-    // before each frame
-    update() {
-      if (file) {
-        unpack();
-        invalidate?.();
+    update(camera) {
+      if (day <= 0) {
+        active = false;
+        look.contactShare.value = 0;
+        return;
       }
-      if (!map || file) return;
+      // Smoothly disable contact AO from high altitude (above.png at 4 km -> 0 texture fetches)
+      eye.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(from);
+      const alt = Math.max(eye.z - 540, 0);
+      const altFade = 1 - Math.min(Math.max((alt - ALT_FADE[0]) / (ALT_FADE[1] - ALT_FADE[0]), 0), 1);
+      const smoothAlt = altFade * altFade * (3 - 2 * altFade);
+      active = smoothAlt > 0;
+      if (!active || !heights) {
+        look.contactShare.value = 0;
+        return;
+      }
+      // Center map around the ground point ahead of the camera, snapped to SNAP m
+      ahead.setFromMatrixColumn(camera.matrixWorld, 2).negate().transformDirection(from);
+      const reach = Math.min(alt / Math.max(-ahead.z, 0.15), AHEAD);
+      want.set(eye.x + ahead.x * reach, eye.y + ahead.y * reach).divideScalar(SNAP).round().multiplyScalar(SNAP);
+      if (dirty || !centre.equals(want)) {
+        centre.copy(want);
+        bake(centre.x, centre.y);
+      }
       shownAt ||= performance.now();
-      const share = day * Math.min((performance.now() - shownAt) / REVEAL_MS, 1);
+      const share = day * smoothAlt * Math.min((performance.now() - shownAt) / REVEAL_MS, 1);
       if (share !== look.contactShare.value) invalidate?.();
       look.contactShare.value = share;
     },

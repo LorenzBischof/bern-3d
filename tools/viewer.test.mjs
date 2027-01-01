@@ -5,6 +5,7 @@ import * as constants from '3d-tiles-renderer';
 import { bern, startTime } from '../viewer/clock.js';
 import { createWeather, falling, PRESETS } from '../viewer/weather.js';
 import { retryFailedTiles } from '../viewer/retry.js';
+import { onceNeeded } from '../viewer/layer.js';
 
 test('a link stays on Bern time across both clock changes, including near midnight', () => {
   for (const date of ['2026-03-29', '2026-10-25']) {
@@ -149,4 +150,23 @@ test('the embedding guide\'s build of 3d-tiles-renderer exports what the viewer 
     }
   }
   assert.equal(Number(read('viewer/city.js').match(/^const FAILED = (-?\d+);/m)[1]), constants.FAILED);
+});
+
+test('onceNeeded isolates stale requests after forget()', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const pending = [];
+  const loader = onceNeeded('test', () => new Promise((resolve, reject) => pending.push({ resolve, reject })), () => {});
+  loader.need();
+  assert.equal(loader.waiting, true);
+  loader.forget();
+  loader.need();
+  assert.equal(loader.waiting, true);
+  assert.equal(pending.length, 2);
+  // Stale first request failing must not clear waiting for the active replacement
+  pending[0].reject(new Error('stale'));
+  await new Promise(setImmediate);
+  assert.equal(loader.waiting, true);
+  pending[1].resolve();
+  await new Promise(setImmediate);
+  assert.equal(loader.waiting, false);
 });

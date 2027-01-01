@@ -142,9 +142,9 @@ The buildings keep out the sun by day (`city.setSun`), from files the build make
 within 200 m of the camera the buildings' shells, for straight edges. The trees throw theirs on the ground and vehicles, and within 200 m on buildings and tracks, by the same rules (`viewer/tree-shadows.js`).
 Bridges, vehicles and the terrain throw no shadows, nor does a model placed in the city, while a building in `hide` still does, and keeps its place in the map below.
 Each building is solid up to its roof, so the sun doesn't reach into an arcade or under a canopy.
-By day, less of the sky's light reaches the lanes, the courtyards and the foot of the walls: `city.setSun` also loads a map of how
-built on each place's surroundings are (`build/contact.mjs`, `viewer/contact.js`). Under a grey sky, give it 0 for the sun's altitude
-and how light it is, 0 to 1, as its third argument (`viewer/main.js`).
+By day, less of the sky's light reaches the lanes, the courtyards and the foot of the walls (`viewer/contact.js`),
+worked out on the GPU from the same 2 m roof heights (`heights.bin.gz`). Under a grey sky, give `city.setSun` 0 for the
+sun's altitude and how light it is, 0 to 1, as its third argument (`viewer/main.js`).
 Nothing stops the street lamps' light, which shows little: some houses are lit from the street at the back.
 
 ## Naming the sources

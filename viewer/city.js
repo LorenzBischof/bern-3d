@@ -101,13 +101,66 @@ function buildingsMaterial(reveal, extend) {
     // first, so that the windows come after the walls' colour
     drawWindows(shader);
     shader.uniforms.cityWall = { value: new THREE.Color(WALL) };
+    shader.uniforms.cityPixelAt = pixelAt;
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform vec3 cityWall;')
+      .replace('#include <common>', `#include <common>
+        uniform vec3 cityWall;
+        uniform float cityPixelAt;
+        float roofHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float roofNoise(vec2 p) {
+          vec2 i = floor(p), f = fract(p), u = f * f * (3.0 - 2.0 * f);
+          return mix(mix(roofHash(i), roofHash(i + vec2(1.0, 0.0)), u.x),
+                     mix(roofHash(i + vec2(0.0, 1.0)), roofHash(i + vec2(1.0, 1.0)), u.x), u.y);
+        }`)
       .replace('#include <color_fragment>', `
-        diffuseColor.rgb *= vColor.a > 0.5 ? sRGBTransferEOTF(vec4(vColor.rgb, 1.0)).rgb : cityWall;`);
+        vec3 citySurface = (vColor.a > 0.5 || dot(vColor.rgb, vec3(1.0)) > 0.01)
+          ? sRGBTransferEOTF(vec4(vColor.rgb, 1.0)).rgb : cityWall;
+        diffuseColor.rgb *= citySurface;`)
+      .replace('#include <lights_lambert_fragment>', `
+        if (vColor.a > 0.5) {
+          float roofPx = distance(vCityWorld, cameraPosition) * cityPixelAt;
+          if (roofPx < 0.9) {
+            vec3 roofN = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
+            float patinaFade = 1.0 - smoothstep(0.25, 0.9, roofPx);
+            if (roofN.y > 0.25 && roofN.y < 0.96) {
+              // Pitched roofs: tile-row coursing aligned with the slope + gentle weathering patina
+              vec2 strike = normalize(vec2(-roofN.z, roofN.x) + vec2(1e-5, 0.0));
+              vec3 upSlope = normalize(vec3(-roofN.x * roofN.y, 1.0 - roofN.y * roofN.y, -roofN.z * roofN.y));
+              float ru = dot(vCityWorld.xz, strike), rv = dot(vCityWorld, upSlope);
+              float rowFade = 1.0 - smoothstep(0.06, 0.24, roofPx);
+              float course = (sin(rv * 17.95) * 0.062 + sin(ru * 28.5 + floor(rv * 2.86) * 2.1) * 0.022) * rowFade;
+              float patina = (roofNoise(vec2(ru, rv) * 0.26) - 0.5) * 0.14 * patinaFade;
+              diffuseColor.rgb *= 1.0 + course + patina;
+            } else if (roofN.y >= 0.96) {
+              // Flat roofs: subtle gravel/bitumen grain + low-frequency mottling
+              float macro = (roofNoise(vCityWorld.xz * 0.22) - 0.5) * 0.13 * patinaFade;
+              float fineFade = 1.0 - smoothstep(0.08, 0.30, roofPx);
+              float grain = (roofNoise(vCityWorld.xz * 1.45) - 0.5) * 0.075 * fineFade;
+              diffuseColor.rgb *= 1.0 + macro + grain;
+            }
+          }
+        }
+        #include <lights_lambert_fragment>`);
     outdoorsLit(shader);
     extend?.(shader, 'buildings');
-    contactShadow(shader);   // last, so that it goes before the lamps' and the headlights' light
+    contactShadow(shader, { buildings: true });   // before lamps & headlights
+    // After extend & contactShadow, so these land right after #include <lights_fragment_end> (before street lamps/headlights)
+    shader.fragmentShader = shader.fragmentShader.replace('#include <lights_fragment_end>', `
+      #include <lights_fragment_end>
+      if (vColor.a > 0.5 && cityN.y > 0.2) {
+        // Subtle grazing sky sheen on roofs (stronger when wet in rain)
+        vec3 roofV = normalize(cameraPosition - vCityWorld);
+        float roofFresnel = pow(1.0 - clamp(dot(cityN, roofV), 0.0, 1.0), 4.0);
+        float sheen = mix(0.065, 0.030, smoothstep(0.92, 0.98, cityN.y));
+        reflectedLight.indirectDiffuse += citySky * (sheen * roofFresnel * (0.35 + 0.65 * cityN.y));
+      } else if (vColor.a > 0.002 && vColor.a <= 0.5) {
+        // Crisp roof-overhang shadow right below pitched eaves (encoded in vColor.a by build/facades.mjs)
+        float belowEaves = max((127.0 / 255.0 - vColor.a) * (255.0 * 0.25), 0.0);
+        float eavesFade = 1.0 - smoothstep(0.25, 0.75, distance(vCityWorld, cameraPosition) * cityPixelAt);
+        float eavesBand = exp(-belowEaves / 0.58) * eavesFade;
+        reflectedLight.indirectDiffuse *= 1.0 - 0.38 * eavesBand;
+        reflectedLight.directDiffuse *= 1.0 - 0.28 * eavesBand;
+      }`);
   };
   return material;
 }
@@ -229,7 +282,7 @@ function groundMaterial(reveal, extend, map = null) {
         diffuseColor.rgb *= cityCover;`);
     outdoorsLit(shader);
     extend?.(shader, 'ground');
-    contactShadow(shader);   // last, so that it goes before the lamps' and the headlights' light
+    contactShadow(shader, { buildings: false });   // last, so that it goes before the lamps' and the headlights' light
   };
   return material;
 }
@@ -357,8 +410,8 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), keep
   // the buildings' shadows by day (sun.js)
   const sunShadows = createSunShadows({ url: new URL('shadows/', base).href, query: VERSION || base.search, frame, renderer,
     invalidate, after: firstTiles, compile: compileClose });
-  // and the shade among them (contact.js)
-  const contact = createContact({ url: new URL('shadows/', base).href, query: VERSION || base.search, frame, renderer, invalidate, after: firstTiles });
+  // and close-range 2 m horizon sky-occlusion from heights.bin.gz (contact.js)
+  const contact = createContact({ frame, renderer, invalidate, sunShadows });
   const treeShadows = createTreeShadows({ casters: () => trees.casters, renderer, invalidate });
   const materials = { buildings: buildingsMaterial(reveal, extend), ground: groundMaterial(reveal, extend), water: water.material };
   // the materials for what is close to the camera, by those for the rest, and back
@@ -578,7 +631,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), keep
       // not while the view comes in: its first squares are so large that the camera is in them
       sunShadows.update(camera, chooseMaterials(tilesUpdated) && sharpEnough, !this.loading);
       const extrasRevealing = trees.update(camera) || lightingUp;
-      contact.update();
+      contact.update(camera);
       treeShadows.update(camera, sunShadows.shown);   // by the same rules: none at night, in rain or in snow
       if (revealStart === null || reveal.value >= 1) return extrasRevealing;
       reveal.value = Math.min(1, (performance.now() - revealStart) / REVEAL_MS);

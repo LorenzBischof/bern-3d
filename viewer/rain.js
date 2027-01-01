@@ -1,54 +1,74 @@
 // Rain and snow falling through the air, drawn over the finished picture: drops and flakes in a
-// box round the point the view turns round, each falling on its own in the vertex shader (nothing
-// per drop on the CPU), as games draw rain round a camera that moves about. The box wraps round in
-// the world, so a drop stays where it is as the view turns or moves, and each is at its own depth,
-// so they part the way things at different distances do. What the picture shows nearer than a
-// drop (its depth) hides it, and nothing falls in the box `dry`. Nothing lies on the ground.
+// world-wrapped 3D box positioned ahead of the camera, each falling on its own in the vertex shader
+// (zero per-drop CPU work) so panning, rotating and zooming preserve true 3D parallax.
+//
+// Performance: frustum culling and depth occlusion against the city's depth buffer run once per drop
+// in the vertex shader (collapsing occluded/off-screen quads before rasterization, zero fragment
+// depth reads or discards), cutting instance count 3x while increasing on-screen rain visibility.
 import * as THREE from 'three';
 
-// m/s the drops fall at in still air; the share of the wind 10 m up that carries them along
-// (lower down, between the houses, it blows less), and at most how many times their fall they
-// go sideways (snow drifts gently in a street: more would look like a storm); a streak's length
-// and a drop's or flake's width in m (a drop blurred by its fall, a flake of a few crystals); how
-// bright it is by day; the box round the point looked at in m, and how many fall in it at most. A streak is
-// the way of a drop in about 1/30 s, the blur the eye and a photo see. Drops of light to moderate
-// rain (1 to 2 mm) fall at 4 to 6 m/s; at 7 m/s, that of heavy rain, it looks too fast.
-const RAIN = { speed: 5, wind: 0.6, drift: 3, length: 0.15, width: 0.0035, light: 0.95,
-  box: new THREE.Vector3(20, 14, 20), count: 24000 };
-const SNOW = { speed: 0.8, wind: 0.3, drift: 1, length: 0, width: 0.014, light: 1,
-  box: new THREE.Vector3(18, 12, 18), count: 12000 };
-// m from the eye to the point it looks at up to which the rain is true to size
-const NEAR_EYE = 6;
-// s after which the fall starts over (a jump once an hour, against the loss of precision)
-const PERIOD = 3600;
+// m/s fall speed, wind carry share, max sideways drift, streak length & width (m), brightness,
+// world box size (m at 1x scale), and max particle count.
+const RAIN = { speed: 6.5, wind: 0.65, drift: 2.8, length: 0.34, width: 0.0055, light: 0.96,
+  box: new THREE.Vector3(18, 13, 18), count: 8000 };
+const SNOW = { speed: 0.85, wind: 0.35, drift: 1.0, length: 0, width: 0.016, light: 1.0,
+  box: new THREE.Vector3(16, 11, 16), count: 5000 };
+const NEAR_EYE = 6;     // m from eye to target up to which drops stay true to size
+const PERIOD = 3600;    // s before wrap reset
 
 const VERTEX = /* glsl */`
+  #include <packing>
   attribute vec4 seed;
+  uniform sampler2D tDepth;
   uniform vec3 box, velocity, center, moved, dryMin, dryMax;
-  uniform float time, len, width, snow, sway, pixel, scale;
+  uniform float time, len, width, snow, sway, pixel, scale, near, far;
   varying vec2 vUv;
-  varying float vAlpha, vViewZ;
+  varying float vAlpha;
   void main() {
     vec3 lo = center - 0.5 * box;
-    vec3 p = seed.xyz * box + velocity * time * (0.85 + 0.3 * seed.w);
-    // flakes sway
+    // Slight per-drop speed variation (0.8..1.2x) and smooth drifting squall gusts
+    vec3 p = seed.xyz * box + velocity * time * (0.8 + 0.4 * seed.w);
     p.xz += snow * sway * vec2(sin(time * (0.8 + 0.6 * seed.w) + seed.w * 40.0), cos(time * (0.7 + 0.5 * seed.w) + seed.w * 23.0));
     p = lo + mod(p - moved, box);
-    // a drop narrower than a pixel is drawn a pixel wide, the fainter (but not by all of its share
-    // of the pixel: games keep thin rain visible the same way); none right at the eye, and fading
-    // towards the sides of the box, where they wrap round
-    float dist = distance(p, cameraPosition);
-    float w = max(width, pixel * dist);
-    // close to the eye out of focus: wider and the fainter for it
-    float blur = 1.0 + 2.0 * (1.0 - smoothstep(0.6 * scale, 2.5 * scale, dist));
+
+    // Quick frustum & dry-box rejection before computing quad geometry
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vAlpha = 0.0;
+    vUv = position.xy + 0.5;
+    if (all(greaterThan(p, dryMin)) && all(lessThan(p, dryMax))) return;
+
+    vec4 centerView = viewMatrix * vec4(p, 1.0);
+    if (centerView.z > -near || centerView.z < -far) return;
+    vec4 centerClip = projectionMatrix * centerView;
+    vec2 ndc = centerClip.xy / centerClip.w;
+    if (max(abs(ndc.x), abs(ndc.y)) > 1.08) return;
+
+    // Single per-drop depth test in vertex shader: skip entire quad when behind a building/ground
+    vec2 depthUv = ndc * 0.5 + 0.5;
+    if (all(greaterThanEqual(depthUv, vec2(0.0))) && all(lessThanEqual(depthUv, vec2(1.0)))) {
+      float sceneDepth = texture2D(tDepth, depthUv).x;
+      if (sceneDepth < 1.0 && perspectiveDepthToViewZ(sceneDepth, near, far) > centerView.z) return;
+    }
+
+    float dist = -centerView.z;
+    // Keep thin streaks at least ~1.25 px wide so they read crisply without aliasing
+    float minW = 1.25 * pixel * dist;
+    float w = max(width, minW);
+    // Gentle near-camera defocus without huge overdraw quads
+    float blur = 1.0 + 1.1 * (1.0 - smoothstep(0.5 * scale, 1.8 * scale, dist));
     w *= blur;
+
     vec3 off = abs(p - center) / (0.5 * box);
-    // each its own strength: a few catch the light, most are faint
-    float strength = 0.25 + 0.75 * fract(seed.w * 7.31) * fract(seed.w * 7.31);
-    vAlpha = sqrt(width / w) / sqrt(blur) * strength * smoothstep(0.4 * scale, 0.9 * scale, dist)
-      * smoothstep(1.0, 0.75, max(off.x, off.z)) * smoothstep(1.0, 0.75, off.y);
-    if (all(greaterThan(p, dryMin)) && all(lessThan(p, dryMax))) vAlpha = 0.0;
-    // a streak along the fall, turned to the eye, or a flake facing it
+    float edgeFade = smoothstep(1.0, 0.72, max(off.x, off.z)) * smoothstep(1.0, 0.72, off.y);
+    float nearFade = smoothstep(0.35 * scale, 0.85 * scale, dist);
+    // Subtle spatial squall variation so rain drifts in natural sheets instead of uniform noise
+    float gust = 0.72 + 0.28 * sin(dot(p.xz, vec2(0.025, 0.019)) / max(scale * 0.15, 1.0) + time * 0.45);
+    // Keep midground streaks legible alongside foreground streaks instead of fading out to invisible
+    float strength = 0.55 + 0.45 * fract(seed.w * 7.31);
+    float energy = sqrt(clamp(width / w, 0.42, 1.0)) / sqrt(blur);
+    vAlpha = energy * strength * gust * nearFade * edgeFade * (snow > 0.5 ? 0.92 : 0.72);
+    if (vAlpha <= 0.01) return;
+
     vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
     vec3 up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
     vec3 side = right, along = up;
@@ -57,29 +77,28 @@ const VERTEX = /* glsl */`
       along = -normalize(velocity);
       vec3 across = cross(along, cameraPosition - p);
       if (dot(across, across) > 1e-8) side = normalize(across);
-      tall = len;
+      // Slight speed-coupled streak length; clamp minimum screen length so distant drops stay streak-like
+      tall = max(len * (0.85 + 0.35 * seed.w), 5.0 * pixel * dist);
     }
-    vUv = position.xy + 0.5;
-    vec4 view = viewMatrix * vec4(p + side * position.x * w + along * position.y * tall, 1.0);
-    vViewZ = view.z;
-    gl_Position = vAlpha > 0.0 ? projectionMatrix * view : vec4(2.0, 2.0, 2.0, 1.0);
+    vec4 viewPos = viewMatrix * vec4(p + side * position.x * w + along * position.y * tall, 1.0);
+    gl_Position = projectionMatrix * viewPos;
   }`;
 
 const FRAGMENT = /* glsl */`
-  #include <packing>
-  uniform sampler2D tDepth;
-  uniform vec2 resolution;
   uniform vec3 color;
-  uniform float near, far, fade, snow;
+  uniform float fade, snow;
   varying vec2 vUv;
-  varying float vAlpha, vViewZ;
+  varying float vAlpha;
   void main() {
-    // behind what the picture shows
-    float depth = texture2D(tDepth, gl_FragCoord.xy / resolution).x;
-    if (depth < 1.0 && perspectiveDepthToViewZ(depth, near, far) > vViewZ) discard;
-    // a round flake, or a streak fading at both ends
-    float a = snow > 0.5 ? smoothstep(0.5, 0.3, length(vUv - 0.5))
-      : (1.0 - abs(2.0 * vUv.x - 1.0)) * sin(3.14159265 * vUv.y);
+    float a;
+    if (snow > 0.5) {
+      a = smoothstep(0.5, 0.24, length(vUv - 0.5));
+    } else {
+      // Crisp streak core with a natural tapered tail (brighter/denser near falling tip, soft upper trail)
+      float across = smoothstep(0.5, 0.12, abs(vUv.x - 0.5));
+      float along = smoothstep(0.0, 0.22, vUv.y) * smoothstep(1.0, 0.25, vUv.y);
+      a = across * along;
+    }
     gl_FragColor = vec4(color, a * fade * vAlpha);
   }`;
 
@@ -99,8 +118,9 @@ export function createRain(depthTexture, { dry = new THREE.Box3(new THREE.Vector
   geometry.instanceCount = 0;
 
   const uniforms = {
-    tDepth: { value: depthTexture }, dryMin: { value: dry.min }, dryMax: { value: dry.max }, resolution: { value: new THREE.Vector2(1, 1) },
-    box: { value: new THREE.Vector3() }, velocity: { value: new THREE.Vector3() }, center: { value: new THREE.Vector3() }, moved: { value: new THREE.Vector3() },
+    tDepth: { value: depthTexture }, dryMin: { value: dry.min }, dryMax: { value: dry.max },
+    box: { value: new THREE.Vector3() }, velocity: { value: new THREE.Vector3() },
+    center: { value: new THREE.Vector3() }, moved: { value: new THREE.Vector3() },
     color: { value: new THREE.Color() },
     near: { value: 0.1 }, far: { value: 1000 }, time: { value: 0 }, scale: { value: 1 },
     len: { value: 0 }, width: { value: 0 }, snow: { value: 0 }, sway: { value: 0 }, fade: { value: 1 }, pixel: { value: 0.001 },
@@ -111,45 +131,39 @@ export function createRain(depthTexture, { dry = new THREE.Box3(new THREE.Vector
   });
   const mesh = new THREE.Mesh(geometry, material);
   mesh.frustumCulled = false;
-  // how far the box has moved, in the size of the drops at the time: they stay where they are as it
-  // moves, and round its middle as it grows
-  const moved = new THREE.Vector3(), last = new THREE.Vector3();
-  let kind = null, compiled = false;
-  const fall = new THREE.Vector3(), eye = new THREE.Vector3(), size = new THREE.Vector2();
+  const moved = new THREE.Vector3(), last = new THREE.Vector3(), boxCenter = new THREE.Vector3();
+  const fall = new THREE.Vector3(), eye = new THREE.Vector3(), forward = new THREE.Vector3(), size = new THREE.Vector2();
+  let kind = null, compiled = false, hasLast = false;
 
   return {
-    // What falls: 'rain' or 'snow' at `amount` (mm/h of rain, cm/h of snow), or null; the wind
-    // where it blows to in the scene, in m/s; brightness 0..1 of the drops in the light there is.
     set(what, amount, wind, brightness) {
       kind = what === 'snow' ? SNOW : what === 'rain' ? RAIN : null;
-      if (!kind) return;
-      // drizzle is a few drops
-      geometry.instanceCount = Math.round(kind.count * Math.max(0.06, strengthOf(what, amount)));
+      if (!kind) { hasLast = false; return; }
+      geometry.instanceCount = Math.round(kind.count * Math.max(0.12, strengthOf(what, amount)));
       const carried = Math.min(wind.length() * kind.wind, kind.drift * kind.speed);
       fall.copy(wind).setLength(carried).setY(-kind.speed);
       uniforms.snow.value = kind === SNOW ? 1 : 0;
-      // nearly white by day: shows against dark walls, little against the sky
-      uniforms.color.value.setScalar(0.12 + (kind.light - 0.12) * brightness);
+      // Cool silver-white in daylight, legible silver-grey at night catching ambient city glow
+      const l = 0.42 + (kind.light - 0.42) * brightness;
+      uniforms.color.value.setRGB(l * 0.96, l * 0.98, l);
     },
     get falling() { return kind === SNOW ? 'snow' : kind === RAIN ? 'rain' : null; },
-    // Whether anything falls, once compiled.
     visible() { return compiled && kind !== null; },
-    // Over the picture on the screen, at now ms. The box goes with `center`: the point the view
-    // turns round (in walking, the eye). From further off than NEAR_EYE, the box and the drops are
-    // as much larger as the eye is further, so that the rain looks the same on the screen as from
-    // close by and stays visible, as games seen from above draw it; close up it is true to size.
-    // The streaks and the fall grow with it too, so that the rain looks and moves the same at
-    // every distance, as from NEAR_EYE.
-    // `fade` 0..1 takes it out gradually.
-    draw(renderer, camera, now, center, fade = 1) {
-      const scale = Math.max(1, eye.setFromMatrixPosition(camera.matrixWorld).distanceTo(center) / NEAR_EYE);
-      uniforms.scale.value = scale;
-      moved.add(last.subVectors(center, last).divideScalar(scale));
-      last.copy(center);
+    draw(renderer, camera, now, target, fade = 1) {
+      eye.setFromMatrixPosition(camera.matrixWorld);
+      const scale = Math.max(1, eye.distanceTo(target) / NEAR_EYE);
+      // Place the 3D wrapping volume ahead of the camera so drops fill the view frustum instead of wasting 75% behind it,
+      // while still tracking world-space motion (`moved`) so panning and rotating keep true 3D parallax.
+      forward.setFromMatrixColumn(camera.matrixWorld, 2).negate();
+      boxCenter.copy(eye).addScaledVector(forward, 0.38 * kind.box.x * scale);
+      if (!hasLast) { last.copy(boxCenter); hasLast = true; }
+      moved.add(last.subVectors(boxCenter, last).divideScalar(scale));
+      last.copy(boxCenter);
       uniforms.moved.value.copy(moved).multiplyScalar(scale);
-      uniforms.center.value.copy(center);
+      uniforms.center.value.copy(boxCenter);
       uniforms.box.value.copy(kind.box).multiplyScalar(scale);
       uniforms.velocity.value.copy(fall).multiplyScalar(scale);
+      uniforms.scale.value = scale;
       uniforms.len.value = kind.length * scale;
       uniforms.width.value = kind.width * scale;
       uniforms.sway.value = 0.05 * scale;
@@ -158,15 +172,12 @@ export function createRain(depthTexture, { dry = new THREE.Box3(new THREE.Vector
       uniforms.near.value = camera.near;
       uniforms.far.value = camera.far;
       renderer.getDrawingBufferSize(size);
-      uniforms.resolution.value.copy(size);
       uniforms.pixel.value = 2 / (camera.projectionMatrix.elements[5] * size.y);
       const autoClear = renderer.autoClear;
       renderer.autoClear = false;
       renderer.render(mesh, camera);
       renderer.autoClear = autoClear;
     },
-    // Its shaders, compiled where the driver can do it alongside, for the screen they are drawn
-    // on; nothing falls before.
     compile(renderer, camera) {
       const target = renderer.getRenderTarget();
       renderer.setRenderTarget(null);
@@ -177,27 +188,23 @@ export function createRain(depthTexture, { dry = new THREE.Box3(new THREE.Vector
   };
 }
 
-// The city in the rain and the snow (its `extend`, city.js), before the haze: a veil over the distance, into
-// the sky at the horizon: 1 - exp(-d / range) of it, `veil` of that. A few lines in materials there
-// anyway, no pass of their own. `rainLook.rainSky` is the sky's cube map. The ground and the roofs don't look wet.
-export const rainLook = { rainVeil: { value: 0 }, rainRange: { value: 3000 }, rainSky: { value: null } };
-// How thick the veil is, for what falls ('rain', 'snow' or null) at `amount` (as in set()): denser in snow.
+// Precipitation mist veil over the city (city.js `extend`, before atmosphere.haze): uses horizonColor
+// (already bound by atmosphere.haze) rather than sampling a cubemap per fragment across the entire city.
+export const rainLook = { rainVeil: { value: 0 }, rainRange: { value: 3800 }, rainSky: { value: null } };
 export function setRainLook(what, amount) {
-  rainLook.rainVeil.value = what ? 0.5 + 0.5 * strengthOf(what, amount) : 0;
-  rainLook.rainRange.value = what === 'snow' ? 1200 : 3000;
+  rainLook.rainVeil.value = what ? (what === 'snow' ? 0.45 + 0.45 * strengthOf(what, amount) : 0.30 + 0.34 * strengthOf(what, amount)) : 0;
+  rainLook.rainRange.value = what === 'snow' ? 1400 : 4000;
 }
 export function rainVeil(shader) {
   Object.assign(shader.uniforms, rainLook);
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', `#include <common>
-      uniform samplerCube rainSky;
+      #define RAIN_VEIL
       uniform float rainVeil, rainRange;`)
     .replace('#include <opaque_fragment>', `
       if (rainVeil > 0.0) {
-        vec3 toPoint = (vec4(-vViewPosition, 0.0) * viewMatrix).xyz;
-        vec3 level = normalize(toPoint);
-        level = normalize(vec3(level.x, max(level.y, 0.02), level.z));
-        outgoingLight = mix(outgoingLight, textureCube(rainSky, level).rgb, rainVeil * (1.0 - exp(-length(toPoint) / rainRange)));
+        float rainDist = distance(vCityWorld, cameraPosition);
+        outgoingLight = mix(outgoingLight, horizonColor, rainVeil * (1.0 - exp(-rainDist / rainRange)));
       }
       #include <opaque_fragment>`);
 }
