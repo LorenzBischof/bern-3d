@@ -8,6 +8,7 @@ import barriers
 from bridges import DECKS, LOOKS, Paved, bar, things
 from scanbridges import USUAL, once, railings, sides, unseen
 
+nowhere = lambda p: np.zeros(len(p), bool)
 # a deck of 20 by 3 m, 10 m up, counter-clockwise
 RING = np.array([(0, 0, 10), (20, 0, 10), (20, 3, 10), (0, 3, 10), (0, 0, 10)], float)
 
@@ -45,16 +46,22 @@ class Railings(unittest.TestCase):
     def test_one_the_scan_misses_where_one_could_fall(self):
         south = next(side for side in sides(RING, ()) if np.ptp(side[:, 0]) > 10 and side[0, 1] == 0)
         everywhere = lambda p: np.ones(len(p), bool)
-        (top, height), = unseen(south, [], everywhere)
+        (top, height), = unseen(south, [], everywhere, nowhere)
         self.assertEqual(height, USUAL)
         self.assertAlmostEqual(math.dist(top[0], top[-1]), 20, delta=0.1)
         self.assertGreater(top[:, 1].min(), 0)
-        self.assertEqual(list(unseen(south, [], lambda p: p[:, 0] < 2)), [])
+        self.assertEqual(list(unseen(south, [], lambda p: p[:, 0] < 2, nowhere)), [])
         # the rest of a side goes on as the part that is seen
         seen = railings(south, scanned(0, height=0.9, end=10))
-        (top, height), = unseen(south, seen, everywhere)
+        (top, height), = unseen(south, seen, everywhere, nowhere)
         self.assertAlmostEqual(height, 0.9, delta=0.05)
         self.assertAlmostEqual(top[:, 0].min(), 10, delta=0.5)
+
+    def test_none_across_the_street_where_the_deck_ends_before_it(self):
+        east = next(side for side in sides(RING, ()) if np.ptp(side[:, 0]) < 1 and side[0, 0] == 20)
+        everywhere = lambda p: np.ones(len(p), bool)
+        self.assertEqual(len(list(unseen(east, [], everywhere, nowhere))), 1)
+        self.assertEqual(list(unseen(east, [], everywhere, lambda p: p[:, 0] > 21.2)), [])
 
 
     def test_one_railing_between_two_decks(self):

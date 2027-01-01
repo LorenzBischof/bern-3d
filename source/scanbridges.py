@@ -51,6 +51,8 @@ DROP = 1.0         # m from the deck to the ground or water beside it, from whic
 USUAL = 1.1        # m, about the median of those measured
 INSIDE = 0.1       # m from the edge to a railing that isn't measured
 BESIDE = 0.7       # m from the edge where a street, another deck or a building would be
+RESUMES = 1.5, 2.2 # m from the edge where the street can go on: the scan's deck ends up to so far before the abutment does
+LEVEL = 0.4        # m in height between the two then
 OFF = (-1.2, 0.25) # m from the edge that a railing is drawn at, at most (negative inside)
 HANGS = 'suspension'
 AWAY = 14          # m behind a mast that a chain reaches at most
@@ -160,9 +162,10 @@ def beside(side, stations, off):
     return on
 
 
-def unseen(side, found, open_at):
+def unseen(side, found, open_at, street_at):
     """The railings that the scan doesn't have along a side, but for those it has (`found`, of railings()): where
-    `open_at` says of points beside the deck (east, north, its height) that one could fall there. For each its top's corners and height."""
+    `open_at` says of points beside the deck (east, north, its height) that one could fall there, but not where
+    `street_at` says of most of them that the street goes on a little further. For each its top's corners and height."""
     length = float(np.hypot(*np.diff(side[:, :2], axis=0).T).sum())
     height, off = (float(np.median([f[k] for f in found])) if found else usual for k, usual in ((1, USUAL), (2, -INSIDE)))
     ends = [0.0, *(v for f in sorted(found, key=lambda f: f[3]) for v in f[3]), length]
@@ -170,9 +173,10 @@ def unseen(side, found, open_at):
         if b - a < LEAST:
             continue
         stations = np.linspace(a, b, round(b - a) + 1)
+        street = np.any([street_at(beside(side, stations, d)) for d in RESUMES], axis=0)
         free = np.r_[False, open_at(beside(side, stations, BESIDE)), False]
         for i, j in zip(np.flatnonzero(free[1:] & ~free[:-1]), np.flatnonzero(~free[1:] & free[:-1])):
-            if stations[j - 1] - stations[i] >= LEAST:
+            if stations[j - 1] - stations[i] >= LEAST and street[i:j].mean() <= 0.5:
                 yield straight(beside(side, stations[i:j], off) + (0, 0, height)), height
 
 
@@ -291,7 +295,9 @@ def main():
     others = np.array([t for ts in city for t in ts])
     low, high = others[..., 2].min(1), others[..., 2].max(1)
     others = shapely.STRtree(shapely.polygons(others[..., :2]))
-    houses = shapely.STRtree(under_bridges.areas_of(survey_objects((*boxes.min(0)[:2], *boxes.max(0)[2:]), 'LCSF'), 'Gebaeude'))
+    cover = list(survey_objects((*boxes.min(0)[:2], *boxes.max(0)[2:]), 'LCSF'))
+    houses = shapely.STRtree(under_bridges.areas_of(cover, 'Gebaeude'))
+    streets = shapely.STRtree(under_bridges.areas_of(cover, 'Strasse_Weg'))
 
     def open_at(p):
         xy = shapely.points(p[:, :2])
@@ -301,6 +307,11 @@ def main():
         k, t = others.query(xy, 'intersects')
         free[k[(low[t] < p[k, 2] + DROP) & (high[t] > p[k, 2] - DROP)]] = False
         return free
+
+    def street_at(p):
+        on = np.zeros(len(p), bool)
+        on[streets.query(shapely.points(p[:, :2]), 'intersects')[0]] = True
+        return on & (np.abs(p[:, 2] - ground.heights(p[:, :2])) < LEVEL)
 
     rows, found, count = [], [], Counter()
     for number, (area, faces) in enumerate(zip(areas, decks)):
@@ -324,7 +335,7 @@ def main():
         for side in (side for ring in outline(faces) for side in sides(ring, leaving)):
             seen = railings(side, near)
             found += [(top, height, True, *about) for top, height, *_ in seen]
-            found += [(top, height, False, *about) for top, height in unseen(side, seen, open_at)] if on else []
+            found += [(top, height, False, *about) for top, height in unseen(side, seen, open_at, street_at)] if on else []
         count['decks'] += 1
         count['decks with a railing'] += len(found) > before
     for top, height, measured, _, name, near in once(found):
