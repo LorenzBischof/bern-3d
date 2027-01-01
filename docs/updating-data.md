@@ -38,6 +38,7 @@ The layer cache includes `flake.lock`, so updating nixpkgs triggers a full regen
 
 ```sh
 nix develop -c python3 source/swisscrossings.py --bfs 351
+nix develop -c python3 source/transit_network.py
 nix develop -c python3 source/bernmarkings.py --bfs 351
 nix develop -c python3 source/swissregion.py --bfs 351
 nix develop -c python3 source/bernshelters.py
@@ -76,7 +77,8 @@ from `tiles/crossings` and the other street markings from `tiles/markings`, so m
 (the rules they are placed by are in `swisscrossings.py`'s and `bernmarkings.py`'s docstrings;
 the markings keep clear of the crossings, so those come first). What the ground is made of it takes from
 OpenStreetMap's `surface` tags (`ground_surfaces.py`); a material's colour is in `build/ground.mjs`, measured by
-`cover_colours.py`. `bernmarkings.py` finds the bus
+`cover_colours.py`. `bernmarkings.py` keeps the lane
+lines off the rails in `transit_network.py`'s file, so run that first. It finds the bus
 stops' zigzags at the timetable's platforms: the newest, which it downloads as `transit.py` does, or
 `--gtfs`. `bernstructures.py` reads the scan too, for
 the squares of the ground, so it runs after the ground.
