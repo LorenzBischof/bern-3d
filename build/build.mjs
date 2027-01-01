@@ -38,7 +38,7 @@ import { LAND_LEAF, OVERVIEW, OVERVIEW_ERROR, PREVIEW, PREVIEW_ERROR, readRegion
 import { WATER_KINDS, prepareWater } from './water.mjs';
 import { prepareBridges } from './bridges.mjs';
 import { GRID, ORIGIN, inSquares, squareOf } from './grid.mjs';
-import { cutSolids, parkTunnels, prepareTunnels, railsInTubes, transitInTubes } from './tunnels.mjs';
+import { cutFronts, cutSolids, parkTunnels, prepareTunnels, railsInTubes, transitInTubes } from './tunnels.mjs';
 import { drawnTwice } from './duplicates.mjs';
 import { bedsOverDecks, bedsOverGround, readRails } from './rails.mjs';
 import { emptyOutput, whyNotReplace } from './output.mjs';
@@ -114,6 +114,7 @@ async function build(tilesDir, out, cache, layers) {
       else leafOf(...b.middle).buildings.push(b);
     }
   }
+  const barriers = [];
   for (const [path, name] of files('made/barriers', () => true)) {
     for (const barrier of readSquare(path, name)) {
       // CAD rounding and very small overlap remnants can collapse a triangle to a line.
@@ -127,7 +128,9 @@ async function build(tilesDir, out, cache, layers) {
       for (const [square, piece] of barrierPieces({ ...barrier, index }, LEAF)) {
         const [i, j] = square.split(',').map(Number);
         const e = GRID[0] - ORIGIN[0] + (i + 0.5) * LEAF, n = GRID[1] - ORIGIN[1] + (j + 0.5) * LEAF;
-        if (inArea(squareOf([e, n]))) leafOf(e, n).buildings.push(piece);
+        if (!inArea(squareOf([e, n]))) continue;
+        leafOf(e, n).buildings.push(piece);
+        barriers.push(piece);
       }
     }
   }
@@ -169,9 +172,10 @@ async function build(tilesDir, out, cache, layers) {
   if (existsSync(tunnelsFile)) {
     tunnels = prepareTunnels(grounds, [...JSON.parse(readFileSync(tunnelsFile, 'utf8')), ...parkTunnels(rails)], ORIGIN, structures, rails.tracks);
     const solids = cutSolids([...leaves.values()].flatMap((leaf) => leaf.buildings), tunnels);
+    const fronts = cutFronts(barriers, tunnels);
     for (const b of tunnels.buildings) leafOf(...b.middle).buildings.push(b);
     console.log(`tunnels: ${tunnels.mouths.length} mouths (${tunnels.mouths.map((m) => m.name).filter(Boolean).join(', ')}), `
-      + `${tunnels.cut} ground and ${solids} buildings' triangles cut; no mouth at ${tunnels.skipped.length} open ends`);
+      + `${tunnels.cut} ground and ${solids} buildings' triangles cut, and ${fronts} of walls and fences in front; no mouth at ${tunnels.skipped.length} open ends`);
     for (const why of tunnels.skipped) console.log(`  ${why}`);
   } else console.warn(`no ${tunnelsFile}: no tunnels' mouths (source/swisstunnels.py makes it)`);
   // the windows on their walls, from what the federal register says about each (facades.mjs), once the tunnels

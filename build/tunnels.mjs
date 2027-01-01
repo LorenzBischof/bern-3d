@@ -51,6 +51,8 @@ const ALIGNED = Math.cos(10 * Math.PI / 180);   // a track this close to a tube'
 const WALL = 0.6;          // m: the portal's thickness
 const WING = 1.5;          // m: how far the portal reaches past the opening at each side
 const PARAPET = 0.4;       // m: how far it stands over the tube's roof
+const BESIDE = 0.5;        // m: a surveyed wall this near to one drawn at a mouth is the same wall,
+const LIP = 0.2;           // and goes at most this far over it
 const BURIED = 1;          // m: how far it reaches under the road
 const ARCH_SEGMENTS = 10;
 const CONCRETE = [181, 178, 171];
@@ -491,27 +493,35 @@ class Mesh {
 
 const shade = (rgb, f) => rgb.map((c) => Math.round(c * f));
 
+// The wall along the ground cut down in front of a mouth, on one `side` (-1, 1) of the opening up to `end` m along its
+// line. Returns its stretches, for cutFronts.
+function sideWall(mesh, m, side, end, colour, ground) {
+  const nrm = [-m.d[1], m.d[0]], l = side * m.width / 2, stretches = [];
+  const at = (s, h) => [m.e + m.d[0] * s + nrm[0] * l, m.n + m.d[1] * s + nrm[1] * l, h];
+  for (let s = -Math.min(m.front, m.gap / 2); s < end; s += STEP) {
+    const t = Math.min(end, s + STEP);
+    const [h0, h1] = [s, t].map((x) => ground.height(...at(x, 0).slice(0, 2)));
+    const [z0, z1] = [s, t].map((x) => lineAt(m, x).z - BURIED);
+    if (!(Math.max(h0, h1) > lineAt(m, s).z + 0.1)) continue;
+    const quad = [at(s, z0), at(t, z1), at(t, h1), at(s, h0)];
+    mesh.quad(...quad, colour, [-nrm[0] * side, -nrm[1] * side, 0]);
+    mesh.quad(...quad, colour, [nrm[0] * side, nrm[1] * side, 0]);
+    stretches.push({ side, s, t, top: Math.max(h0, h1) });
+  }
+  return stretches;
+}
+
 // The portal: a wall across the mouth with the opening in it, its face m.wall in front of the mouth,
 // down to the ground in front of it where that is lower than the road (a track coming off a
 // bridge); and walls along the ground cut down in front of it (`ground` as it was), in a gap between
 // two tunnels up to the middle, where the other's take over.
-function portal(mesh, m, top, ground) {
+function portal(mesh, m, ground) {
   const nrm = [-m.d[1], m.d[0]], hw = m.width / 2, outline = profile(m.width, m.height, m.shape);
   const at = (s, l, h) => [m.e + m.d[0] * s + nrm[0] * l, m.n + m.d[1] * s + nrm[1] * l, h];
   const groundAt = (s, l) => ground.height(...at(s, l, 0).slice(0, 2));
   const below = Math.min(m.z, ...[-hw, 0, hw].map((l) => groundAt(-m.wall - 1, l)).filter((h) => !Number.isNaN(h)));
-  const bottom = below - BURIED, edge = hw + m.wing, c = m.shed ? [156, 152, 144] : CONCRETE;
-  for (const side of [-1, 1]) {
-    for (let s = -Math.min(m.front, m.gap / 2); s < 0; s += STEP) {
-      const t = Math.min(0, s + STEP);
-      const [h0, h1] = [s, t].map((x) => groundAt(x, side * hw));
-      const [z0, z1] = [s, t].map((x) => lineAt(m, x).z - BURIED);
-      if (!(Math.max(h0, h1) > lineAt(m, s).z + 0.1)) continue;
-      const quad = [at(s, side * hw, z0), at(t, side * hw, z1), at(t, side * hw, h1), at(s, side * hw, h0)];
-      mesh.quad(...quad, c, [-nrm[0] * side, -nrm[1] * side, 0]);
-      mesh.quad(...quad, c, [nrm[0] * side, nrm[1] * side, 0]);
-    }
-  }
+  const bottom = below - BURIED, { top, edge } = m, c = m.shed ? [156, 152, 144] : CONCRETE;
+  m.sides = [-1, 1].flatMap((side) => sideWall(mesh, m, side, 0, c, ground));
   for (const [s, toward] of [[-m.wall, [-m.d[0], -m.d[1], 0]], [0, [m.d[0], m.d[1], 0]]]) {
     // beside the opening, and over it: each piece of the outline up to the top
     mesh.quad(at(s, -edge, bottom), at(s, -hw, bottom), at(s, -hw, top), at(s, -edge, top), c, toward);
@@ -551,7 +561,7 @@ function parkPortal(mesh, m, shed, ground) {
   const groundAt = (s, l) => ground.height(...at(s, l, 0).slice(0, 2));
   const front = -m.wall, out = [-m.d[0], -m.d[1], 0], back = [m.d[0], m.d[1], 0];
   const below = Math.min(m.z, ...[-hw, 0, hw].map((l) => groundAt(front - 1, l)).filter((h) => !Number.isNaN(h)));
-  const bottom = below - BURIED, wing = shed ? 0.40 : m.wing, edge = hw + wing;
+  const bottom = below - BURIED, { edge } = m;
   const c = shed ? PARK_NE_WALL : PARK_SW_WALL, stones = shed ? PARK_NE_STONE : PARK_SW_STONE;
   const lowTop = m.z + m.height + m.slab + m.parapet;   // 2.10 m over rail: where the hill meets the portal
   const box = (s0, s1, l0, l1, h0, h1, col) => {
@@ -564,18 +574,7 @@ function parkPortal(mesh, m, shed, ground) {
   };
   // cut retaining walls in front of the portal face, away from the shed if there is one beside it
   const shedSide = shed ? Math.sign((shed.e - m.e) * nrm[0] + (shed.n - m.n) * nrm[1]) : 0;
-  for (const side of [-1, 1]) {
-    if (side === shedSide) continue;
-    for (let s = -Math.min(m.front, m.gap / 2); s < front; s += STEP) {
-      const t = Math.min(front, s + STEP);
-      const [h0, h1] = [s, t].map((x) => groundAt(x, side * hw));
-      const [z0, z1] = [s, t].map((x) => lineAt(m, x).z - BURIED);
-      if (!(Math.max(h0, h1) > lineAt(m, s).z + 0.1)) continue;
-      const quad = [at(s, side * hw, z0), at(t, side * hw, z1), at(t, side * hw, h1), at(s, side * hw, h0)];
-      mesh.quad(...quad, CONCRETE, [-nrm[0] * side, -nrm[1] * side, 0]);
-      mesh.quad(...quad, CONCRETE, [nrm[0] * side, nrm[1] * side, 0]);
-    }
-  }
+  m.sides = [-1, 1].filter((side) => side !== shedSide).flatMap((side) => sideWall(mesh, m, side, front, CONCRETE, ground));
   // lower portal block up to lowTop (the full depth from front to s = 0, embedded in the hill)
   for (const [s, toward] of [[front, out], [0, back]]) {
     mesh.quad(at(s, -edge, bottom), at(s, -hw, bottom), at(s, -hw, lowTop), at(s, -edge, lowTop), c, toward);
@@ -629,7 +628,7 @@ function parkPortal(mesh, m, shed, ground) {
   }
   // NE Lötschberg facade rising above lowTop to 3.20 m, 0.30 m thick, with three recessed dark
   // arched blind windows (2.13–2.56 m), a pale inscription stone above them and a top coping
-  const backWall = front + 0.30, top = m.z + 3.20, sill = m.z + 2.13, winTop = m.z + 2.56;
+  const backWall = front + 0.30, { top } = m, sill = m.z + 2.13, winTop = m.z + 2.56;
   const winW = 0.24, winHw = winW / 2, winSpring = winTop - winHw, recess = 0.04;
   const centres = [-0.52, 0, 0.52];
   // back, sides and lower/upper wall strips of the facade above lowTop
@@ -807,12 +806,17 @@ export function prepareTunnels(grounds, tunnels, origin, structures, tracks) {
     const both = m.others.length > 0;
     const depth = both && m.small ? m.length / 2 : Math.min(DEPTH, both ? m.length / 2 : m.length);   // a small one is seen through
     const mesh = new Mesh();
+    // how high the portal stands and how far it reaches to each side
+    m.top = m.z + m.height + m.slab + m.parapet;
+    m.edge = m.width / 2 + m.wing;
     if (m.small && !m.shed) {
       // the mouth beside the shed stands proud of the shed's wall, as its Lötschberg portal does
       const shed = mouths.find((o) => o.shed && o.d[0] * m.d[0] + o.d[1] * m.d[1] > PARALLEL && Math.hypot(o.e - m.e, o.n - m.n) < 5) ?? null;
       if (shed) {
         const shedFace = (shed.e - m.e) * m.d[0] + (shed.n - m.n) * m.d[1] - shed.wall;
         m.wall = Math.max(m.wall, Math.min(m.front - 0.5, -shedFace + 0.12));
+        m.top = m.z + 3.20;
+        m.edge = m.width / 2 + 0.40;
       }
       parkPortal(mesh, m, shed, ground);
       parkDoors.push({
@@ -823,7 +827,7 @@ export function prepareTunnels(grounds, tunnels, origin, structures, tracks) {
         w: m.width,
         h: m.height,
       });
-    } else portal(mesh, m, m.z + m.height + m.slab + m.parapet, ground);
+    } else portal(mesh, m, ground);
     tube(mesh, m, depth, m.reach, depth < m.length / 2 || !both, after);
     buildings.push(mesh.building());
     m.depth = depth;
@@ -837,7 +841,7 @@ export function prepareTunnels(grounds, tunnels, origin, structures, tracks) {
 // tubes, in place: the scan's buildings over a tunnel reach down to the hill as it was, into the
 // tube. What lies in a tube, up to its roof, is taken away, in pieces RING m long along it.
 export function cutSolids(buildings, tunnels) {
-  const pieces = tunnels.mouths.flatMap((m) => {
+  return cutOut(buildings, tunnels.mouths.flatMap((m) => {
     const out = [];
     for (let s = 0; s < m.depth; s += RING) {
       const a = along(m.samples, s), b = along(m.samples, Math.min(m.depth, s + RING));
@@ -851,7 +855,31 @@ export function cutSolids(buildings, tunnels) {
           (p) => roof(local(p)[0] / len) - p[2]] });
     }
     return out;
-  });
+  }));
+}
+
+// The walls, fences and hedges (source/barriers.py) give way, in place, to what is drawn at a mouth: the way in front of it, as
+// far out as the ground is cut, its portal and the walls beside that way. The survey's outline of a wall goes on across
+// an opening in it. What is higher stays: a railing on top, or the rest of a high wall.
+export function cutFronts(barriers, tunnels) {
+  return cutOut(barriers, tunnels.mouths.flatMap((m) => {
+    const local = (p) => [(p[0] - m.e) * m.d[0] + (p[1] - m.n) * m.d[1], (p[0] - m.e) * -m.d[1] + (p[1] - m.n) * m.d[0]];
+    const low = Math.min(m.z, lineAt(m, -m.front).z) - BURIED, hw = m.width / 2;
+    // from s0 to s1 along the mouth's line and from l0 to l1 across it
+    const piece = (s0, s1, l0, l1, top) => {
+      const reach = Math.hypot(Math.max(-s0, s1), Math.max(-l0, l1));
+      return { box: [m.e - reach, m.n - reach, m.e + reach, m.n + reach, top],
+        sides: [(p) => local(p)[0] - s0, (p) => s1 - local(p)[0], (p) => local(p)[1] - l0, (p) => l1 - local(p)[1],
+          (p) => top - p[2], (p) => p[2] - low] };
+    };
+    return [piece(-m.front, 0, -hw, hw, m.top + LIP), piece(-m.wall - BESIDE, BESIDE, -m.edge, m.edge, m.top + LIP),
+      ...m.sides.map(({ side, s, t, top }) => piece(s, t, side < 0 ? -hw - BESIDE : hw, side < 0 ? -hw : hw + BESIDE, top + LIP))];
+  }));
+}
+
+// Cut `pieces` of space out of the buildings, in place: each the inside of its `sides`, in a `box` [west, south, east,
+// north, top]. Returns how many triangles were cut.
+function cutOut(buildings, pieces) {
   let cut = 0;
   for (const g of buildings) {
     const near = pieces.filter(({ box }) => g.min[0] <= box[2] && g.max[0] >= box[0] && g.min[1] <= box[3] && g.max[1] >= box[1] && g.min[2] <= box[4]);

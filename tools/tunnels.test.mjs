@@ -2,7 +2,7 @@
 // the road in front of each other as it is.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parkTunnels, prepareTunnels } from '../build/tunnels.mjs';
+import { cutFronts, parkTunnels, prepareTunnels } from '../build/tunnels.mjs';
 import { parkRailwayOpen } from '../viewer/park-doors.js';
 
 const ROAD = 500, BANK = 503.2, ACROSS = 60;   // m: the road's and the embankment's heights, and how far the ground goes across
@@ -131,6 +131,24 @@ test('a wide joined park railway arch keeps its voussoirs on the opening profile
     .map(([, , z]) => z - m.z);
   assert.ok(crown.length > 0);
   assert.ok(Math.abs(Math.min(...crown) - m.height) < 1e-3, `inner crown ${Math.min(...crown)} != ${m.height}`);
+});
+
+// a wall across the road from n = `from` to `to`, its foot and top at z0 and z1, as build.mjs has the barriers
+function wallAcross(x, from, to, z0, z1) {
+  return { position: Float32Array.of(x, z0, -from, x, z0, -to, x, z1, -to, x, z1, -from), index: Uint32Array.of(0, 2, 1, 0, 3, 2),
+    colour: new Uint8Array(16).fill(255), min: [x, from, z0], max: [x, to, z1] };
+}
+
+test('a wall surveyed across a mouth is open there, and stays beside it, above it and away from it', () => {
+  const built = underpass(25, 75), west = built.mouths.find((m) => m.d[0] > 0);
+  const wall = wallAcross(west.e - west.wall - 0.2, 20, 40, ROAD - 0.1, west.top + 1), away = wallAcross(10, 20, 40, ROAD - 0.1, ROAD + 2);
+  const before = away.index.length;
+  assert.ok(cutFronts([wall, away], built) > 0);
+  assert.equal(away.index.length, before);
+  const left = builtTriangles(wall);
+  for (const h of [0.2, 1.2, west.top - ROAD + 0.1]) assert.deepEqual(blocks(left, 30.1, ROAD + h, 10, 90), []);
+  assert.equal(blocks(left, 30.1, west.top + 0.5, 10, 90).length, 1);
+  for (const n of [30 - west.edge - 0.1, 30 + west.edge + 0.1]) assert.equal(blocks(left, n, ROAD + 1.2, 10, 90).length, 1);
 });
 
 test('park railway tunnel doors follow weekday and weekend opening hours', () => {
