@@ -31,15 +31,15 @@ const packed = (meshes, step, box = null) => (meshes.length ? { ...glb(meshes, s
 const landMesh = (land) => ({ name: 'land', ...land.part, extras: { layer: 'ground' } });
 const outside = (inCity) => (e, n) => !inCity(e, n);
 
-// a square of the city, of LEAF to COARSEST m
-export function cityTile({ size, buildings, ground, water, pieces, sculptures }) {
+// a square of the city, of LEAF to COARSEST m; `paint`: what is painted on its decks (deck_paint.mjs)
+export function cityTile({ size, buildings, ground, water, pieces, paint, sculptures }) {
   const meshes = [], error = errorOf(size);
   const drawn = [...buildings.map((b) => simplified(b, error, SHAPE[size])).filter(Boolean), ...pieces];
   if (drawn.length) meshes.push(buildingsMesh(drawn));
   const wet = [...water].map(([g, list]) => waterParts(g, list, error));
   const carved = size === LEAF ? [] : sculptures.map((sc) => sculpturePart(sc, error)).filter(Boolean);
-  if (ground.size || wet.length || carved.length) {
-    meshes.push(groundMesh([...[...ground].map(([g, list]) => groundPart(g, list, error || LEAF_GROUND)), ...wet.map((w) => w.bed), ...carved]));
+  if (ground.size || wet.length || carved.length || paint.length) {
+    meshes.push(groundMesh([...[...ground].map(([g, list]) => groundPart(g, list, error || LEAF_GROUND)), ...wet.map((w) => w.bed), ...carved, ...paint]));
   }
   if (wet.length) meshes.push(waterMesh(wet.map((w) => w.surface)));
   if (size === LEAF) meshes.push(...sculptures.map(sculptureMesh));

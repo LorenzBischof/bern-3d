@@ -3,6 +3,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MeshoptSimplifier } from 'meshoptimizer';
+import { inRings, onLine, trianglesOf } from './arcades.mjs';
+import { Cells } from './bridges.mjs';
 import { ORIGIN, cornerOf } from './grid.mjs';
 import { WATER_KINDS } from './water.mjs';
 
@@ -37,6 +39,8 @@ export const SURFACE = {
   grass: '#657550', artificial_turf: '#647b5d', tartan: '#aa7567', clay: '#bc8c6c', sand: '#b0a49c',
   stone: '#a3a29b', grass_paver: '#8c927c', woodchips: '#9c8468', wood: '#a08f78',   // by hand
 };
+// What tiles/markings calls the paints, as in the kinds Markierung_*.
+export const PAINTS = { white: 'weiss', blue: 'blau', yellow: 'gelb', red: 'rot' };
 export const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 
 // The square (east and north in km) of a square of ground.
@@ -54,7 +58,8 @@ export function paintedAreas(tilesDir) {
         return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : [];
       });
       files.set(name, { crossings: crossings.map((c) => ({ label: `crossing ${c.osm}`, outlines: c.stripes })),
-        markings: markings.map((m, i) => ({ label: `${m.kind} marking ${i} of ${name}`, outlines: [m.polygon] })) });
+        // but those on a bridge's deck (deck_paint.mjs)
+        markings: markings.flatMap((m, i) => (m.height === undefined ? [{ label: `${m.kind} marking ${i} of ${name}`, outlines: [m.polygon], paint: m.paint }] : [])) });
     }
     return files.get(name);
   };
@@ -69,9 +74,11 @@ export function paintedAreas(tilesDir) {
 // dropped them, or they were made again and the ground wasn't), the paint falls on whatever
 // triangles are there: solid patches of odd shapes, or none. So the build stops at a crossing or a
 // marking more than CROSSING_OFF of whose corners in a square aren't corners of its ground, within
-// CROSSING_MATCH (both are on a 1 cm grid). `read` is paintedAreas's.
+// CROSSING_MATCH (both are on a 1 cm grid). `read` is paintedAreas's. Where markings of one paint touch, as the edge lines
+// of two roads that come together, the ground makes one area of them, without the corners between: those count as there if the
+// ground is painted where the marking is.
 const CROSSING_MATCH = 0.02, CROSSING_OFF = 0.5;
-export function checkCrossings(read, grounds) {
+export function checkCrossings(read, grounds, kinds) {
   const lacking = [];
   for (const g of grounds) {
     const [e, n] = squareOf(g), corners = new Set();
@@ -81,17 +88,34 @@ export function checkCrossings(read, grounds) {
       for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) if (corners.has(`${i + di},${j + dj}`)) return true;
       return false;
     };
+    let paints = null;   // the ground's triangles of paint
+    const painted = ({ outlines, paint }) => {
+      if (!paints) {
+        paints = new Cells();
+        for (let t = 0; t < g.cover.length; t++) {
+          if (!kinds[g.cover[t]]?.startsWith('Markierung_')) continue;
+          const ring = [0, 1, 2].map((k) => [0, 1].map((a) => g.raw[3 * g.tris[3 * t + k] + a] / 1000)), [x, y] = [0, 1].map((a) => ring.map((p) => p[a]));
+          paints.addBox(Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y), { ring, kind: kinds[g.cover[t]] });
+        }
+      }
+      const middles = outlines.flatMap(trianglesOf).map((t) => [0, 1].map((a) => (t[0][a] + t[1][a] + t[2][a]) / 3 - [e, n][a] * 1000))
+        .filter((p) => Math.min(...p) > 0 && Math.max(...p) < 1000);
+      return middles.filter((p) => paints.near(...p).some((t) => t.kind === `Markierung_${PAINTS[paint]}` && inRings(p, [t.ring]))).length >= middles.length / 2;
+    };
     // but for their corners near the square's edge, where the ground cuts them
     const { crossings, markings } = read(g);
-    for (const { label, outlines } of [...crossings, ...markings]) {
-      let all = 0, off = 0;
+    for (const mark of [...crossings, ...markings]) {
+      const { label, outlines, paint } = mark;
+      const joined = (p) => paint && markings.some((m) => m !== mark && m.paint === paint && m.outlines.some((rings) => inRings(p, rings)
+        || rings.some((ring) => onLine(p, ring, CROSSING_MATCH))));
+      let all = 0, off = 0, shared = 0;
       for (const [x, y] of outlines.flat(2)) {
         const u = x - e * 1000, v = y - n * 1000;
         if (u < 0.5 || u > 999.5 || v < 0.5 || v > 999.5) continue;
         all++;
-        if (!found(u, v)) off++;
+        if (!found(u, v)) joined([x, y]) ? shared++ : off++;
       }
-      if (all && off > CROSSING_OFF * all) lacking.push(`${label} in ${e}-${n}`);
+      if (off + shared > CROSSING_OFF * all && (off > CROSSING_OFF * all || !painted(mark))) lacking.push(`${label} in ${e}-${n}`);
     }
   }
   if (lacking.length) {
@@ -130,7 +154,7 @@ const PAINT_ALPHA = [1, 245], UNDER = new Set(['Strasse_Weg', 'uebrige_befestigt
 // a crossing is its mean colour, at PAINT_FAR m a pixel, and the squares drawn from there on have them no more. A marking
 // wider than LINE_WIDTH is ground in its own colour.
 export const LINES = ['Markierung_weiss', 'Markierung_blau', 'Markierung_gelb', 'Markierung_rot'];
-const LINE_ALPHA = 246, LINE_THIN = 0.15, LINE_WIDTH = 0.5;   // m
+export const LINE_ALPHA = 246, LINE_THIN = 0.15, LINE_WIDTH = 0.5;   // m
 export const PAINT_FAR = 0.5;
 const LINE_COLOURS = new Set(LINES.map((k) => rgb(COVER[k]).join()));
 const isPaint = (colour, v) => (colour[4 * v + 3] > 0 && colour[4 * v + 3] < 254) || LINE_COLOURS.has(colour.subarray(4 * v, 4 * v + 3).join());

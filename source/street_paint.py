@@ -20,11 +20,13 @@ def read_crossings(name):
 
 
 def read_markings(name):
-    """The paint of a square's file, as {paint: [shapely polygon]}; empty lists if there is none."""
+    """The paint of a square's file, as {paint: [shapely polygon]}, but what is on a bridge's deck; empty lists if there is none."""
     out = {p: [] for p in PAINTS}
     path = TILES / 'markings' / f'{name}.json'
     if path.exists():
         for m in json.loads(path.read_text()):
+            if 'height' in m:
+                continue
             # rounded to the mm, a thin band can cross itself
             out[m['paint']].append(shapely.make_valid(shapely.Polygon(m['polygon'][0], m['polygon'][1:])))
     return out
