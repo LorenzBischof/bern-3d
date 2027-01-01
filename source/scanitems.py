@@ -19,7 +19,7 @@ import osm
 import street_items
 from bernsignals import linked, scanned_near
 from city_ground import Ground
-from streetfurniture import SOURCES, read_osm
+from streetfurniture import SOURCES
 from swissdata import MADE, check_made, write_index, write_rows
 
 LINK = 0.5      # m between points of one thing
@@ -89,7 +89,7 @@ def main():
         sys.exit(__doc__)
     check_made('ground')
     ground = Ground(MADE / 'ground')
-    nodes, _ = read_osm(osm.only('street-items', *street_items.FILTER))
+    nodes, _ = osm.read(osm.only('street-items', *street_items.FILTER))
     items = [(kind, i, e, n) for i, (e, n, tags) in nodes.items()
              if tags and (kind := street_items.kind_of(tags)) in KINDS and ground.inside(e, n)]
     points = scanned_near([item[2:] for item in items], REACH, ground)

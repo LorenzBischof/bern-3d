@@ -21,7 +21,6 @@ import shapely
 import osm
 from platforms import FILE, Heights, cells_in
 from scan import scan_ground
-from streetfurniture import read_osm
 from survey import SOURCE as SURVEY, objects
 from swissdata import alti_items, municipality, write_index, write_rows
 from swissground import ground_of, land_cover
@@ -137,7 +136,7 @@ def main():
     corners = np.array(municipality(351)) * 1000
     box = (*corners.min(0).tolist(), *(corners.max(0) + 1000).tolist())
     city = shapely.union_all(shapely.box(*corners.T, *(corners + 1000).T))
-    nodes, ways = read_osm(osm.only('platforms', 'w/railway=rail,narrow_gauge,light_rail'))
+    nodes, ways = osm.read(osm.only('platforms', 'w/railway=rail,narrow_gauge,light_rail'))
     tracks = [shapely.LineString((a, b)) for tags, ids in ways if tags.get('tunnel', 'no') == 'no'
               for points in [[nodes[i][:2] for i in ids if i in nodes]] for a, b in zip(points, points[1:]) if a != b]
     tracks = shapely.STRtree(tracks)

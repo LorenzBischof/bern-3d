@@ -24,7 +24,6 @@ import bernstructures
 import osm
 from bernsignals import scanned
 from survey import objects as survey_objects
-from streetfurniture import read_osm
 from swissdata import check_made, read_index, write_index, write_rows
 from bridges import DECKS, FOUND, LOOKS, Line, Paved
 import under_bridges
@@ -270,7 +269,7 @@ def main():
     areas = [shapely.union_all([shapely.Polygon([p[:2] for p in f]) for f in faces if np.ptp([p[2] for p in f]) < 5 and
                                 abs(np.cross(np.subtract(f[1], f[0]), np.subtract(f[2], f[0]))[2]) > 1e-6]) for faces in decks]
     tree = shapely.STRtree(areas)
-    nodes, ways = read_osm(osm.only('bridges', 'w/highway', 'w/man_made=bridge'))
+    nodes, ways = osm.read(osm.only('bridges', 'w/highway', 'w/man_made=bridge'))
     lines, hanging = [], []
     for tags, ids in ways:
         points = [nodes[i][:2] for i in ids if i in nodes]

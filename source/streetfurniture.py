@@ -39,7 +39,6 @@ from the lamp on that side; 0 that way and the arm's length the other for one on
 for a lamp on top of its own pole, and FIXED on both sides for one under a roof; and its share of a
 lamp's usual light, in hundredths (all int32)."""
 import functools, hashlib, json, math, re, struct, sys
-import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 
 import numpy as np
@@ -64,7 +63,7 @@ import under_bridges
 from transit import Decks
 from scan import BRIDGE, STEP as SCAN_STEP, scan_ground
 from survey import SOURCE as SURVEY, objects as survey_objects
-from swissdata import MADE, TILES, to_lv95, write_index
+from swissdata import MADE, TILES, write_index
 from sculpture_file import read_ground as scanned_ground
 
 MAGIC, VERSION = b'CLMP', 4
@@ -142,18 +141,6 @@ LAMP_SOURCES = {
         'licence': 'swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices'},
     'heights': 'the city\'s ground, bridges and roofs (tiles/made/ground, tiles/made/structures, tiles/made/buildings, tiles/shelters)',
 }
-
-
-def read_osm(path):
-    """OpenStreetMap's XML: the nodes as {id: (east, north, tags)} and the ways as [(tags, [node id,
-    ...])]."""
-    root = ET.parse(path).getroot()
-    if root.tag != 'osm':
-        raise ValueError(f'{path} is not an OSM XML extract')
-    tags = lambda el: {t.get('k'): t.get('v') for t in el.findall('tag')}
-    nodes = {nd.get('id'): (*to_lv95(float(nd.get('lat')), float(nd.get('lon'))), tags(nd)) for nd in root.iter('node')}
-    ways = [(tags(way), [r.get('ref') for r in way.findall('nd')]) for way in root.iter('way')]
-    return nodes, ways
 
 
 class Things:
@@ -423,7 +410,7 @@ def main():
     ground = Ground(MADE / 'ground')
     if not ground.squares:
         sys.exit('no ground in tiles/made/ground: make it first (docs/updating-data.md)')
-    nodes, ways = read_osm(osm.only('furniture', *FILTER))
+    nodes, ways = osm.read(osm.only('furniture', *FILTER))
 
     # the roads' segments, for the direction a thing is turned to
     def segments_of(kinds, bridge=False, tunnel=False):

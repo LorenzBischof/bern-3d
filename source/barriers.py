@@ -24,7 +24,6 @@ from city_ground import Ground
 from ground_tin import areas_only
 from ground_walls import AROUND, ASIDE, STEP, footprint, surveyed as survey_walls, through
 from pack import pack, unpack
-from streetfurniture import read_osm
 from swissdata import MADE, TILES, write_index
 from under_bridges import area
 
@@ -55,7 +54,7 @@ SOURCES = {
 
 
 def mapped(bounds, extract):
-    nodes, ways = read_osm(extract)
+    nodes, ways = osm.read(extract)
     city = shapely.box(*bounds)
     for tags, ids in ways:
         kind = tags.get('barrier')
