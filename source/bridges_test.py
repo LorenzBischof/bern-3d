@@ -103,6 +103,22 @@ class Drawn(unittest.TestCase):
 
 
 class Fences(unittest.TestCase):
+    def test_a_mapped_fence_stands_on_the_deck_not_on_the_arch_under_it_or_a_roof(self):
+        flat = lambda y0, y1, z, x=20: [[(0, y0, z), (x, y0, z), (x, y1, z)], [(0, y0, z), (x, y1, z), (0, y1, z)]]
+        # a deck with a parapet a metre high along its edge, an arch under it and a house on it
+        decks = barriers.Surfaces(np.array(flat(0, 9, 30) + flat(0, 0.3, 31) + flat(0, 1, 12, 18) + flat(0, 6, 36, 12), float))
+        at, ground = np.array([(10.0, 0.5)]), np.array([0.0])
+        self.assertEqual(decks.deck(at, ground, True)[0], 30)
+        self.assertEqual(decks.deck(at, ground, False)[0], 0)   # one at street level under it
+
+    def test_nor_on_a_roof_where_the_deck_does_not_reach(self):
+        flat = lambda x0, x1, z: [[(x0, 0, z), (x1, 0, z), (x1, 5, z)], [(x0, 0, z), (x1, 5, z), (x0, 5, z)]]
+        decks = barriers.Surfaces(np.array(flat(0, 30, 30) + flat(31, 39, 36), float))
+        at, ground = np.array([(20.0, 1), (35, 1)]), np.array([0.0, 30])
+        most = decks.highest(at, ground)
+        np.testing.assert_allclose(decks.deck(at, ground, True, most), [30, 30])
+        self.assertEqual(decks.highest(at[1:], ground[1:]), math.inf)
+
     def test_one_mapped_along_a_railing_is_the_railing(self):
         rails = barriers.Railings([{'rail': [[0, 0, 11], [20, 0, 11]], 'height': 1.0}, {'at': [1, 1]}])
         beside, away = shapely.LineString([(5, 0.4), (7, 0.4)]), shapely.LineString([(5, 3), (7, 3)])

@@ -81,6 +81,7 @@ export function simplified(b, error, shape) {
 export const CLEAN = 0.01;   // m: ten times finer than the data's own ±10 cm; a railing's post rounds within it
 const UP = 0.7;       // a face is the deck's when its normal is within some 45° of straight up
 const DECK = rgb(COVER.Strasse_Weg);
+const BAR = 0.25;     // m: what faces up and is narrower is a railing's bar or a post's top, in the railing's colour and not the deck's
 
 // A structure as a shape (x east, y up, z south, in m from ORIGIN): its sheets (kept once, drawn
 // both ways) apart from the rest, each triangle there once.
@@ -114,6 +115,34 @@ function upward(p, a, b, c) {
   const u = [0, 1, 2].map((k) => p[3 * b + k] - p[3 * a + k]), w = [0, 1, 2].map((k) => p[3 * c + k] - p[3 * a + k]);
   const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
   return n[1] / (Math.hypot(...n) || 1);
+}
+
+// The corners of a structure's narrow tops and undersides (BAR): of the triangles there that hang together, their area over their length.
+function narrow(p, index) {
+  const parent = new Map();
+  const root = (i) => {
+    while (parent.get(i) !== i) { parent.set(i, parent.get(parent.get(i))); i = parent.get(i); }
+    return i;
+  };
+  for (const i of index) parent.set(i, i);
+  for (let t = 0; t < index.length; t += 3) {
+    parent.set(root(index[t + 1]), root(index[t]));
+    parent.set(root(index[t + 2]), root(index[t]));
+  }
+  const parts = new Map();
+  for (let t = 0; t < index.length; t += 3) {
+    const k = root(index[t]);
+    if (!parts.has(k)) parts.set(k, { area: 0, box: [Infinity, Infinity, -Infinity, -Infinity] });
+    const part = parts.get(k), [a, b, c] = [0, 1, 2].map((j) => [p[3 * index[t + j]], p[3 * index[t + j] + 2]]);
+    part.area += Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2;
+    for (const [x, z] of [a, b, c]) {
+      part.box = [Math.min(part.box[0], x), Math.min(part.box[1], z), Math.max(part.box[2], x), Math.max(part.box[3], z)];
+    }
+  }
+  return new Set(index.filter((i) => {
+    const { area, box } = parts.get(root(i));
+    return area < BAR * Math.hypot(box[2] - box[0], box[3] - box[1]);
+  }));
 }
 
 // Cuts triangles along the borders of the squares of `size` m (counted from GRID). `triangle(a, b, c)` gives its parts
@@ -178,16 +207,22 @@ export function structurePieces(s, error, size) {
   const facing = (index) => {
     const parts = [[], [], []];
     for (let t = 0; t < index.length; t += 3) {
-      const corners = index.subarray(t, t + 3), up = upward(p, ...corners);
+      const corners = index.slice(t, t + 3), up = upward(p, ...corners);
       parts[up > UP ? 0 : up < -UP ? 1 : 2].push(...corners);
     }
     return parts;
   };
+  // the simplifier keeps the corners, by which a bar is known afterwards, tops and undersides apart
+  const tops = facing([...s.solid, ...s.sheet, ...s.sheet.toReversed()]);
+  const bars = [0, 1].map((way) => narrow(p, tops[way]));
   const shape = (index) => facing(index).flatMap((part) => (part.length
     ? [...MeshoptSimplifier.simplify(new Uint32Array(part), p, 3, 0, error, ['ErrorAbsolute', 'Prune'])[0]] : []));
   const sheet = shape(s.sheet), tris = shape(s.solid);
   for (let t = 0; t < sheet.length; t += 3) tris.push(sheet[t], sheet[t + 1], sheet[t + 2], sheet[t], sheet[t + 2], sheet[t + 1]);
-  return cutPieces(p, tris, s.egid, size, (a, b, c) => +(Math.abs(upward(p, a, b, c)) > UP),
+  return cutPieces(p, tris, s.egid, size, (a, b, c) => {
+    const up = upward(p, a, b, c);
+    return +(Math.abs(up) > UP && !bars[up > 0 ? 0 : 1].has(a));
+  },
     [[0, 0, 0, 0], [...s.deck, 255]]);
 }
 

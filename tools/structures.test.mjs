@@ -90,3 +90,14 @@ test('a building smaller than the error is left out, however close its shape is 
   const b = house(1.5);
   assert.equal(simplified({ ...b, position: b.position.map((x) => x / 50) }, 2, 0.05), null);
 });
+
+test("a railing's bar has the railing's colour from above, not the deck's", () => {
+  // a deck 30 m long and 10 wide, and over it a bar 10 cm wide, both facing up
+  const corners = [0, 0, 5, 30, 0, 5, 30, 10, 5, 0, 10, 5, 0, 1, 6, 30, 1, 6, 30, 1.1, 6, 0, 1.1, 6];
+  const s = structure(0, [156, 146, 134], new Float64Array(corners), new Uint32Array([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]));
+  const colours = new Map();
+  for (const { position, colour } of structurePieces(s, 0.01, 1000).values()) {
+    for (let i = 0; i < position.length / 3; i++) colours.set(position[3 * i + 1], [...colour.slice(4 * i, 4 * i + 4)]);
+  }
+  assert.deepEqual([colours.get(5), colours.get(6)], [[156, 146, 134, 255], [0, 0, 0, 0]]);
+});

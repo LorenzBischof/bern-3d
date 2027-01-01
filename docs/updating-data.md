@@ -53,6 +53,7 @@ nix develop -c python3 source/swisstunnels.py
 nix develop -c python3 source/swissstairs.py
 nix develop -c python3 source/swisssports.py
 nix develop -c python3 source/swissplatforms.py
+nix develop -c python3 source/covered_stairs.py
 nix develop -c python3 source/swisstrees.py --bfs 351
 nix develop -c python3 source/swissforest.py --bfs 351
 nix develop -c python3 source/mountain_relief.py
@@ -184,6 +185,10 @@ Run `swisssports.py` before the ground and the street furniture. It finds the fi
 ## Railway platforms
 
 Run `swissplatforms.py` before the ground.
+
+## Covered stairs
+
+Run `covered_stairs.py` after `bernshelters.py` and before the ground.
 
 ## Outdoor stairs
 
