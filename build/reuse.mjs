@@ -13,8 +13,8 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// the most the cache keeps, the tiles used last first: some five builds
-const KEEP_BYTES = 2.5 * 2 ** 30;
+// the most the cache keeps, the tiles used last first: some two builds (BERN3D_TILE_CACHE_MB overrides)
+const KEEP_BYTES = 2 ** 30;
 // a tile younger than this is never removed: another build may be using it
 const YOUNG_MS = 3600e3;
 
@@ -96,6 +96,8 @@ export class TileCache {
     this.dir = dir;
     this.code = codeDigest();
     this.onlyUsed = args.includes('--cache-only-used');
+    const limit = process.env.BERN3D_TILE_CACHE_MB ? Number(process.env.BERN3D_TILE_CACHE_MB) : NaN;
+    this.keepBytes = Number.isFinite(limit) && limit >= 0 ? limit * 2 ** 20 : KEEP_BYTES;
   }
 
   // The tile whose content is made from `parts` (digests, numbers, strings, arrays of them) into
@@ -178,7 +180,7 @@ export class TileCache {
     let bytes = 0;
     for (const e of entries) {
       bytes += e.bytes;
-      if (bytes > KEEP_BYTES && now - e.used > YOUNG_MS) {
+      if (bytes > this.keepBytes && now - e.used > YOUNG_MS) {
         rmSync(`${e.at}.json`, { force: true });
         rmSync(`${e.at}.glb`, { force: true });
       }

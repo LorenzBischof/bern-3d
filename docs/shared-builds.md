@@ -46,7 +46,8 @@ mkdir copy && cp -RL public-shared/* copy/ && chmod -R u+w copy
 In the worktree that made or downloaded `tiles/made/`:
 
 ```sh
-tools/shared snapshot   # prints /nix/store/…-bern-made
+tools/shared snapshot         # prints /nix/store/…-bern-made
+tools/shared snapshot --use   # same, and replaces tiles/made with the link to avoid keeping two copies
 ```
 
 In another, without a `tiles/made/` of its own:
@@ -70,7 +71,15 @@ nix develop .#data -c python3 source/make.py
 ## Cleaning up
 
 `OUT/.tiles`, `made-snapshot` and `tiles/made` (once a link) keep what they point to in the store. Delete the folder, the link or
-the whole worktree and that claim is gone; other worktrees' stay. Nix's next garbage collection frees what nobody claims, some
+the whole worktree and that claim is gone; other worktrees' stay. When `build`, `use` or `snapshot` replaces a link, it also deletes
+the previous store path (and any unrooted `bern-made` copy added for a build) if no other worktree claims it. To reclaim orphaned
+`bern-*` paths left behind by deleted folders or worktrees without wiping Nix dev shells, run:
+
+```sh
+tools/shared gc
+```
+
+Nix's next garbage collection also frees what nobody claims, some
 50 MB for two squares, 350 MB for the city and 460 MB for a snapshot. Nothing breaks when a build is collected: the next
 `tools/shared build` makes it again. A snapshot that was collected is taken again where the data is.
 
