@@ -2,7 +2,9 @@
 // the ground taken out of the way. The ground (source/swissground.py) is the scan's: where a road or
 // a track goes into a hill, it runs up from the road to the hill's top within a metre or two, a slope
 // across the mouth. The tunnels' lines (source/swisstunnels.py) say where the tunnels are and how
-// high the road or the track runs in them; nothing open says how large their openings are (SIZES).
+// high the road or the track runs in them, and the cadastral survey (source/tunnel_outlines.py)
+// where their openings are and how wide. Nothing open says how high those are, nor how wide where
+// the survey has none (SIZES).
 
 import { copy, readHead, writeHead } from './binary.mjs';
 import { Cells } from './bridges.mjs';
@@ -47,10 +49,18 @@ const STEP = 0.5;          // m between the points a line is sampled at
 const RING = 2.5;          // m between the tube's rings
 const NEIGHBOUR = 2.5;     // m: two mouths whose openings come this close share one
 const PARALLEL = Math.cos(25 * Math.PI / 180);
+const OFF = 5;              // m: a line that ends this far into the survey's outline of a cover still comes out of it,
+const THROUGH = 2;         // and goes through from this length on;
+const WIDEST = 2.6;        // times the width by its class: an outline wider than this has more in it than the opening
+const ROOF = 12;           // m: how far in from the outline's edge the ground over it is looked for,
+const INSTEAD = 10;        // m from a mouth that the survey has: the one guessed there is the same
+const LOWEST = 2;          // m: and the least room under that for an opening
 const ALIGNED = Math.cos(10 * Math.PI / 180);   // a track this close to a tube's way is in it (a switch's is some 3–6°)
 const WALL = 0.6;          // m: the portal's thickness
 const WING = 1.5;          // m: how far the portal reaches past the opening at each side
 const PARAPET = 0.4;       // m: how far it stands over the tube's roof
+const BESIDE = 0.5;        // m: a surveyed wall this near to one drawn at a mouth is the same wall,
+const LIP = 0.2;           // and goes at most this far over it
 const BURIED = 1;          // m: how far it reaches under the road
 const ARCH_SEGMENTS = 10;
 const CONCRETE = [181, 178, 171];
@@ -218,7 +228,7 @@ function findMouth(tunnel, samples, cover, i, dir) {
 // round every track that crosses the face going in (OSM has it in a tunnel within IN m) within
 // TRACK_NEAR of them, by a single track's room.
 function roundTracks(m, out, lo, hi, tracks) {
-  const nrm = [-m.d[1], m.d[0]], half = m.tunnel.width / 2;
+  const nrm = [-m.d[1], m.d[0]], half = (m.tunnel.single ?? m.tunnel.width) / 2;
   const at = (p) => [(p[0] - m.e) * m.d[0] + (p[1] - m.n) * m.d[1] - out, (p[0] - m.e) * nrm[0] + (p[1] - m.n) * nrm[1]];
   for (const line of tracks) {
     for (let i = 0; i + 1 < line.length; i++) {
@@ -271,6 +281,82 @@ function joinMouths(mouths, tracks) {
       name: group.map((m) => m.tunnel.name).find(Boolean) ?? '', length: Math.min(...group.map((m) => m.length)), members: group,
     };
   });
+}
+
+// The sides [lo, hi] of an outline (rings of [east, north]) round the point `at`, along the direction `way`; null outside it.
+function spanOf(rings, at, way) {
+  const cuts = [];
+  for (const ring of rings) {
+    for (let i = 0; i < ring.length; i++) {
+      const [a, b] = [ring[i], ring[(i + 1) % ring.length]].map(([e, n]) => [e - at[0], n - at[1]])
+        .map(([e, n]) => [e * way[0] + n * way[1], n * way[0] - e * way[1]]);
+      if (a[1] > 0 !== b[1] > 0) cuts.push(a[0] - a[1] * (b[0] - a[0]) / (b[1] - a[1]));
+    }
+  }
+  const lo = cuts.filter((c) => c <= 0), hi = cuts.filter((c) => c > 0);
+  return lo.length % 2 ? [Math.max(...lo), Math.min(...hi)] : null;
+}
+
+// The heights of a line's `samples` that has none, in place: the ground's outside the survey's outlines, clear of the hill,
+// and straight between in them.
+function heightsOf(samples, outlines, ground) {
+  const covered = samples.filter((p) => outlines.some((o) => spanOf(o, [p.e, p.n], [1, 0])));
+  const known = samples.filter((p) => covered.every((q) => Math.abs(q.s - p.s) >= CLEAR))
+    .map((p) => ({ ...p, z: ground.height(p.e, p.n) })).filter((p) => Number.isFinite(p.z));
+  for (const p of samples) p.z = known.length ? along(known, p.s).z : NaN;
+}
+
+// A tunnel's mouths where its line goes into or out of the cadastral survey's `outlines` of the covers, as wide as the outline is
+// there: [{ k, mouth }], or { k, why } where there is none to draw, `k` the sample there. The heights are the line's, as in
+// findMouth, and the opening no higher than the ground over it leaves room for.
+function surveyMouths(tunnel, samples, cover, outlines, ground) {
+  const last = samples.length - 1, within = samples.map((p) => outlines.find((o) => spanOf(o, [p.e, p.n], [1, 0])));
+  const runs = [], found = [];
+  for (let k = 0; k <= last; k++) {
+    if (!within[k]) continue;
+    const run = runs[runs.length - 1];   // an outline may be in parts that touch
+    if (run && samples[k].s - samples[run[1]].s <= 1) run[1] = k;
+    else runs.push([k, k]);
+  }
+  for (const run of runs) {
+    for (const [k, dir] of [[run[0], 1], [run[1], -1]]) {
+      const none = (why) => found.push({ k, why });
+      const next = Math.min(last, Math.max(0, k + dir)), p = samples[k], len = Math.hypot(samples[next].e - p.e, samples[next].n - p.n);
+      if (!len) continue;
+      const d = [(samples[next].e - p.e) / len, (samples[next].n - p.n) / len], nrm = [-d[1], d[0]];
+      const span = spanOf(within[k], [p.e, p.n], d);
+      if (!span) continue;   // on its edge
+      const off = -span[0];   // from here out to the outline's edge
+      // it may go on as another line, or end a little way in
+      if (off > (k === 0 || k === last ? OFF : 2 * STEP)) continue;
+      const at = (s) => [p.e + d[0] * (s - off), p.n + d[1] * (s - off)], long = Math.abs(samples[run[1]].s - samples[run[0]].s) + off;
+      if (long < THROUGH) continue;
+      const inside = [], approach = [], from = (j, s) => ({ ...samples[j], s, cover: cover[j] });
+      for (let j = k; j >= run[0] && j <= run[1]; j += dir) inside.push(from(j, off + Math.abs(samples[j].s - p.s)));
+      for (let j = k - dir; j >= 0 && j <= last && !within[j]; j -= dir) approach.unshift(from(j, off - Math.abs(samples[j].s - p.s)));
+      // the heights set at the scan's where it is in the open, clear of the hill
+      const open = approach.filter((q) => inOpen(q.cover, tunnel)),
+        clear = open.filter((q) => q.s <= -CLEAR).map((q) => q.cover).sort((a, b) => a - b);
+      const before = ground.height(...at(-CLEAR));
+      if (!open.length && !inOpen(before - p.z, tunnel)) { none('not in the open before the survey\'s outline'); continue; }
+      const rise = clear.length >= 3 ? clear[clear.length >> 1] : 0;
+      const room = Math.max(...inside.filter((q) => q.s <= ROOF).map((q) => q.cover - rise).filter(Number.isFinite), 0) - tunnel.slab;
+      if (room < LOWEST) { none(`only ${(room + tunnel.slab).toFixed(1)} m of ground over it in the survey's outline`); continue; }
+      // the middle one of its widths over the first few metres, as its front may be oblique; a wider one isn't this opening alone
+      const spans = [1, 2, 3, 4, 5].map((s) => spanOf(within[k], at(s), nrm)).filter(Boolean).sort((a, b) => a[1] - a[0] - b[1] + b[0]);
+      let [lo, hi] = spans[spans.length >> 1] ?? [-Infinity, Infinity];
+      if (hi - lo > WIDEST * tunnel.width) [lo, hi] = [Math.max(lo, -tunnel.width / 2), Math.min(hi, tunnel.width / 2)];
+      // the portal's face is at the outline, the mouth behind it
+      const mid = (lo + hi) / 2, face = at(0), edge = { e: face[0], n: face[1], z: p.z, s: 0 };
+      const moved = [...approach, edge, ...inside.filter((q) => q.s > 1e-6)]
+        .map((q) => ({ e: q.e + nrm[0] * mid, n: q.n + nrm[1] * mid, z: q.z + rise, s: q.s - tunnel.wall }));
+      const start = { ...along(moved, 0), s: 0 }, way = [...moved.filter((q) => q.s < 0), start], rest = [start, ...moved.filter((q) => q.s > 0)];
+      found.push({ k, mouth: { e: start.e, n: start.n, z: start.z, d: start.d, samples: rest, approach: way,
+        tunnel: { ...tunnel, single: tunnel.width, width: hi - lo, height: Math.min(tunnel.height, room) },
+        length: rest[rest.length - 1].s, stretch: run } });
+    }
+  }
+  return found;
 }
 
 // ---- cutting the ground -------------------------------------------------------------------------
@@ -491,27 +577,35 @@ class Mesh {
 
 const shade = (rgb, f) => rgb.map((c) => Math.round(c * f));
 
+// The wall along the ground cut down in front of a mouth, on one `side` (-1, 1) of the opening up to `end` m along its
+// line. Returns its stretches, for cutFronts.
+function sideWall(mesh, m, side, end, colour, ground) {
+  const nrm = [-m.d[1], m.d[0]], l = side * m.width / 2, stretches = [];
+  const at = (s, h) => [m.e + m.d[0] * s + nrm[0] * l, m.n + m.d[1] * s + nrm[1] * l, h];
+  for (let s = -Math.min(m.front, m.gap / 2); s < end; s += STEP) {
+    const t = Math.min(end, s + STEP);
+    const [h0, h1] = [s, t].map((x) => ground.height(...at(x, 0).slice(0, 2)));
+    const [z0, z1] = [s, t].map((x) => lineAt(m, x).z - BURIED);
+    if (!(Math.max(h0, h1) > lineAt(m, s).z + 0.1)) continue;
+    const quad = [at(s, z0), at(t, z1), at(t, h1), at(s, h0)];
+    mesh.quad(...quad, colour, [-nrm[0] * side, -nrm[1] * side, 0]);
+    mesh.quad(...quad, colour, [nrm[0] * side, nrm[1] * side, 0]);
+    stretches.push({ side, s, t, top: Math.max(h0, h1) });
+  }
+  return stretches;
+}
+
 // The portal: a wall across the mouth with the opening in it, its face m.wall in front of the mouth,
 // down to the ground in front of it where that is lower than the road (a track coming off a
 // bridge); and walls along the ground cut down in front of it (`ground` as it was), in a gap between
 // two tunnels up to the middle, where the other's take over.
-function portal(mesh, m, top, ground) {
+function portal(mesh, m, ground) {
   const nrm = [-m.d[1], m.d[0]], hw = m.width / 2, outline = profile(m.width, m.height, m.shape);
   const at = (s, l, h) => [m.e + m.d[0] * s + nrm[0] * l, m.n + m.d[1] * s + nrm[1] * l, h];
   const groundAt = (s, l) => ground.height(...at(s, l, 0).slice(0, 2));
   const below = Math.min(m.z, ...[-hw, 0, hw].map((l) => groundAt(-m.wall - 1, l)).filter((h) => !Number.isNaN(h)));
-  const bottom = below - BURIED, edge = hw + m.wing, c = m.shed ? [156, 152, 144] : CONCRETE;
-  for (const side of [-1, 1]) {
-    for (let s = -Math.min(m.front, m.gap / 2); s < 0; s += STEP) {
-      const t = Math.min(0, s + STEP);
-      const [h0, h1] = [s, t].map((x) => groundAt(x, side * hw));
-      const [z0, z1] = [s, t].map((x) => lineAt(m, x).z - BURIED);
-      if (!(Math.max(h0, h1) > lineAt(m, s).z + 0.1)) continue;
-      const quad = [at(s, side * hw, z0), at(t, side * hw, z1), at(t, side * hw, h1), at(s, side * hw, h0)];
-      mesh.quad(...quad, c, [-nrm[0] * side, -nrm[1] * side, 0]);
-      mesh.quad(...quad, c, [nrm[0] * side, nrm[1] * side, 0]);
-    }
-  }
+  const bottom = below - BURIED, { top, edge } = m, c = m.shed ? [156, 152, 144] : CONCRETE;
+  m.sides = [-1, 1].flatMap((side) => sideWall(mesh, m, side, 0, c, ground));
   for (const [s, toward] of [[-m.wall, [-m.d[0], -m.d[1], 0]], [0, [m.d[0], m.d[1], 0]]]) {
     // beside the opening, and over it: each piece of the outline up to the top
     mesh.quad(at(s, -edge, bottom), at(s, -hw, bottom), at(s, -hw, top), at(s, -edge, top), c, toward);
@@ -551,7 +645,7 @@ function parkPortal(mesh, m, shed, ground) {
   const groundAt = (s, l) => ground.height(...at(s, l, 0).slice(0, 2));
   const front = -m.wall, out = [-m.d[0], -m.d[1], 0], back = [m.d[0], m.d[1], 0];
   const below = Math.min(m.z, ...[-hw, 0, hw].map((l) => groundAt(front - 1, l)).filter((h) => !Number.isNaN(h)));
-  const bottom = below - BURIED, wing = shed ? 0.40 : m.wing, edge = hw + wing;
+  const bottom = below - BURIED, { edge } = m;
   const c = shed ? PARK_NE_WALL : PARK_SW_WALL, stones = shed ? PARK_NE_STONE : PARK_SW_STONE;
   const lowTop = m.z + m.height + m.slab + m.parapet;   // 2.10 m over rail: where the hill meets the portal
   const box = (s0, s1, l0, l1, h0, h1, col) => {
@@ -564,18 +658,7 @@ function parkPortal(mesh, m, shed, ground) {
   };
   // cut retaining walls in front of the portal face, away from the shed if there is one beside it
   const shedSide = shed ? Math.sign((shed.e - m.e) * nrm[0] + (shed.n - m.n) * nrm[1]) : 0;
-  for (const side of [-1, 1]) {
-    if (side === shedSide) continue;
-    for (let s = -Math.min(m.front, m.gap / 2); s < front; s += STEP) {
-      const t = Math.min(front, s + STEP);
-      const [h0, h1] = [s, t].map((x) => groundAt(x, side * hw));
-      const [z0, z1] = [s, t].map((x) => lineAt(m, x).z - BURIED);
-      if (!(Math.max(h0, h1) > lineAt(m, s).z + 0.1)) continue;
-      const quad = [at(s, side * hw, z0), at(t, side * hw, z1), at(t, side * hw, h1), at(s, side * hw, h0)];
-      mesh.quad(...quad, CONCRETE, [-nrm[0] * side, -nrm[1] * side, 0]);
-      mesh.quad(...quad, CONCRETE, [nrm[0] * side, nrm[1] * side, 0]);
-    }
-  }
+  m.sides = [-1, 1].filter((side) => side !== shedSide).flatMap((side) => sideWall(mesh, m, side, front, CONCRETE, ground));
   // lower portal block up to lowTop (the full depth from front to s = 0, embedded in the hill)
   for (const [s, toward] of [[front, out], [0, back]]) {
     mesh.quad(at(s, -edge, bottom), at(s, -hw, bottom), at(s, -hw, lowTop), at(s, -edge, lowTop), c, toward);
@@ -629,7 +712,7 @@ function parkPortal(mesh, m, shed, ground) {
   }
   // NE Lötschberg facade rising above lowTop to 3.20 m, 0.30 m thick, with three recessed dark
   // arched blind windows (2.13–2.56 m), a pale inscription stone above them and a top coping
-  const backWall = front + 0.30, top = m.z + 3.20, sill = m.z + 2.13, winTop = m.z + 2.56;
+  const backWall = front + 0.30, { top } = m, sill = m.z + 2.13, winTop = m.z + 2.56;
   const winW = 0.24, winHw = winW / 2, winSpring = winTop - winHw, recess = 0.04;
   const centres = [-0.52, 0, 0.52];
   // back, sides and lower/upper wall strips of the facade above lowTop
@@ -736,14 +819,19 @@ function tube(mesh, m, depth, reach, closed, ground) {
 
 // The tunnels of `tunnels` (tiles/tunnels.json, parsed) at the city's ground `grounds`: cuts the
 // ground in place (before finishGround) and returns the `mouths`, their portals and tubes as
-// `buildings`, the ends without a mouth and why (`skipped`), and how many triangles were `cut`.
-export function prepareTunnels(grounds, tunnels, origin, structures, tracks) {
+// `buildings`, how many of the lines' mouths are where the survey has them (`fitted`; `surveyed`: tiles/tunnel-outlines.json,
+// parsed), the ends without a mouth and why (`skipped`), and how many triangles were `cut`.
+export function prepareTunnels(grounds, tunnels, origin, structures, tracks, surveyed = { outlines: [], lines: [] }) {
   const skipped = [], lines = [];
-  for (const t of tunnels) {
-    if (!SIZES[t.class]) { skipped.push(`${t.name || t.class}: no size for ${t.class}`); continue; }
+  const metres = (ring) => ring.map(([e, n]) => [e / 100, n / 100]);
+  const outlines = surveyed.outlines.map((rings) => rings.map(metres));
+  const add = (t, line) => {
+    if (!SIZES[t.class]) { skipped.push(`${t.name || t.class}: no size for ${t.class}`); return; }
     const [width, height, shape, own] = SIZES[t.class];
-    lines.push({ ...t, slab: SLAB, wall: WALL, wing: WING, parapet: PARAPET, open: OPEN, ...own, width, height, shape, line: t.line.map(([e, n, z]) => [e / 10, n / 10, z / 100]) });
-  }
+    lines.push({ ...t, slab: SLAB, wall: WALL, wing: WING, parapet: PARAPET, open: OPEN, ...own, width, height, shape, line });
+  };
+  for (const t of tunnels) add(t, t.line.map(([e, n, z]) => [e / 10, n / 10, z / 100]));
+  for (const t of surveyed.lines) add({ ...t, flat: true }, metres(t.line));
   const boxes = lines.map((t) => {
     const es = t.line.map((p) => p[0]), ns = t.line.map((p) => p[1]);
     return [Math.min(...es) - REACH - 20, Math.min(...ns) - REACH - 20, Math.max(...es) + REACH + 20, Math.max(...ns) + REACH + 20];
@@ -754,11 +842,30 @@ export function prepareTunnels(grounds, tunnels, origin, structures, tracks) {
   // wherever a line goes from the open into the hill, at an end or along it (a tunnel that comes out
   // for a stretch, under a bridge or between two hills); not at an end that is another line's
   const found = [], deep = [];
+  const nameOf = (t, p) => `${t.name || t.class} at ${Math.round(p.e + origin[0])}/${Math.round(p.n + origin[1])}`;
   for (const t of lines) {
+    if (t.small) continue;   // as in the photos
+    const samples = sample(t.line), close = outlines.filter((rings) => [0, 1].every((i) => {
+      const line = t.line.map((p) => p[i]), ring = rings[0].map((p) => p[i]);
+      return Math.min(...line) <= Math.max(...ring) && Math.max(...line) >= Math.min(...ring);
+    }));
+    if (t.flat) heightsOf(samples, close, ground);
+    const own = surveyMouths(t, samples, samples.map((p) => ground.height(p.e, p.n) - p.z), close, ground);
+    for (const { k, mouth, why } of own) {
+      if (why) skipped.push(`${nameOf(t, samples[k])}: ${why}`);
+      else found.push(mouth);
+    }
+  }
+  const fitted = found.length, known = [...found];
+  // but not the one at the other end of a short tunnel, which goes the other way
+  const isKnown = (m) => known.some((o) => Math.hypot(m.e - o.e, m.n - o.n) < INSTEAD && m.d[0] * o.d[0] + m.d[1] * o.d[1] > -0.5);
+  for (const t of lines) {
+    if (t.flat) continue;
     const samples = sample(t.line), cover = samples.map((p) => ground.height(p.e, p.n) - p.z), last = samples.length - 1;
-    const where = (k) => `${t.name || t.class} at ${Math.round(samples[k].e + origin[0])}/${Math.round(samples[k].n + origin[1])}`;
+    const where = (k) => nameOf(t, samples[k]);
     const take = (k, dir) => {
       const m = findMouth(t, samples, cover, k, dir);
+      if (!m.why && !t.small && isKnown(m)) return;
       // under a bridge the scan has (an underpass): its deck is over the opening
       const bridged = !m.why && m.samples.some((p) => p.s <= DEPTH && decks.heights(p.e, p.n).some((h) => h > p.z + 1 && h < p.z + t.height + 3));
       if (m.why || bridged) skipped.push(`${where(k)}: ${m.why ?? 'under a bridge'}`);
@@ -791,7 +898,7 @@ export function prepareTunnels(grounds, tunnels, origin, structures, tracks) {
   let cut = 0;
   for (const m of mouths) {
     // the mouths at the other end of the same stretch under the hill, if any
-    m.others = mouths.filter((o) => o !== m && o.members.some((x) => m.members.some((y) => x.tunnel === y.tunnel && x.stretch && x.stretch === y.stretch)));
+    m.others = mouths.filter((o) => o !== m && o.members.some((x) => m.members.some((y) => x.tunnel.line === y.tunnel.line && x.stretch && x.stretch === y.stretch)));
     // cut first, then measure the roof's room from the ground as it is now
     m.way = wayOf(m, ground);
     m.gap = gapOf(m, mouths);
@@ -807,12 +914,17 @@ export function prepareTunnels(grounds, tunnels, origin, structures, tracks) {
     const both = m.others.length > 0;
     const depth = both && m.small ? m.length / 2 : Math.min(DEPTH, both ? m.length / 2 : m.length);   // a small one is seen through
     const mesh = new Mesh();
+    // how high the portal stands and how far it reaches to each side
+    m.top = m.z + m.height + m.slab + m.parapet;
+    m.edge = m.width / 2 + m.wing;
     if (m.small && !m.shed) {
       // the mouth beside the shed stands proud of the shed's wall, as its Lötschberg portal does
       const shed = mouths.find((o) => o.shed && o.d[0] * m.d[0] + o.d[1] * m.d[1] > PARALLEL && Math.hypot(o.e - m.e, o.n - m.n) < 5) ?? null;
       if (shed) {
         const shedFace = (shed.e - m.e) * m.d[0] + (shed.n - m.n) * m.d[1] - shed.wall;
         m.wall = Math.max(m.wall, Math.min(m.front - 0.5, -shedFace + 0.12));
+        m.top = m.z + 3.20;
+        m.edge = m.width / 2 + 0.40;
       }
       parkPortal(mesh, m, shed, ground);
       parkDoors.push({
@@ -823,12 +935,12 @@ export function prepareTunnels(grounds, tunnels, origin, structures, tracks) {
         w: m.width,
         h: m.height,
       });
-    } else portal(mesh, m, m.z + m.height + m.slab + m.parapet, ground);
+    } else portal(mesh, m, ground);
     tube(mesh, m, depth, m.reach, depth < m.length / 2 || !both, after);
     buildings.push(mesh.building());
     m.depth = depth;
   }
-  return { buildings, mouths, skipped, cut, origin, parkDoors };
+  return { buildings, mouths, fitted, skipped, cut, origin, parkDoors };
 }
 
 // ---- what else stands in the tubes --------------------------------------------------------------
@@ -837,7 +949,7 @@ export function prepareTunnels(grounds, tunnels, origin, structures, tracks) {
 // tubes, in place: the scan's buildings over a tunnel reach down to the hill as it was, into the
 // tube. What lies in a tube, up to its roof, is taken away, in pieces RING m long along it.
 export function cutSolids(buildings, tunnels) {
-  const pieces = tunnels.mouths.flatMap((m) => {
+  return cutOut(buildings, tunnels.mouths.flatMap((m) => {
     const out = [];
     for (let s = 0; s < m.depth; s += RING) {
       const a = along(m.samples, s), b = along(m.samples, Math.min(m.depth, s + RING));
@@ -851,7 +963,31 @@ export function cutSolids(buildings, tunnels) {
           (p) => roof(local(p)[0] / len) - p[2]] });
     }
     return out;
-  });
+  }));
+}
+
+// The walls, fences and hedges (source/barriers.py) give way, in place, to what is drawn at a mouth: the way in front of it, as
+// far out as the ground is cut, its portal and the walls beside that way. The survey's outline of a wall goes on across
+// an opening in it. What is higher stays: a railing on top, or the rest of a high wall.
+export function cutFronts(barriers, tunnels) {
+  return cutOut(barriers, tunnels.mouths.flatMap((m) => {
+    const local = (p) => [(p[0] - m.e) * m.d[0] + (p[1] - m.n) * m.d[1], (p[0] - m.e) * -m.d[1] + (p[1] - m.n) * m.d[0]];
+    const low = Math.min(m.z, lineAt(m, -m.front).z) - BURIED, hw = m.width / 2;
+    // from s0 to s1 along the mouth's line and from l0 to l1 across it
+    const piece = (s0, s1, l0, l1, top) => {
+      const reach = Math.hypot(Math.max(-s0, s1), Math.max(-l0, l1));
+      return { box: [m.e - reach, m.n - reach, m.e + reach, m.n + reach, top],
+        sides: [(p) => local(p)[0] - s0, (p) => s1 - local(p)[0], (p) => local(p)[1] - l0, (p) => l1 - local(p)[1],
+          (p) => top - p[2], (p) => p[2] - low] };
+    };
+    return [piece(-m.front, 0, -hw, hw, m.top + LIP), piece(-m.wall - BESIDE, BESIDE, -m.edge, m.edge, m.top + LIP),
+      ...m.sides.map(({ side, s, t, top }) => piece(s, t, side < 0 ? -hw - BESIDE : hw, side < 0 ? -hw : hw + BESIDE, top + LIP))];
+  }));
+}
+
+// Cut `pieces` of space out of the buildings, in place: each the inside of its `sides`, in a `box` [west, south, east,
+// north, top]. Returns how many triangles were cut.
+function cutOut(buildings, pieces) {
   let cut = 0;
   for (const g of buildings) {
     const near = pieces.filter(({ box }) => g.min[0] <= box[2] && g.max[0] >= box[0] && g.min[1] <= box[3] && g.max[1] >= box[1] && g.min[2] <= box[4]);

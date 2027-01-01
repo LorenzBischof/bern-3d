@@ -1114,6 +1114,24 @@
    "2603-1201": {"trees": 122, "guessed": 10, "bytes": 1952, "sha256": "be9ef8cc1086e7efb89d6b1c85133aae7ba8c6b88aa0f5580e5eccfb10539d2c"}
   }
  },
+ "tunnel-outlines": {
+  "sources": {
+   "Cadastral survey (tunnels and underpasses)": {
+    "url": "https://geofiles.be.ch/geoportal/pub/download/MOPUBE/mopube.gpkg.zip",
+    "licence": "Amtliche Vermessung vereinfacht © Amt für Geoinformation des Kantons Bern. Free use, private and commercial, and reproduction with the source named; whoever gets it is bound by the same terms. https://geofiles.be.ch/internet/geo/geodaten/agi-dv-nutzungsbedingungen-de.pdf (2026-01-20)"
+   },
+   "OpenStreetMap (tunnels)": {
+    "url": "https://www.openstreetmap.org/copyright",
+    "licence": "© OpenStreetMap contributors, ODbL"
+   }
+  },
+  "file": "tunnel-outlines.json",
+  "about": "the covers' outlines, each a ring and those of its holes, and the lines through those that tunnels.json has none for, in cm east and north of 2 600 000 / 1 200 000",
+  "beside": "2598-1195 to 2601-1196",
+  "squares": {
+
+  }
+ },
  "tunnels": {
   "sources": {
    "swissTLM3D 2026-02, Strassen und Eisenbahn": {

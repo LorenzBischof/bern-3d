@@ -50,6 +50,7 @@ nix develop -c python3 source/scanbridges.py
 nix develop -c python3 source/swissfountains.py --bfs 351
 nix develop -c python3 source/swisswater.py
 nix develop -c python3 source/swisstunnels.py
+nix develop -c python3 source/tunnel_outlines.py
 nix develop -c python3 source/swissstairs.py
 nix develop -c python3 source/swisssports.py
 nix develop -c python3 source/swissplatforms.py
