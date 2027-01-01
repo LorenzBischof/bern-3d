@@ -1,7 +1,7 @@
 // What a tile of the city or the land round it holds, from what is in its square (build.mjs), as glb() packs it, or null for
 // nothing. reuse.mjs makes the tiles again when this module or one it imports changes, and not for the build's other
 // modules: whatever else these functions are given has to be in the key build.mjs gives the tile.
-import { simplified } from './buildings.mjs';
+import { fromAfar, simplified } from './buildings.mjs';
 import { groundPart } from './ground.mjs';
 import { OVERVIEW, OVERVIEW_ERROR, OVERVIEW_SHOWN, PREVIEW, PREVIEW_ERROR, PREVIEW_SHOWN, landPart, partBox, previewPart } from './land.mjs';
 import { waterParts } from './water.mjs';
@@ -22,6 +22,10 @@ export const errorOf = (size) => (size === LEAF ? 0 : size === PREVIEW ? PREVIEW
 // how far a building may be off its shape in a square of each size, in m, so that its roofs look the same as
 // the finer squares come in (simplified in buildings.mjs); up to COARSEST a bridge too, or it loses its struts
 export const SHAPE = { [2 * LEAF]: 0.05, [COARSEST]: 0.05, [PREVIEW]: 0.25, [OVERVIEW]: 2 };
+// The houses, most of what a preview draws, are simplified further (fromAfar): how far they may be off their shape, and the size
+// of the parts left out, in m from their middle: a pixel across where the square takes over (PREVIEW_SHOWN, half of one at OVERVIEW_SHOWN).
+// Compared with all their detail from there, 0.1% of the houses' pixels differ by more than 15 levels of 255.
+const HOUSE = { [PREVIEW]: { shape: 0.5, part: 2 }, [OVERVIEW]: { shape: 1, part: 4 } };
 
 const packed = (meshes, step, box = null) => (meshes.length ? { ...glb(meshes, step), layer: meshes.map((m) => m.name).join(' and '), box } : null);
 const landMesh = (land) => ({ name: 'land', ...land.part, extras: { layer: 'ground' } });
@@ -53,9 +57,9 @@ export function previewTile({ size, i, j, buildings, water, pieces, region, cove
     meshes.push(landMesh(preview));
     box = partBox(preview.part);
   }
-  // without their windows (facades.mjs), which are less than a pixel where the preview is drawn
-  const plain = (b) => (b.plain ? { ...b, ...b.plain, window: null, facade: null, facade2: null } : b);
-  const drawn = [...buildings.map((b) => simplified(plain(b), err, SHAPE[size])).filter(Boolean), ...pieces];
+  // the houses without their windows (`plain`, facades.mjs), which are less than a pixel where the preview is drawn
+  const far = (b) => (b.house ? fromAfar({ ...b, ...b.plain }, err, HOUSE[size].shape, HOUSE[size].part) : simplified(b, err, SHAPE[size]));
+  const drawn = [...buildings.map(far).filter(Boolean), ...pieces];
   if (drawn.length) meshes.push(buildingsMesh(drawn));
   if (wet.length) meshes.push(waterMesh(wet));
   return packed(meshes, LAND_STEP, box);

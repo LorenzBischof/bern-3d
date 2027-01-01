@@ -6,6 +6,9 @@ import { GRID, ORIGIN, cornerOf } from './grid.mjs';
 import { COVER, rgb } from './ground.mjs';
 
 const ROOF = 1;   // the kind of a roof's triangles
+// the part of its normal that is up from which a simplified house's face is its roof's (fromAfar), as a wall the simplifier
+// leaves leaning a little isn't. Of 0.05 to 0.5 the one that changed the houses' colour from afar least
+const FAR_ROOF = 0.15;
 
 // The buildings in a square's file, each made by `make`: building, or structure.
 export function readSquare(path, name, make = building) {
@@ -68,6 +71,30 @@ export function simplified(b, error, shape) {
   const within = (e) => MeshoptSimplifier.simplify(b.index, b.position, 3, 0, e, ['ErrorAbsolute', 'Prune'])[0];
   const index = within(error).length ? within(shape) : [];
   return index.length ? { ...b, index } : null;   // glb.mjs drops the corners no longer used
+}
+
+// A house in a square drawn from so far that its chimneys and dormers are less than a pixel: without its parts of up
+// to `part` m from their middle that aren't joined to the rest, the rest simplified to within `shape` m; or null where
+// nothing would be left of it within the error. Its roofs and walls are simplified as one shape and coloured afterwards, as
+// their seam would hold the simplifier back: joining them alone saves a sixth of the triangles.
+export function fromAfar(b, error, shape, part) {
+  if (!simplified(b, error, error)) return null;
+  const p = b.position, same = MeshoptSimplifier.generatePositionRemap(p, 3), joined = b.index.map((v) => same[v]);
+  const large = MeshoptSimplifier.simplifyPrune(joined, p, 3, part / MeshoptSimplifier.getScale(p, 3));
+  if (!large.length) return null;
+  // Sparse: the corners joined to others are still in `p`, and would hold it back as a seam does
+  const [index] = MeshoptSimplifier.simplify(large, p, 3, 0, shape, ['ErrorAbsolute', 'Prune', 'Sparse']);
+  // the roof's colour, and the corners of its faces as steep as a wall (a spire's)
+  let roof = [0, 0, 0, 0];
+  const steep = new Set();
+  for (let t = 0; t < joined.length; t += 3) {
+    const v = b.index[t], corners = joined.subarray(t, t + 3);
+    if (b.colour[4 * v + 3] !== 255) continue;
+    if (!roof[3]) roof = b.colour.subarray(4 * v, 4 * v + 4);
+    if (upward(p, ...corners) <= FAR_ROOF) for (const c of corners) steep.add(c);
+  }
+  const isRoof = (...corners) => +(upward(p, ...corners) > FAR_ROOF || corners.every((c) => steep.has(c)));
+  return cutPieces(p, index, b.egid, Infinity, isRoof, [[0, 0, 0, 0], roof]).get('0,0') ?? null;   // in one piece
 }
 
 // ---- the bridges and other structures ------------------------------------------------------------
