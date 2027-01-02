@@ -996,6 +996,8 @@ def build_stairs_mesh(specs, tin, box, kinds_map, kerb_down=0.05):
         if on_walk.any():
             z = z.copy()
             z[on_walk] = tin.footway(xy[on_walk])
+        if tin.platforms:   # whose stairs the scan often doesn't see
+            z = tin.platforms.down(tin.platforms.stairs, xy, z)
         return z
 
     # 1. Solve every stair WHOLE (over reach) before clipping to box

@@ -24,6 +24,7 @@ import bernstructures
 import osm
 from bernsignals import scanned
 from survey import objects as survey_objects
+from polyline import straight
 from swissdata import check_made, read_index, write_index, write_rows
 from bridges import DECKS, FOUND, LOOKS, Line, Paved
 import under_bridges
@@ -177,17 +178,6 @@ def unseen(side, found, open_at, street_at):
         for i, j in zip(np.flatnonzero(free[1:] & ~free[:-1]), np.flatnonzero(~free[1:] & free[:-1])):
             if stations[j - 1] - stations[i] >= LEAST and street[i:j].mean() <= 0.5:
                 yield straight(beside(side, stations[i:j], off) + (0, 0, height)), height
-
-
-def straight(points, within=0.04):
-    """A line without the corners that are within so many m of it, also in height (Douglas-Peucker)."""
-    if len(points) < 3:
-        return points
-    a, d = points[0], points[-1] - points[0]
-    rel = points - a
-    off = np.linalg.norm(rel - np.outer(rel @ d / (d @ d), d), axis=1) if d @ d else np.linalg.norm(rel, axis=1)
-    k = int(off.argmax())
-    return np.array([a, points[-1]]) if off[k] <= within else np.concatenate([straight(points[:k + 1], within)[:-1], straight(points[k:], within)])
 
 
 def chain(rail, points, ground):

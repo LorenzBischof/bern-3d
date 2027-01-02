@@ -136,7 +136,7 @@ class Tin:
             # platform would have no edge
             clear = lambda area: shapely.buffer(area, BEHIND + 1.1)
             wide_walks = shapely.difference(wide_walks, shapely.difference(clear(platforms.area), clear(wide_streets)))
-            wide_walks = areas_only(shapely.union_all([wide_walks, platforms.area], grid_size=SNAP))
+            wide_walks = areas_only(shapely.difference(shapely.union_all([wide_walks, platforms.area], grid_size=SNAP), platforms.ramp_area))
         self.walk_area, self.street_area = wide_walks, shapely.buffer(wide_streets, 0.02)
         streets, walks = areas_only(shapely.intersection(wide_streets, square)), areas_only(shapely.intersection(wide_walks, square))
         shapely.prepare(self.walk_area)
@@ -499,6 +499,8 @@ class Tin:
         on_street = shapely.contains_xy(self.street_area, points[:, 0], points[:, 1]) & ~on_kerb
         planes = self.street.at(points[on_street])
         heights[on_street] = np.where(np.isnan(planes), heights[on_street], planes)
+        if self.platforms:
+            heights = self.platforms.down(self.platforms.ramps, points, heights)
         return self.own_where_known(points, heights)
 
     def own_where_known(self, points, heights):
