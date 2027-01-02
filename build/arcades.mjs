@@ -31,7 +31,7 @@ const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
 
 // Whether a point [east, north] is in rings (the outer first, then holes).
-function inRings([e, n], rings) {
+export function inRings([e, n], rings) {
   let inside = false;
   for (const ring of rings) {
     for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
@@ -64,7 +64,10 @@ function toSegment([e, n], a, b) {
   return [Math.hypot(a[0] + de * t - e, a[1] + dn * t - n), t];
 }
 
-function trianglesOf(rings) {
+// Whether a point is within `reach` of a ring's line.
+export const onLine = (p, ring, reach) => ring.some((a, i) => toSegment(p, a, ring[(i + 1) % ring.length])[0] < reach);
+
+export function trianglesOf(rings) {
   const points = rings.flat();
   return ShapeUtils.triangulateShape(rings[0].map(([e, n]) => new Vector2(e, n)), rings.slice(1).map((r) => r.map(([e, n]) => new Vector2(e, n))))
     .map((t) => t.map((i) => points[i]));
@@ -357,11 +360,10 @@ export function groundUnderArcades(grounds, parts, cellars, groundAt, building) 
     return Number.isFinite(h) ? h : Infinity;
   };
   const cells = new Cells(CELL);
-  const onLine = (p, ring) => ring.some((a, i) => toSegment(p, a, ring[(i + 1) % ring.length])[0] < EDGE);
-  for (const part of parts) cells.addBox(part.box[0] - ALONG, part.box[1] - ALONG, part.box[2] + ALONG, part.box[3] + ALONG, (p) => (part.holes.some((h) => inRings(p, [h]) || onLine(p, h)) ? Infinity
+  for (const part of parts) cells.addBox(part.box[0] - ALONG, part.box[1] - ALONG, part.box[2] + ALONG, part.box[3] + ALONG, (p) => (part.holes.some((h) => inRings(p, [h]) || onLine(p, h, EDGE)) ? Infinity
     
-    : part.rings.some((r) => onLine(p, r)) ? Math.min(part.floor(p), streetAt(p, part)) : inRings(p, part.rings) ? part.floor(p) - UNDER : streetAt(p, part)));
-  for (const { ring, foot } of cellars) cells.addBox(...boxOf(ring), (p) => (inRings(p, [ring]) || onLine(p, ring) ? foot - UNDER : Infinity));
+    : part.rings.some((r) => onLine(p, r, EDGE)) ? Math.min(part.floor(p), streetAt(p, part)) : inRings(p, part.rings) ? part.floor(p) - UNDER : streetAt(p, part)));
+  for (const { ring, foot } of cellars) cells.addBox(...boxOf(ring), (p) => (inRings(p, [ring]) || onLine(p, ring, EDGE) ? foot - UNDER : Infinity));
   const lower = [];
   for (const { raw, e0, n0 } of grounds) {
     for (let c = 0; c < raw.length; c += 3) {

@@ -3,7 +3,8 @@ import test from 'node:test';
 import { MeshoptSimplifier } from 'meshoptimizer';
 import { fromAfar, simplified, structure, structurePieces } from '../build/buildings.mjs';
 import { GRID, ORIGIN } from '../build/grid.mjs';
-import { COVER, rgb } from '../build/ground.mjs';
+import { deckMarkings, deckPaintPieces, paintDecks } from '../build/deck_paint.mjs';
+import { COVER, LINES, LINE_ALPHA, rgb } from '../build/ground.mjs';
 
 await MeshoptSimplifier.ready;
 
@@ -162,4 +163,54 @@ test('from afar a spire as steep as a wall keeps the roof\'s colour', () => {
     for (const v of corners) assert.deepEqual([...far.colour.subarray(4 * v, 4 * v + 4)], spire ? roof : [0, 0, 0, 0]);
   }
   assert.equal(faces, 4);
+});
+
+test('a line on a deck is painted on it at its height, cut to it, and not on one above', () => {
+  const at = (x, y) => [x + ORIGIN[0], y + ORIGIN[1]];
+  const flat = (z) => structure(0, null, new Float64Array([0, 0, z, 20, 0, z + 1, 20, 10, z + 1, 0, 10, z]), new Uint32Array([0, 1, 2, 0, 2, 3]));
+  const line = (width) => ({ kind: 'lane', paint: 'white', height: 10.5, polygon: [[at(-5, 5), at(30, 5), at(30, 5 + width), at(-5, 5 + width)]] });
+  const pieces = (width, thin) => {
+    const found = [...deckPaintPieces(paintDecks([flat(10), flat(17)], deckMarkings([[line(width), { ...line(width), height: undefined }]])), 0.05, 1000, thin).values()].flat();
+    let area = 0;
+    for (const { position: p, normal, colour, index } of found) {
+      for (let v = 0; v < p.length; v += 3) {
+        assert.ok(Math.abs(p[v + 1] - (10 + p[v] / 20 + 0.08)) < 1e-3, 'just over the lower deck');
+        assert.ok(normal[v + 1] > 0.99 && normal[v] < 0);
+      }
+      for (let t = 0; t < index.length; t += 3) {
+        const [a, b, c] = [index[t], index[t + 1], index[t + 2]];
+        const up = (p[3 * b + 2] - p[3 * a + 2]) * (p[3 * c] - p[3 * a]) - (p[3 * b] - p[3 * a]) * (p[3 * c + 2] - p[3 * a + 2]);
+        assert.ok(up >= 0, 'faces up');
+        area += up / 2;
+      }
+      assert.equal(colour.length / 4, p.length / 3);
+    }
+    return { area, colour: found[0] && [...found[0].colour.slice(0, 4)] };
+  };
+  const wide = pieces(0.25, false);
+  assert.ok(Math.abs(wide.area - 20 * 0.25) < 1e-3, `${wide.area} m²`);
+  assert.deepEqual(wide.colour, [...rgb(COVER.Strasse_Weg), LINE_ALPHA + LINES.length]);
+  assert.deepEqual(pieces(1, false).colour, [...rgb(COVER.Markierung_weiss), 255]);
+  assert.deepEqual(pieces(0.12, true).colour, [...rgb(COVER.Strasse_Weg), LINE_ALPHA]);
+  assert.equal(pieces(0.12, false).area, 0, 'the thin ones not from afar');
+});
+
+test('a line on a hollow deck that lies over its scanned height is on its top alone', () => {
+  const at = (x, y) => [x + ORIGIN[0], y + ORIGIN[1]], index = [0, 1, 2, 0, 2, 3];
+  const layer = (z) => [0, 0, z, 20, 0, z, 20, 10, z, 0, 10, z];
+  // with its top once and twice, as the model has some
+  const hollow = (top) => structure(0, null, new Float64Array([...layer(10.3), ...layer(12.5)]), new Uint32Array([...index, ...top.map((v) => v + 4)]));
+  const line = { kind: 'lane', paint: 'white', height: 10, polygon: [[at(2, 5), at(18, 5), at(18, 5.25), at(2, 5.25)]] };
+  const [[{ position, style }], [twice]] = [index, [...index, ...index]].map((top) => paintDecks([hollow(top)], deckMarkings([[line]])));
+  assert.ok(style.length);
+  assert.equal(twice.style.length, style.length);
+  for (let v = 1; v < position.length; v += 3) assert.ok(Math.abs(position[v] - 12.5) < 1e-3);
+  // where the upper one ends the lower one has it
+  const short = structure(0, null, new Float64Array([...layer(10), 0, 0, 12, 15, 0, 12, 15, 10, 12, 0, 10, 12]), new Uint32Array([...index, ...index.map((v) => v + 4)]));
+  const [both] = paintDecks([short], deckMarkings([[line]])), lengths = { 10: 0, 12: 0 };
+  for (let t = 0; t < both.index.length; t += 3) {
+    const [a, b, c] = both.index.slice(t, t + 3).map((i) => both.position.slice(3 * i, 3 * i + 3));
+    lengths[Math.round(a[1])] += Math.abs((b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0])) / 2 / 0.25;
+  }
+  assert.ok(Math.abs(lengths[10] - 3) < 1e-3 && Math.abs(lengths[12] - 13) < 1e-3, JSON.stringify(lengths));
 });

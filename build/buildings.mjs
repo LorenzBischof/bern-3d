@@ -258,25 +258,37 @@ export function structurePieces(s, error, size) {
     [[0, 0, 0, 0], [...s.deck, 255]]);
 }
 
+// The triangles of a structure's decks: what faces up and is no bar.
+export function deckTops(s) {
+  const p = s.position, tops = [], sides = [...s.solid, ...s.sheet, ...s.sheet.toReversed()];
+  for (let t = 0; t < sides.length; t += 3) if (upward(p, ...sides.slice(t, t + 3)) > UP) tops.push(...sides.slice(t, t + 3));
+  const bars = narrow(p, tops), decks = [];
+  for (let t = 0; t < tops.length; t += 3) if (!bars.has(tops[t])) decks.push(tops.slice(t, t + 3));
+  return decks;
+}
+
 // Barriers use one colour per object. Keep the resolved geometry and cut its triangles at
 // tile boundaries, so a long fence has local culling bounds and is visible in partial builds.
 export function barrierPieces(barrier, size) {
   return cutPieces(barrier.position, barrier.index, barrier.egid, size, () => 0, [barrier.colour.subarray(0, 4)]);
 }
 
-function cutPieces(p, tris, egid, size, faceStyle, colours) {
+// Triangles cut along the borders of the squares of `size` m, each in the one of `colours` whose number faceStyle(its corners)
+// gives: {"i,j": piece}. With `normals` of the corners `p`, where the corners of a triangle have the same one, the pieces have theirs.
+export function cutPieces(p, tris, egid, size, faceStyle, colours, normals = null) {
   const pieces = new Map(), cut = squareCutter(p, size);
   for (let t = 0; t < tris.length; t += 3) {
     const style = faceStyle(tris[t], tris[t + 1], tris[t + 2]);
     for (const [square, corners] of cut.triangle(tris[t], tris[t + 1], tris[t + 2])) {
-      if (!pieces.has(square)) pieces.set(square, { egid, ids: new Map(), position: [], colour: [], index: [] });
+      if (!pieces.has(square)) pieces.set(square, { egid, ids: new Map(), position: [], normal: [], colour: [], index: [] });
       const piece = pieces.get(square);
       const ids = corners.map((i) => {
-        const id = 2 * i + style;
+        const id = colours.length * i + style;
         if (!piece.ids.has(id)) {
           piece.ids.set(id, piece.ids.size);
           piece.position.push(...cut.corner(i));
           piece.colour.push(...colours[style]);
+          if (normals) piece.normal.push(...normals.slice(3 * tris[t], 3 * tris[t] + 3));
         }
         return piece.ids.get(id);
       });
@@ -291,7 +303,7 @@ function cutPieces(p, tris, egid, size, faceStyle, colours) {
       for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], q[k]); max[k] = Math.max(max[k], q[k]); }
     }
     pieces.set(square, { egid: piece.egid, position: new Float32Array(piece.position), colour: new Uint8Array(piece.colour),
-      index: new Uint32Array(piece.index), min, max });
+      index: new Uint32Array(piece.index), min, max, ...(normals && { normal: new Float32Array(piece.normal) }) });
   }
   return pieces;
 }

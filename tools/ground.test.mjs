@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MeshoptSimplifier } from 'meshoptimizer';
 import { ORIGIN } from '../build/grid.mjs';
-import { COVER, LINES, PAINT_FAR, SURFACE, finishGround, groundPart, rgb } from '../build/ground.mjs';
+import { COVER, LINES, PAINT_FAR, SURFACE, checkCrossings, finishGround, groundPart, rgb } from '../build/ground.mjs';
 
 const KINDS = ['Strasse_Weg', 'Trottoir', 'Fussgaengerstreifen'], KERB = 0.12, STEPS = 50, AT = 24;   // 20 m apart; the kerb at the 24th
 
@@ -142,4 +142,20 @@ test('3D stairs keep flat tread and vertical riser normals in leaf tiles and wel
   const coarse = groundPart(g, all(g), 0.5);
   assert.ok(coarse.index.length / 3 < leaf.index.length / 3 * 0.6,
     `coarse stair kept ${coarse.index.length / 3} of ${leaf.index.length / 3} triangles`);
+});
+
+test('a marking that the ground lacks stops the build, but not one that is joined to another of its paint', () => {
+  const e0 = 0, n0 = 0, at = ([x, y]) => [x + ORIGIN[0], y + ORIGIN[1]], box = (x0, x1, y0, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+  const mark = (ring, paint = 'white') => ({ label: 'mark', paint, outlines: [[ring.map(at)]] });
+  // the ground has the outline round two lines side by side, the shorter of which has none of its corners there
+  const ground = { e0, n0, raw: Int32Array.from(box(10, 50, 10, 10.5).flatMap(([x, y]) => [x * 1000, y * 1000, 0])), tris: Uint32Array.of(0, 1, 2, 0, 2, 3), cover: Uint8Array.of(0, 0) };
+  const check = (...markings) => () => checkCrossings(() => ({ crossings: [], markings }), [ground], ['Markierung_weiss']);
+  const long = mark(box(10, 50, 10, 10.5)), inner = box(20, 30, 10.1, 10.5);
+  assert.doesNotThrow(check(long, mark(inner)));
+  assert.throws(check(long, mark(inner, 'yellow')), /1 crossings and markings/);
+  assert.throws(check(long, mark(box(20, 30, 20, 20.2))), /1 crossings and markings/);
+  // two that the ground lacks don't vouch for each other
+  assert.throws(check(long, mark(box(20, 30, 20, 20.2)), mark(box(30, 40, 20, 20.2))), /2 crossings and markings/);
+  // the middles of both are in the next square
+  assert.throws(check(mark(box(980, 1200, 20, 20.5)), mark(box(990, 1100, 20, 20.5))), /2 crossings and markings/);
 });

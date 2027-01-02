@@ -33,11 +33,12 @@ import { gzipSync } from 'node:zlib';
 import { MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
 import { CLEAN, barrierPieces, readSquare, structure, structurePieces } from './buildings.mjs';
 import { COARSEST, LEAF, SHAPE, cityTile, errorOf, landTile, previewTile, standInTile } from './content.mjs';
-import { PAINTED, SKIRT, checkCrossings, coverIndex, finishGround, paintedAreas, readGround } from './ground.mjs';
+import { PAINTED, PAINT_FAR, SKIRT, checkCrossings, coverIndex, finishGround, paintedAreas, readGround } from './ground.mjs';
 import { LAND_LEAF, OVERVIEW, OVERVIEW_ERROR, PREVIEW, PREVIEW_ERROR, readRegion } from './land.mjs';
 import { WATER_KINDS, prepareWater } from './water.mjs';
 import { prepareBridges } from './bridges.mjs';
 import { GRID, ORIGIN, inSquares, squareOf } from './grid.mjs';
+import { deckMarkings, deckPaintPieces, paintDecks } from './deck_paint.mjs';
 import { cutFronts, cutSolids, parkTunnels, prepareTunnels, railsInTubes, transitInTubes } from './tunnels.mjs';
 import { drawnTwice } from './duplicates.mjs';
 import { bedsOverDecks, bedsOverGround, readRails } from './rails.mjs';
@@ -150,6 +151,16 @@ async function build(tilesDir, out, cache, layers) {
     }
     return levels.get(size).get(`${i},${j}`) ?? [];
   };
+  // the paint on their decks (deck_paint.mjs), for each size of square as well; what is drawn from PAINT_FAR on has no thin lines
+  const markingsDir = join(tilesDir, 'markings');
+  const decks = paintDecks(structures, deckMarkings(existsSync(markingsDir)
+    ? readdirSync(markingsDir).sort().map((f) => JSON.parse(readFileSync(join(markingsDir, f), 'utf8'))) : []));
+  console.log(`markings: ${decks.length} decks painted`);
+  const deckPaint = new Map();
+  const paintIn = (size, i, j) => {
+    if (!deckPaint.has(size)) deckPaint.set(size, deckPaintPieces(decks, size === LEAF ? CLEAN : SHAPE[size], size, errorOf(size) < PAINT_FAR));
+    return deckPaint.get(size).get(`${i},${j}`) ?? [];
+  };
   // the leaves the structures' triangles are in are leaves of the city too
   structuresIn(LEAF, 0, 0);
   for (const key of levels.get(LEAF).keys()) {
@@ -163,7 +174,7 @@ async function build(tilesDir, out, cache, layers) {
     return ground;
   });
   const painted = paintedAreas(tilesDir);
-  checkCrossings(painted, grounds);
+  checkCrossings(painted, grounds, index.ground.kinds);
   const bridges = prepareBridges(grounds, structures, index.ground.kinds);
   console.log(`bridges: ${bridges.abutments} abutment segments, ${bridges.splitTris} split triangles, ${bridges.adjustedVerts} approach and ${bridges.clampedVerts} under-deck vertices adjusted`);
   // the tunnels' mouths: the ground cut out of them, and their portals and tubes as buildings
@@ -288,15 +299,16 @@ async function build(tilesDir, out, cache, layers) {
       }
     }
     const pieces = size <= COARSEST || size === PREVIEW || size === OVERVIEW ? structuresIn(size, i, j) : [];
+    const paint = size <= COARSEST ? paintIn(size, i, j) : [];
     if (!buildings.length && !ground.size && !water.size && !pieces.length && !sculptures.length && !children.length) return null;
     const error = errorOf(size);
     // the content: made from what is in the square, or the stand-in from the land's heights
     const madeFrom = size <= COARSEST
-      ? ['city', size, i, j, buildings.map(digestOf), parts(ground), parts(water), pieces.map(digestOf), sculptures.map((sc) => digestOf(sc.file))]
+      ? ['city', size, i, j, buildings.map(digestOf), parts(ground), parts(water), pieces.map(digestOf), paint.map(digestOf), sculptures.map((sc) => digestOf(sc.file))]
       : size === PREVIEW || size === OVERVIEW
         ? ['preview', size, i, j, buildings.map(digestOf), parts(water), pieces.map(digestOf), landKey, index.ground.kinds, index.ground.materials, coverKey(size, i, j)]
         : ['stand-in', size, i, j, landKey];
-    const inputs = { size, buildings, ground, water, pieces, sculptures };
+    const inputs = { size, buildings, ground, water, pieces, paint, sculptures };
     const toWorker = JOBS > 1 && size <= COARSEST;
     const key = toWorker && cache.key(madeFrom);
     const content = toWorker ? cache.find(key, out) : cache.tile(madeFrom, out, () => (size <= COARSEST ? cityTile(inputs)
