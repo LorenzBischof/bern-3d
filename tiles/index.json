@@ -1,7 +1,7 @@
 {
  "arcades": {
   "sources": {
-   "Cadastral survey (the arcades' outlines, the houses, the pillars)": {
+   "Cadastral survey (the arcades' and passages' outlines, the houses, the pillars)": {
     "url": "https://geofiles.be.ch/geoportal/pub/download/MOPUBE/mopube.gpkg.zip",
     "licence": "Amtliche Vermessung vereinfacht © Amt für Geoinformation des Kantons Bern. Free use, private and commercial, and reproduction with the source named; whoever gets it is bound by the same terms. https://geofiles.be.ch/internet/geo/geodaten/agi-dv-nutzungsbedingungen-de.pdf (2026-01-20)"
    },
@@ -16,7 +16,7 @@
   },
   "beside": "2598-1195 to 2601-1196",
   "squares": {
-   "all": {"parts": 520, "cellars": 348, "openings": 1495, "measured": 996, "floors": 366, "pillars": 1280}
+   "all": {"parts": 628, "cellars": 348, "openings": 1901, "measured": 1223, "floors": 430, "pillars": 1375}
   }
  },
  "bridges": {

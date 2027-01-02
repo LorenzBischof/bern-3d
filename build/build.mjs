@@ -197,11 +197,11 @@ async function build(tilesDir, out, cache, layers) {
     const facts = JSON.parse(readFileSync(join(tilesDir, 'made', 'facades', name), 'utf8'));
     for (const [egid, entry] of Object.entries(facts.buildings)) register.set(+egid, entry);
   }
-  // with the arcades and the cellars' doors (source/arcades.py)
+  // with the arcades, the passages and the cellars' doors (source/arcades.py)
   const arcades = readArcades(JSON.parse(readFileSync(join(tilesDir, 'arcades.json'), 'utf8')), ORIGIN);
   const windowed = addWindows(buildings.filter((b) => !twice.worse.has(b)), register,
     { grounds, kinds: index.ground.kinds, arcades });
-  console.log(`windows: on ${windowed.walls} walls of ${windowed.buildings} buildings; ${windowed.arcades} houses' parts of arcades and `
+  console.log(`windows: on ${windowed.walls} walls of ${windowed.buildings} buildings; ${windowed.arcades} houses' parts of arcades and passages and `
     + `${windowed.cellars} cellars' doors built, ${windowed.lowered} ground corners lowered and ${windowed.cut} triangles cut under them`);
   // the ground kept under the tracks' beds
   console.log(`rails: ${bedsOverGround(grounds, rails)} ground corners lowered under the tracks' beds`);

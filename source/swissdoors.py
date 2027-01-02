@@ -12,7 +12,7 @@ for Switzerland, about 140 MB zipped) has each address's entrance point with its
 the federal register (GWR) defines it as the entrance's reference point, which can lie inside the
 outline. A door is placed on the building's wall nearest to that point, within REACH, of those that come down to the ground, where one
 wall is clearly the nearest (the next more than AMBIGUOUS further) and the whole door fits on it;
-two doors of a building at least a door's width apart. Under an arcade (tiles/arcades.json, arcades.py) that is the wall behind it, where the
+two doors of a building at least a door's width apart. Under an arcade or in a passage (tiles/arcades.json, arcades.py) that is the wall behind it, where the
 directory has the old town's entrances, and not the open front. It starts at the ground in front of it or
 the wall's foot, whichever is higher. Its size (1.06 m by 2.15 m), how far it stands out of the
 wall (a few cm, so that it isn't lost in the wall) and its colours are a likeness, the same
