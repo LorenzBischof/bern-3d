@@ -276,6 +276,217 @@ export function barrierPieces(barrier, size) {
   return cutPieces(barrier.position, barrier.index, barrier.egid, size, () => 0, [barrier.colour.subarray(0, 4)]);
 }
 
+// ---- bounded simplification (barriers) -----------------------------------------------------------
+
+// Squared distance from point (px, py, pz) to triangle (a, b, c) (Ericson, Real-Time Collision Detection).
+function pointTriangleDistSq(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz) {
+  const abx = bx - ax, aby = by - ay, abz = bz - az;
+  const acx = cx - ax, acy = cy - ay, acz = cz - az;
+  const apx = px - ax, apy = py - ay, apz = pz - az;
+  const d1 = abx * apx + aby * apy + abz * apz, d2 = acx * apx + acy * apy + acz * apz;
+  if (d1 <= 0 && d2 <= 0) return apx * apx + apy * apy + apz * apz;
+  const bpx = px - bx, bpy = py - by, bpz = pz - bz;
+  const d3 = abx * bpx + aby * bpy + abz * bpz, d4 = acx * bpx + acy * bpy + acz * bpz;
+  if (d3 >= 0 && d4 <= d3) return bpx * bpx + bpy * bpy + bpz * bpz;
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+    const v = d1 / (d1 - d3);
+    return (px - ax - v * abx) ** 2 + (py - ay - v * aby) ** 2 + (pz - az - v * abz) ** 2;
+  }
+  const cpx = px - cx, cpy = py - cy, cpz = pz - cz;
+  const d5 = abx * cpx + aby * cpy + abz * cpz, d6 = acx * cpx + acy * cpy + acz * cpz;
+  if (d6 >= 0 && d5 <= d6) return cpx * cpx + cpy * cpy + cpz * cpz;
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+    const w = d2 / (d2 - d6);
+    return (px - ax - w * acx) ** 2 + (py - ay - w * acy) ** 2 + (pz - az - w * acz) ** 2;
+  }
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+    const w = (d4 - d3) / (d4 - d3 + d5 - d6);
+    return (px - bx - w * (cx - bx)) ** 2 + (py - by - w * (cy - by)) ** 2 + (pz - bz - w * (cz - bz)) ** 2;
+  }
+  const denom = 1 / (va + vb + vc), v = vb * denom, w = vc * denom;
+  return (px - ax - abx * v - acx * w) ** 2 + (py - ay - aby * v - acy * w) ** 2 + (pz - az - abz * v - acz * w) ** 2;
+}
+
+function buildBVH(p, idx) {
+  const nt = idx.length / 3, order = new Uint32Array(nt);
+  const loX = new Float32Array(nt), loY = new Float32Array(nt), loZ = new Float32Array(nt);
+  const hiX = new Float32Array(nt), hiY = new Float32Array(nt), hiZ = new Float32Array(nt);
+  const cX = new Float32Array(nt), cY = new Float32Array(nt), cZ = new Float32Array(nt);
+  for (let t = 0; t < nt; t++) {
+    order[t] = t;
+    const a = 3 * idx[3 * t], b = 3 * idx[3 * t + 1], c = 3 * idx[3 * t + 2];
+    loX[t] = Math.min(p[a], p[b], p[c]); hiX[t] = Math.max(p[a], p[b], p[c]); cX[t] = 0.5 * (loX[t] + hiX[t]);
+    loY[t] = Math.min(p[a + 1], p[b + 1], p[c + 1]); hiY[t] = Math.max(p[a + 1], p[b + 1], p[c + 1]); cY[t] = 0.5 * (loY[t] + hiY[t]);
+    loZ[t] = Math.min(p[a + 2], p[b + 2], p[c + 2]); hiZ[t] = Math.max(p[a + 2], p[b + 2], p[c + 2]); cZ[t] = 0.5 * (loZ[t] + hiZ[t]);
+  }
+  const nodes = [];
+  const make = (start, end) => {
+    const id = nodes.length;
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+    for (let i = start; i < end; i++) {
+      const t = order[i];
+      if (loX[t] < x0) x0 = loX[t]; if (hiX[t] > x1) x1 = hiX[t];
+      if (loY[t] < y0) y0 = loY[t]; if (hiY[t] > y1) y1 = hiY[t];
+      if (loZ[t] < z0) z0 = loZ[t]; if (hiZ[t] > z1) z1 = hiZ[t];
+    }
+    if (end - start <= 8) { nodes.push({ x0, y0, z0, x1, y1, z1, start, end, left: -1, right: -1 }); return id; }
+    const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
+    const midArr = dx >= dy && dx >= dz ? cX : dy >= dz ? cY : cZ;
+    const split = dx >= dy && dx >= dz ? 0.5 * (x0 + x1) : dy >= dz ? 0.5 * (y0 + y1) : 0.5 * (z0 + z1);
+    let i = start, j = end - 1;
+    while (i <= j) {
+      if (midArr[order[i]] < split) i++;
+      else { const tmp = order[i]; order[i] = order[j]; order[j] = tmp; j--; }
+    }
+    const mid = i === start || i === end ? (start + end) >> 1 : i;
+    const node = { x0, y0, z0, x1, y1, z1, start: 0, end: 0, left: -1, right: -1 };
+    nodes.push(node);
+    node.left = make(start, mid);
+    node.right = make(mid, end);
+    return id;
+  };
+  if (nt > 0) make(0, nt);
+  return { nodes, order, p, idx };
+}
+
+function boxDistSq(px, py, pz, n) {
+  let d = 0;
+  if (px < n.x0) d += (n.x0 - px) ** 2; else if (px > n.x1) d += (px - n.x1) ** 2;
+  if (py < n.y0) d += (n.y0 - py) ** 2; else if (py > n.y1) d += (py - n.y1) ** 2;
+  if (pz < n.z0) d += (n.z0 - pz) ** 2; else if (pz > n.z1) d += (pz - n.z1) ** 2;
+  return d;
+}
+
+function withinDistSq(px, py, pz, bvh, limitSq) {
+  const { nodes, order, p, idx } = bvh;
+  const stack = [0];
+  while (stack.length) {
+    const n = nodes[stack.pop()];
+    if (boxDistSq(px, py, pz, n) > limitSq) continue;
+    if (n.left === -1) {
+      for (let i = n.start; i < n.end; i++) {
+        const t = order[i], a = 3 * idx[3 * t], b = 3 * idx[3 * t + 1], c = 3 * idx[3 * t + 2];
+        if (pointTriangleDistSq(px, py, pz, p[a], p[a + 1], p[a + 2], p[b], p[b + 1], p[b + 2], p[c], p[c + 1], p[c + 2]) <= limitSq) return true;
+      }
+    } else {
+      const dl = boxDistSq(px, py, pz, nodes[n.left]), dr = boxDistSq(px, py, pz, nodes[n.right]);
+      if (dl < dr) {
+        if (dr <= limitSq) stack.push(n.right);
+        if (dl <= limitSq) stack.push(n.left);
+      } else {
+        if (dl <= limitSq) stack.push(n.left);
+        if (dr <= limitSq) stack.push(n.right);
+      }
+    }
+  }
+  return false;
+}
+
+function triangleArea(p, a, b, c) {
+  const ux = p[3 * b] - p[3 * a], uy = p[3 * b + 1] - p[3 * a + 1], uz = p[3 * b + 2] - p[3 * a + 2];
+  const vx = p[3 * c] - p[3 * a], vy = p[3 * c + 1] - p[3 * a + 1], vz = p[3 * c + 2] - p[3 * a + 2];
+  return 0.5 * Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+}
+
+const triKey = (a, b, c) => (a < b && a < c ? `${a},${b},${c}` : b < c ? `${b},${c},${a}` : `${c},${a},${b}`);
+
+// Checks that `simpIdx` stays within `maxError` m of `origIdx` at the corners, edge midpoints and
+// centroid of every changed triangle (both ways) and changes total area by at most `maxAreaFrac`.
+// meshoptimizer's quadric error isn't a strict bound on open-bottom walls or long thin fence rails:
+// without this check, 1 cm cleanup tears walls by metres and loses tens of m² of fence rails.
+export function withinSurfaceBound(p, origIdx, simpIdx, maxError, maxAreaFrac) {
+  if (!simpIdx.length) return false;
+  let areaOrig = 0, areaSimp = 0;
+  const origSet = new Set();
+  for (let t = 0; t < origIdx.length; t += 3) {
+    origSet.add(triKey(origIdx[t], origIdx[t + 1], origIdx[t + 2]));
+    areaOrig += triangleArea(p, origIdx[t], origIdx[t + 1], origIdx[t + 2]);
+  }
+  const changedSimp = [], simpSet = new Set();
+  for (let t = 0; t < simpIdx.length; t += 3) {
+    const a = simpIdx[t], b = simpIdx[t + 1], c = simpIdx[t + 2], k = triKey(a, b, c);
+    simpSet.add(k);
+    areaSimp += triangleArea(p, a, b, c);
+    if (!origSet.has(k)) changedSimp.push(a, b, c);
+  }
+  if (areaOrig > 0 && Math.abs(areaOrig - areaSimp) > maxAreaFrac * areaOrig) return false;
+  const changedOrig = [];
+  for (let t = 0; t < origIdx.length; t += 3) {
+    const a = origIdx[t], b = origIdx[t + 1], c = origIdx[t + 2];
+    if (!simpSet.has(triKey(a, b, c))) changedOrig.push(a, b, c);
+  }
+  const limitSq = maxError * maxError;
+  const covered = (tris, target) => {
+    if (!tris.length) return true;
+    const bvh = buildBVH(p, target);
+    for (let t = 0; t < tris.length; t += 3) {
+      const a = 3 * tris[t], b = 3 * tris[t + 1], c = 3 * tris[t + 2];
+      const pts = [
+        [p[a], p[a + 1], p[a + 2]], [p[b], p[b + 1], p[b + 2]], [p[c], p[c + 1], p[c + 2]],
+        [0.5 * (p[a] + p[b]), 0.5 * (p[a + 1] + p[b + 1]), 0.5 * (p[a + 2] + p[b + 2])],
+        [0.5 * (p[b] + p[c]), 0.5 * (p[b + 1] + p[c + 1]), 0.5 * (p[b + 2] + p[c + 2])],
+        [0.5 * (p[c] + p[a]), 0.5 * (p[c + 1] + p[a + 1]), 0.5 * (p[c + 2] + p[a + 2])],
+        [(p[a] + p[b] + p[c]) / 3, (p[a + 1] + p[b + 1] + p[c + 1]) / 3, (p[a + 2] + p[b + 2] + p[c + 2]) / 3],
+      ];
+      for (const [x, y, z] of pts) if (!withinDistSq(x, y, z, bvh, limitSq)) return false;
+    }
+    return true;
+  };
+  return covered(changedSimp, origIdx) && covered(changedOrig, simpIdx);
+}
+
+const EMPTY_ATTRS = new Float32Array(0);
+// Locks vertices lying on a `size` m tile grid line so pieces cut at a leaf border stay joined.
+function gridBorderLock(p, size) {
+  const ox = ORIGIN[0] - GRID[0], oz = ORIGIN[1] - GRID[1];
+  const onLine = (v) => { const r = ((v % size) + size) % size; return r < 2e-3 || size - r < 2e-3; };
+  const lock = new Uint8Array(p.length / 3);
+  for (let i = 0; i < lock.length; i++) if (onLine(p[3 * i] + ox) || onLine(-p[3 * i + 2] + oz)) lock[i] = 1;
+  return lock;
+}
+
+// First tolerance in `steps` whose simplified mesh passes `withinSurfaceBound`, or null.
+function boundedSimplify(b, steps, maxError, maxAreaFrac, simplify) {
+  for (const step of steps) {
+    const index = simplify(step);
+    if (index.length < b.index.length && withinSurfaceBound(b.position, b.index, index, maxError, maxAreaFrac)) {
+      return { ...b, index };
+    }
+  }
+  return null;
+}
+
+// Cleans a 250 m barrier piece to within CLEAN, keeping it as-is when every step exceeds the bound.
+export function cleanBarrier(b, size) {
+  const lock = gridBorderLock(b.position, size);
+  const simplify = (e) => MeshoptSimplifier.simplifyWithAttributes(b.index, b.position, 3, EMPTY_ATTRS, 0, [], lock, 0, e, ['ErrorAbsolute'])[0];
+  return boundedSimplify(b, [CLEAN, CLEAN / 2, CLEAN / 5], CLEAN, 0.01, simplify) ?? b;
+}
+
+// A barrier in a 500 m or 1 km square: barriers have no sloped roofs whose brightness shifts, so
+// they try tolerances up to `error` while staying within `error` m and 5% area, locking vertices on
+// `size` m leaf borders so adjacent pieces stay joined; otherwise falls back to `shape` (unbounded,
+// as other objects do).
+export function simplifiedBarrier(b, error, shape, size) {
+  if (!simplified(b, error, error)) return null;
+  const lock = gridBorderLock(b.position, size);
+  const run = (e, ...flags) => MeshoptSimplifier.simplifyWithAttributes(b.index, b.position, 3, EMPTY_ATTRS, 0, [], lock, 0, e, ['ErrorAbsolute', ...flags])[0];
+  // 'Prune' takes out small parts with their locked corners too, and their other halves across the border would end there
+  const border = [...new Set(b.index)].filter((v) => lock[v]);
+  const within = (e) => {
+    const index = run(e, 'Prune'), kept = new Set(index);
+    return border.every((v) => kept.has(v)) ? index : run(e);
+  };
+  const steps = [error, 0.25, 0.15, 0.1].filter((e, i) => !i || e < error);
+  const found = boundedSimplify(b, steps, error, 0.05, within);
+  if (found) return found;
+  const fallback = within(shape);
+  return fallback.length ? { ...b, index: fallback } : null;
+}
+
 // Triangles cut along the borders of the squares of `size` m, each in the one of `colours` whose number styleOf(its place in `tris`)
 // gives: {"i,j": piece}. With `normals` of the corners `p`, where the corners of a triangle have the same one, the pieces have theirs.
 export function cutPieces(p, tris, egid, size, styleOf, colours, normals = null) {

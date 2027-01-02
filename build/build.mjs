@@ -7,7 +7,8 @@
 //   node build/build.mjs tiles OUT
 //   node build/build.mjs tiles OUT --area=2601-1199,2601-1200   # only these squares of 1 km
 //
-// A quadtree on the LV95 grid: leaves of LEAF m with every building whole, and above them squares
+// A quadtree on the LV95 grid: leaves of LEAF m with every building whole (structures and barriers
+// cleaned to CLEAN), and above them squares
 // twice the size up to COARSEST, each building simplified (meshoptimizer) to within SHAPE m, closer
 // than the square's error in metres, small ones left out once they are within that. Larger squares hold only the bare
 // ground from the land's coarse grid, under the city's squares, as a stand-in the viewer shows
@@ -132,6 +133,7 @@ async function build(tilesDir, out, cache, layers) {
         const [i, j] = square.split(',').map(Number);
         const e = GRID[0] - ORIGIN[0] + (i + 0.5) * LEAF, n = GRID[1] - ORIGIN[1] + (j + 0.5) * LEAF;
         if (!inArea(squareOf([e, n]))) continue;
+        piece.barrier = true;
         leafOf(e, n).buildings.push(piece);
         barriers.push(piece);
       }

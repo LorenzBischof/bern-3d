@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MeshoptSimplifier } from 'meshoptimizer';
-import { fromAfar, simplified, structure, structurePieces } from '../build/buildings.mjs';
+import { barrierPieces, cleanBarrier, fromAfar, simplified, simplifiedBarrier, structure, structurePieces, withinSurfaceBound } from '../build/buildings.mjs';
 import { GRID, ORIGIN } from '../build/grid.mjs';
 import { deckMarkings, deckPaintPieces, paintDecks } from '../build/deck_paint.mjs';
 import { COVER, LINES, LINE_ALPHA, rgb } from '../build/ground.mjs';
@@ -213,4 +213,105 @@ test('a line on a hollow deck that lies over its scanned height is on its top al
     lengths[Math.round(a[1])] += Math.abs((b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0])) / 2 / 0.25;
   }
   assert.ok(Math.abs(lengths[10] - 3) < 1e-3 && Math.abs(lengths[12] - 13) < 1e-3, JSON.stringify(lengths));
+});
+
+// An open-bottom wall `n` segments of 2 m long, `thick` m wide and `height` m high, starting at `x0`
+// along `z(i)` (default straight at -10).
+function segmentedWall(n, { x0 = 10, thick = 0.25, height = 1, z = () => -10 } = {}) {
+  const position = [], index = [];
+  const ring = (y) => {
+    const start = position.length / 3;
+    for (let i = 0; i <= n; i++) position.push(x0 + 2 * i, y, z(i));
+    for (let i = n; i >= 0; i--) position.push(x0 + 2 * i, y, z(i) - thick);
+    return start;
+  };
+  const lo = ring(0), hi = ring(height), m = 2 * (n + 1);
+  for (let i = 0; i < m; i++) {
+    const j = (i + 1) % m;
+    index.push(lo + i, lo + j, hi + j, lo + i, hi + j, hi + i);
+  }
+  for (let i = 0; i < n; i++) {
+    const a = hi + i, b = hi + i + 1, c = hi + m - 2 - i, d = hi + m - 1 - i;
+    index.push(a, b, c, a, c, d);
+  }
+  return { egid: 0, position: new Float32Array(position), colour: new Uint8Array(4 * (position.length / 3)).fill(140), index: new Uint32Array(index) };
+}
+
+test('cleanBarrier removes redundant collinear segments while staying within 1 cm and keeping tile-border vertices', () => {
+  const border = 250;
+  const pieces = [...barrierPieces(segmentedWall(20, { x0: border - 20 }), 250).values()];
+  assert.equal(pieces.length, 2);
+  for (const piece of pieces) {
+    const cleaned = cleanBarrier(piece, 250);
+    assert.ok(cleaned.index.length < piece.index.length / 2, `${cleaned.index.length / 3} of ${piece.index.length / 3} tris`);
+    assert.ok(withinSurfaceBound(piece.position, piece.index, cleaned.index, 0.01, 0.01));
+    const kept = new Set(cleaned.index);
+    for (let i = 0; i < piece.position.length / 3; i++) {
+      if (Math.abs(piece.position[3 * i] - border) < 1e-3) assert.ok(kept.has(i), 'border vertex was collapsed');
+    }
+  }
+});
+
+test('withinSurfaceBound rejects a shortened end and a triangle bridging across space', () => {
+  const wall = segmentedWall(5, { x0: 0 });
+  const shorter = wall.index.filter((_, i) => {
+    const t = i - (i % 3);
+    return [0, 1, 2].every((k) => wall.position[3 * wall.index[t + k]] <= 8.01);
+  });
+  assert.equal(withinSurfaceBound(wall.position, wall.index, shorter, 0.01, 0.5), false);
+  // a bent wall with a triangle bridging across the corner (1 m off the surface)
+  const bent = segmentedWall(4, { x0: 0, z: (i) => -10 - (i > 2 ? 2 * (i - 2) : 0) });
+  const bridged = Uint32Array.from([...bent.index, 0, 4, 14]);
+  assert.equal(withinSurfaceBound(bent.position, bent.index, bridged, 0.05, 0.5), false);
+});
+
+test('simplifiedBarrier simplifies gently curved walls further than 5 cm while staying within the surface bound', () => {
+  const wall = segmentedWall(20, { thick: 0.5, height: 1.5, z: (i) => -10 + 0.1 * Math.sin(i / 20 * Math.PI * 2) });
+  const at5 = simplified(wall, 0.25, 0.05);
+  const at25 = simplifiedBarrier(wall, 0.25, 0.05, 250);
+  assert.ok(at25 && at25.index.length < at5.index.length, `${at25?.index.length / 3} vs ${at5.index.length / 3} tris`);
+  assert.ok(withinSurfaceBound(wall.position, wall.index, at25.index, 0.25, 0.05));
+});
+
+test('simplifiedBarrier keeps 250 m border vertices joined across pieces in 500 m and 1 km squares', () => {
+  const border = 250;
+  const wall = segmentedWall(20, { x0: border - 20, thick: 0.5, height: 1.5, z: (i) => -10 + 0.1 * Math.sin(i / 20 * Math.PI * 2) });
+  const pieces = [...barrierPieces(wall, 250).values()];
+  assert.equal(pieces.length, 2);
+  for (const error of [0.25, 0.5]) {
+    const borderPoints = pieces.map((piece) => {
+      const out = simplifiedBarrier(piece, error, 0.05, 250);
+      assert.ok(out);
+      const kept = new Set(out.index);
+      const pts = [];
+      for (let i = 0; i < piece.position.length / 3; i++) {
+        if (Math.abs(piece.position[3 * i] - border) < 1e-3) {
+          assert.ok(kept.has(i), `border vertex lost at error ${error}`);
+          pts.push(`${piece.position[3 * i].toFixed(3)},${piece.position[3 * i + 1].toFixed(3)},${piece.position[3 * i + 2].toFixed(3)}`);
+        }
+      }
+      return pts.sort();
+    });
+    assert.deepEqual(borderPoints[0], borderPoints[1]);
+  }
+});
+
+test('simplifiedBarrier keeps a short end of a rail at a 250 m border beside a wall', () => {
+  const wall = segmentedWall(20, { x0: 230, thick: 0.5, height: 1.5 }), rail = segmentedWall(1, { x0: 249.9, thick: 0.08, height: 0.08, z: () => -9.87 });
+  const both = { ...wall, position: new Float32Array([...wall.position, ...rail.position]), colour: new Uint8Array([...wall.colour, ...rail.colour]),
+    index: new Uint32Array([...wall.index, ...rail.index.map((v) => v + wall.position.length / 3)]) };
+  for (const error of [0.25, 0.5]) for (const piece of barrierPieces(both, 250).values()) {
+    const kept = new Set(simplifiedBarrier(piece, error, 0.05, 250).index);
+    for (const v of new Set(piece.index)) if (Math.abs(piece.position[3 * v] - 250) < 1e-3) assert.ok(kept.has(v), `border vertex lost at error ${error}`);
+  }
+});
+
+test('simplifiedBarrier drops tiny barriers and falls back to shape when looser steps exceed the bound', () => {
+  const tiny = segmentedWall(1, { x0: 10, thick: 0.05, height: 0.05 });
+  assert.equal(simplifiedBarrier(tiny, 0.25, 0.05, 250), null);
+  // a thin zigzag wall collapses past 5% area at 10..25 cm and falls back to 5 cm
+  const zigzag = segmentedWall(6, { x0: 10, thick: 0.08, height: 0.5, z: (i) => -10 + (i % 2 ? 0.25 : 0) });
+  const at10 = simplified(zigzag, 0.25, 0.1);
+  assert.ok(at10.index.length < zigzag.index.length && !withinSurfaceBound(zigzag.position, zigzag.index, at10.index, 0.25, 0.05));
+  assert.deepEqual(simplifiedBarrier(zigzag, 0.25, 0.05, 250).index, simplified(zigzag, 0.25, 0.05).index);
 });

@@ -1,7 +1,7 @@
 // What a tile of the city or the land round it holds, from what is in its square (build.mjs), as glb() packs it, or null for
 // nothing. reuse.mjs makes the tiles again when this module or one it imports changes, and not for the build's other
 // modules: whatever else these functions are given has to be in the key build.mjs gives the tile.
-import { fromAfar, simplified } from './buildings.mjs';
+import { cleanBarrier, fromAfar, simplified, simplifiedBarrier } from './buildings.mjs';
 import { groundPart } from './ground.mjs';
 import { OVERVIEW, OVERVIEW_ERROR, OVERVIEW_SHOWN, PREVIEW, PREVIEW_ERROR, PREVIEW_SHOWN, landPart, partBox, previewPart } from './land.mjs';
 import { waterParts } from './water.mjs';
@@ -34,7 +34,9 @@ const outside = (inCity) => (e, n) => !inCity(e, n);
 // a square of the city, of LEAF to COARSEST m; `paint`: what is painted on its decks (deck_paint.mjs)
 export function cityTile({ size, buildings, ground, water, pieces, paint, sculptures }) {
   const meshes = [], error = errorOf(size);
-  const drawn = [...buildings.map((b) => simplified(b, error, SHAPE[size])).filter(Boolean), ...pieces];
+  const draw = (b) => (!b.barrier ? simplified(b, error, SHAPE[size])
+    : size === LEAF ? cleanBarrier(b, LEAF) : simplifiedBarrier(b, error, SHAPE[size], LEAF));
+  const drawn = [...buildings.map(draw).filter(Boolean), ...pieces];
   if (drawn.length) meshes.push(buildingsMesh(drawn));
   const wet = [...water].map(([g, list]) => waterParts(g, list, error));
   const carved = size === LEAF ? [] : sculptures.map((sc) => sculpturePart(sc, error)).filter(Boolean);
