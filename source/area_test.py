@@ -14,7 +14,7 @@ from swissdata import to_wgs84
 # The layers that depend on which squares there are, in the order to make them, as some read others. `make` is
 # source/make.py, for those that read tiles/made/; the markings read the tracks alone of it.
 STEPS = [('survey', 'survey.py'), ('crossings', 'swisscrossings.py --bfs 351'), (None, 'transit_network.py'),
-         ('markings', 'bernmarkings.py --bfs 351'),
+         ('markings', 'bernmarkings.py --bfs 351'), ('guard-rails', 'guard_rails.py'),
          ('stairs', 'swissstairs.py'), ('sports', 'swisssports.py'), ('platforms', 'swissplatforms.py'), ('shelters', 'bernshelters.py'),
          ('covered-stairs', 'covered_stairs.py'),
          (None, 'make.py'),

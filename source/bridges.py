@@ -12,6 +12,8 @@ import shapely
 from swissdata import TILES
 
 FOUND = TILES / 'bridges.json'
+GUARD_RAILS = TILES / 'guard-rails.json'   # the motorway's barriers (guard_rails.py), which barriers.py draws
+SAME = 1.2         # m from one of those to a railing, fence or wall that is the same
 RAIL = 0.06        # m, the top bar's width and height (a guess, as all below)
 BAR = 0.03         # m, the thinner ones'
 POST = 0.05        # m
@@ -36,6 +38,22 @@ MAST = 0.35        # m
 def found():
     """The rows of tiles/bridges.json."""
     return json.loads(FOUND.read_text())
+
+
+def guard_rails():
+    """The rows of tiles/guard-rails.json."""
+    return json.loads(GUARD_RAILS.read_text())
+
+
+def without(rows, rails):
+    """The rows of found() without the railings that are one of a motorway's barriers, the lines `rails`, that goes on over the bridge."""
+    barriers = shapely.union_all(shapely.buffer(rails, SAME))
+    along = lambda line: line.intersection(barriers).length > line.length / 2
+    return [row for row in rows if 'rail' not in row or not along(shapely.LineString(row['rail']))]
+
+
+def drawn():
+    return without(found(), [shapely.LineString(row['line']) for row in guard_rails()])
 
 
 def bar(p, q, wide, high):

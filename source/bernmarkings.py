@@ -1312,6 +1312,15 @@ def on_bridge(tags):
     return tags.get('bridge', 'no') != 'no' and tags.get('highway') in ROADS and not motorway.its(tags)
 
 
+def scanned_roads(nodes, ways, mapped):
+    """The motorway's ways, the other streets on bridges, [(way, axis, level, layout)], and the Scan of both in the `mapped` squares."""
+    motorways = motorway.read(nodes, ways)
+    streets = [(way, axis, motorway.level(tags), lay) for way, tags, ids in ways
+               if on_bridge(tags) and (lay := layout(tags)) and (axis := axis_of(ids, nodes))]
+    # the extracts of the scan are kept by these lines, so always all of them
+    return motorways, streets, road_scan.Scan(mapped, [shapely.LineString(w.corners) for w in motorways if not w.tunnel] + [axis for _, axis, _, _ in streets])
+
+
 def scanned(nodes, ways, chosen, mapped, tracks):
     """The paint placed with the laser scan (rules 8 and 9), for the `chosen` squares and round them: [(kind, paint, polygon, its
     height on a deck or None for the ground)], and {way: the area of the bridge that an ordinary road is on}. The scan is read in
@@ -1319,11 +1328,7 @@ def scanned(nodes, ways, chosen, mapped, tracks):
     # a road just outside a square can have paint in it
     wanted = shapely.union_all([shapely.box(e * 1000, n * 1000, e * 1000 + 1000, n * 1000 + 1000) for e, n in chosen]).buffer(MARGIN)
     shapely.prepare(wanted)
-    motorways = motorway.read(nodes, ways)
-    streets = [(way, axis, motorway.level(tags), lay) for way, tags, ids in ways
-               if on_bridge(tags) and (lay := layout(tags)) and (axis := axis_of(ids, nodes))]
-    # the extracts of the scan are kept by these lines, so always all of them
-    scan = road_scan.Scan(mapped, [shapely.LineString(w.corners) for w in motorways if not w.tunnel] + [axis for _, axis, _, _ in streets])
+    motorways, streets, scan = scanned_roads(nodes, ways, mapped)
     bridges = [(axis, motorway.level(tags)) for _, tags, ids in ways
                if tags.get('bridge', 'no') != 'no' and tags.get('highway') in ROADS and (axis := axis_of(ids, nodes))]
     tree = shapely.STRtree([axis for axis, _ in bridges])

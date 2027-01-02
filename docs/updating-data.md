@@ -131,6 +131,10 @@ are found with the ground (`ground_edges.py`) and kept in its files. Paving is l
 with a check for walls that two sources draw just in front of each other, and stops when there are too many; it lists the
 places with most. `nix develop .#data -c python3 source/doubled_walls.py 2600-1199` runs it for some squares.
 
+The barriers between a motorway's carriageways are in `tiles/guard-rails.json`, from the laser scan, and calculated where that
+doesn't show them. They follow the lines of `motorway.py`, so after changing those rules, or for a new scan or extract of
+OpenStreetMap, run `nix develop .#data -c python3 source/guard_rails.py` (about 3 minutes) and check the file into git.
+
 For new scan measurements, run `nix develop .#data -c python3 source/measure_barriers.py` after
 making the ground, then check the resulting `tiles/barrier-heights.json` into git. A mapped height
 takes priority over a scan measurement. Where both are missing, the layer uses a typical height.
