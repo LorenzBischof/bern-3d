@@ -4,9 +4,10 @@ from unittest import mock
 import numpy as np
 import shapely
 import shapely.affinity
+from scipy.spatial import cKDTree
 
 import bernstructures
-from bernstructures import end_walls, joined, seen_sides, straight, surveyed
+from bernstructures import deck, end_walls, joined, landings, seen_sides, straight, surveyed
 from citybuildings import normals
 from citybuildings_test import facing, house
 
@@ -83,6 +84,84 @@ class Outlines(unittest.TestCase):
     def test_a_narrow_deck_the_survey_has_not_stays(self):
         deck = shapely.box(0, 0, 40, 2.2)
         self.assertLess(shapely.symmetric_difference(self.outline(deck), deck).area, 0.1)
+
+
+class Landings(unittest.TestCase):
+    """A deck of 10 by 6 m at 500 m, whose end at e = 10 the abutment comes after."""
+    DECK, STREET = shapely.box(0, 0, 10, 6), shapely.box(-20, 0, 40, 6)
+
+    def found(self, heights, street=STREET, deck=DECK):
+        ground = mock.Mock(heights=lambda p: np.array([heights(*q) for q in p], float))
+        return landings(deck, lambda p: np.full(len(p), 500.0), ground, street)
+
+    def closes(self, found, gap):
+        self.assertLess(shapely.difference(gap, found).area, 0.01)
+        self.assertLess(shapely.difference(found, shapely.buffer(gap, 0.3)).area, 0.01)   # and ends just after it
+
+    def test_on_to_the_street_after_a_deep_gap(self):
+        found = self.found(lambda e, n: 500 if e > 11.6 else 494)
+        self.closes(found, shapely.box(10, 0, 11.6, 6))
+
+    def test_where_the_abutment_is_askew(self):
+        found = self.found(lambda e, n: 500 if e > 10.3 + n / 3 else 494)
+        self.closes(found, shapely.Polygon([(10, 0), (10.3, 0), (12.3, 6), (10, 6)]))
+
+    def test_all_of_a_gap_that_is_deep_in_part(self):
+        found = self.found(lambda e, n: 500 if e > 11.6 else 494 if n < 3 else 498)
+        self.closes(found, shapely.box(10, 0, 11.6, 6))
+
+    def test_no_wider_than_the_deck(self):
+        found = self.found(lambda e, n: 500 if e > 11.6 else 494, shapely.box(-20, -20, 40, 20))
+        self.closes(found, shapely.box(10, 0, 11.6, 6))
+
+    def test_an_end_askew(self):
+        deck = shapely.Polygon([(0, 0), (10, 0), (14, 6), (0, 6)])
+        found = self.found(lambda e, n: 500 if e > 11.6 + n * 2 / 3 else 494, deck=deck)
+        self.closes(found, shapely.Polygon([(10, 0), (11.6, 0), (15.6, 6), (14, 6)]))
+
+    def test_no_further_than_the_street_begins(self):
+        found = self.found(lambda e, n: 499.7 if e > 11.6 else 494)
+        self.closes(found, shapely.box(10, 0, 11.6, 6))
+
+    def test_on_to_a_sloping_street(self):
+        found = self.found(lambda e, n: 499.8 + 0.15 * (e - 11.6) if e > 11.6 else 494)
+        self.closes(found, shapely.box(10, 0, 11.6, 6))
+
+    def test_from_a_corner_only_to_what_is_near(self):
+        # along its side, the street is level at the line of the end that is askew, and then only from e = 30 on
+        deck = shapely.Polygon([(0, 0), (40, 0), (40, 6), (4, 6)])
+        found = self.found(lambda e, n: 500 if n < -1.6 and (e < -0.5 or e > 30) else 494, shapely.box(-10, -10, 50, 0), deck)
+        self.closes(found, shapely.box(30.5, -1.6, 40, 0))
+
+    def test_nowhere_else(self):
+        self.assertTrue(self.found(lambda e, n: 500 if e > 11.6 else 498).is_empty)    # the build raises the ground there
+        self.assertTrue(self.found(lambda e, n: 500 if e > 11.6 else 494 if n < 1 else 498).is_empty)   # and here, but for a corner
+        self.assertTrue(self.found(lambda e, n: 500 if e > 14 else 494).is_empty)      # too far
+        self.assertTrue(self.found(lambda e, n: 494).is_empty)                         # a street below
+        self.assertTrue(self.found(lambda e, n: 502 if e > 11.6 else 494).is_empty)    # one higher up
+        self.assertTrue(self.found(lambda e, n: 500 if e > 11.6 and 2 < n < 3.5 else 494).is_empty)   # a narrow one
+        self.assertTrue(self.found(lambda e, n: 500 if e > 11.6 else 494, self.DECK).is_empty)   # no street
+        self.assertTrue(self.found(lambda e, n: 500 if 11.6 < e < 13 else 494).is_empty)       # a patch or a wall's top beside it
+        self.assertTrue(self.found(lambda e, n: 494 + 4 * max(0, e - 10)).is_empty)            # a slope on to a higher street
+
+    def test_not_for_a_step_in_the_outline(self):
+        # deep only before the step of 0.3 m, whose gap runs along the deck's side
+        deck = shapely.Polygon([(0, 0), (10, 0), (10, 2), (9.7, 2), (9.7, 6), (0, 6)])
+        self.assertTrue(self.found(lambda e, n: 500 if n > 4.2 or e > 11.6 else 496 if e < 10.1 and n > 2 else 498, deck=deck).is_empty)
+
+    def test_the_deck_made_of_it(self):
+        e, n = (v.ravel() + 0.5 for v in np.meshgrid(np.arange(20), np.arange(6)))
+        cells, street = np.column_stack([e, n]), shapely.box(-20, 0, 40, 6)
+        ground = mock.Mock(heights=lambda p: np.where(p[:, 0] > 21.6, 500.2, 494.0))
+        own, bridges = survey(Strasse_Weg=street)
+        with own, bridges:
+            (faces, _), = deck(cells, cKDTree(cells), np.full(len(cells), 500.0), shapely.Polygon(), shapely.Polygon(), ground,
+                               mock.Mock(on=lambda area: (None, False)))
+        top = [f for f in faces if min(p[2] for p in f) > 499.9 and normals(np.array([f]))[0, 2] > 0.5]
+        area = shapely.union_all([shapely.Polygon([p[:2] for p in f]) for f in top])
+        self.closes(shapely.difference(area, shapely.box(0, 0, 20, 6)), shapely.box(20, 0, 21.6, 6))
+        self.assertEqual({round(p[2], 2) for f in top for p in f if p[0] > 21.6}, {500.2})   # as high as the street there
+        self.assertEqual({round(p[2], 2) for f in top for p in f if p[0] < 20.1}, {500})
 
 
 class Straight(unittest.TestCase):

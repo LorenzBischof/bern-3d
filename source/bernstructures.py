@@ -15,7 +15,8 @@ points on a bridge as such (scan.py's scan_ground, for the squares of tiles/made
 where it has them but the city's model has no structure, a deck is made from them (scan_decks):
 its top the scan's, its sides and underside DECK_DEPTH (a small one's SMALL_DEPTH) under it, as the scan can't see them.
 Its outline in the scan is as ragged as 1 m cells are, and behind the railings and trees beside it often short, so where the
-cadastral survey has the bridge, or the street on it, the outline is the survey's (surveyed). The survey has the pillars under
+cadastral survey has the bridge, or the street on it, the outline is the survey's (surveyed). Where the street goes on at its
+height just after a gap, the deck goes on to there (landings). The survey has the pillars under
 them too. Their railings are streetfurniture.py's."""
 import hashlib, math, sys
 from collections import defaultdict
@@ -65,6 +66,17 @@ FILLS = 0.8       # of its strip that a straight one covers at least
 SPUR = 1.0        # m: what the scan has beyond a surveyed bridge and is narrower is a cell of a railing or a tree, not deck
 SURVEYED = 0.6    # the share of a surveyed area that the scan must have as the deck, to be taken whole
 PAVED = {'Strasse_Weg', 'Trottoir', 'Verkehrsinsel', 'Bahn', 'uebrige_befestigte'}
+LANDS = 3.0       # m from a deck's end at most to where the street goes on: the scan's bridge points end before the abutment does
+LANDS_STEP = 0.25 # m between the points looked at there, and twice that along the edge
+LEVEL = 0.4       # m in height between a deck and the street that it goes on to at most
+GOES_ON = 2.0     # m that the street is as high from there on, at least: a wall's top or a patch beside a bridge isn't where it leads
+STEEP = 0.2       # m a m that it rises or falls there at most
+SETTLED = 0.1     # m that it is off that slope at most
+# m that the ground in a gap is lower than the deck half a metre out, or anywhere in it, where the build doesn't raise it to the deck
+# (MAX_DIP in build/bridges.mjs, and 1 m more)
+GAP_DEEP = 3.5, 4.5
+LIP = 1.0         # m from the deck's height to the street's within which its new end takes the street's: a ramp rather than a step
+CORNER = 20       # degrees that a deck's edge turns at a corner, at least
 DECK_CLEAR = 2    # m: what is this far over a deck is higher, and hides it from the scan
 SOURCES = {
     'OpenStreetMap (what the paths on bridges are paved with)': {
@@ -284,6 +296,66 @@ def surveyed(area):
     return seamless(whole), found
 
 
+def paved_area(box):
+    """What is paved on the ground in a box, as the survey has it."""
+    return shapely.union_all([under_bridges.area(rings) for kind, rings in survey_objects(box, 'LCSF') if kind in PAVED and len(rings[0]) >= 4])
+
+
+def landings(poly, height, ground, street):
+    """What a deck (an area, `height` of points on its edge) lacks up to the street it leads to: from each of its ends straight out,
+    and from the end's corners on along its sides, over paved ground (`street`, an area), to where that is at the deck's height
+    within LANDS and goes on so, if the ground before that is GAP_DEEP lower along DECK_WIDTH."""
+    near, further = round(LANDS / LANDS_STEP), round(GOES_ON / LANDS_STEP)
+    out = np.arange(1, near + further + 1)[:, None] * LANDS_STEP
+    wide = shapely.buffer(street, 0.05)   # the edge of the street is often the deck's too
+    found, deep = [], []
+    oriented = shapely.orient_polygons(poly)
+    for ring in (oriented.exterior, *oriented.interiors):
+        c = shapely.get_coordinates(shapely.segmentize(ring, 2 * LANDS_STEP))[:-1]
+        after = np.roll(c, -1, 0) - c
+        after /= np.hypot(*after.T)[:, None]
+        before = np.roll(after, 1, 0)
+        turn = np.degrees(np.arctan2(before[:, 0] * after[:, 1] - before[:, 1] * after[:, 0], (before * after).sum(1)))
+        corner = np.flatnonzero(np.abs(turn) > CORNER)
+        for i, j in zip(corner, np.roll(corner, -1)):
+            on = np.arange(i, j + 1 if j > i else j + len(c) + 1) % len(c)
+            along = before[on] + after[on]
+            along[0], along[-1] = after[i], before[j]
+            ways = np.stack([along[:, 1], -along[:, 0]], 1) / np.hypot(*along.T)[:, None]
+            # the sides' lines only where they don't lead back over the deck
+            first, last = turn[i] > 0, turn[j] > 0
+            if first:
+                on, ways = np.r_[i, on], np.r_[before[[i]], ways]
+            if last:
+                on, ways = np.r_[on, j], np.r_[ways, -after[[j]]]
+            at = c[on]
+            points = at[:, None] + out * ways[:, None]
+            paved = np.logical_and.accumulate(shapely.contains_xy(wide, points[:, :near, 0], points[:, :near, 1]), axis=1)
+            if not paved.any():
+                continue
+            over = ground.heights(points.reshape(-1, 2)).reshape(len(at), -1) - height(at)[:, None]
+            ahead = np.lib.stride_tricks.sliding_window_view(over, further + 1, axis=1)[:, :near]
+            rise = ahead[..., -1] - ahead[..., 0]
+            off = np.abs(ahead - ahead[..., :1] - rise[..., None] * np.linspace(0, 1, further + 1)).max(2)
+            level = paved & (np.abs(over[:, :near]) < LEVEL) & (np.abs(rise) < STEEP * GOES_ON) & (off < SETTLED)
+            k, rows = level.argmax(1), np.arange(len(at))
+            lowest = np.where(np.arange(near) < k[:, None], over[:, :near], 0).min(1)
+            low = (over[:, round(0.5 / LANDS_STEP) - 1] < -GAP_DEEP[0]) | (lowest < -GAP_DEEP[1])
+            lands, tips = np.flatnonzero(level.any(1) & (lowest < -LEVEL)), points[rows, k]
+            for a, b in zip(lands, lands[1:]):
+                # from a corner to the nearest point that lands: between them straight out leads off the street
+                if b == a + 1 or (first and a == 0) != (last and b == len(at) - 1) and math.dist(at[a], at[b]) < LANDS:
+                    found.append(shapely.convex_hull(shapely.multipoints([at[a], at[b], tips[a], tips[b]])))
+                    deep += [shapely.LineString([at[q], (at[a] + at[b]) / 2]) for q in (a, b) if low[q]]
+    if not deep:
+        return shapely.Polygon()
+    # a gap is closed along all of it or not at all: if it is so deep for the least width of a deck
+    found = shapely.get_parts(shapely.union_all(found))
+    along = shapely.length(shapely.intersection(shapely.buffer(found, 0.01), shapely.union_all(deep)))
+    found = found[along >= DECK_WIDTH]
+    return shapely.intersection(shapely.union_all(found), street)
+
+
 def straight(area):
     """A narrow deck as the scan has it, in cells of 1 m, as a strip of the same length and area, if it is straight."""
     box = shapely.oriented_envelope(area)
@@ -324,6 +396,11 @@ def deck(cells, tree, heights, hidden, footprint, ground, paved):
     # a bridge of the survey's may be narrower, unless it is the strip that is left beside the city's deck
     own = [p for p in bridges if shapely.intersection(p, footprint).area < (1 - SURVEYED) * p.area]
     area = seamless(shapely.difference(shapely.union_all([wide, *own]), footprint))
+
+    def tops(points):
+        return np.array([heights[k].mean() if k else heights[tree.query(c)[1]] for c, k in zip(points, tree.query_ball_point(points, DECK_SMOOTH))], float)
+
+    street = paved_area(shapely.bounds(area) + (-LANDS, -LANDS, LANDS, LANDS))
     decks = []
     for poly in shapely.get_parts(area):
         if poly.area < DECK_AREA:
@@ -331,14 +408,20 @@ def deck(cells, tree, heights, hidden, footprint, ground, paved):
         if not poly.interiors and not any(shapely.intersects(poly, p) for p in bridges):
             poly = max(shapely.get_parts(shapely.difference(straight(poly), footprint)), key=shapely.area)
         poly = shapely.segmentize(shapely.Polygon(poly.exterior, [r for r in poly.interiors if shapely.Polygon(r).area >= DECK_AREA]), DECK_EDGE)
+        seen, reach = poly, shapely.difference(landings(poly, tops, ground, street), footprint)
+        if not reach.is_empty:
+            whole = seamless(shapely.union(poly, shapely.simplify(reach, 0.05)))
+            poly = shapely.segmentize(max(shapely.get_parts(whole), key=shapely.area), DECK_EDGE)
         # the top between the outline's corners (a constrained triangulation keeps it within the
         # outline and on the sides' edges), facing up
         top = shapely.orient_polygons(shapely.get_parts(shapely.constrained_delaunay_triangles(poly)))
-        corners = {tuple(c) for t in top for c in shapely.get_coordinates(t)[:3]}
-        near = tree.query_ball_point(list(corners), DECK_SMOOTH)
-        height = {c: float(heights[k].mean() if k else heights[tree.query(c)[1]]) for c, k in zip(corners, near)}
-        colour, thin = paved.on(poly)
-        depth = SMALL_DEPTH if thin or poly.area <= SMALL_AREA else DECK_DEPTH
+        corners = np.unique(shapely.get_coordinates(top), axis=0)
+        level, on = tops(corners), ground.heights(corners)
+        # where it lands, as high as the street
+        lands = (shapely.distance(seen, shapely.points(corners)) > 0.1) & (np.abs(on - level) < LIP)
+        height = dict(zip(map(tuple, corners), np.where(lands, on, level).tolist()))
+        colour, thin = paved.on(seen)
+        depth = SMALL_DEPTH if thin or seen.area <= SMALL_AREA else DECK_DEPTH
         corner = lambda c, down=0: (float(c[0]), float(c[1]), height[tuple(c)] - down)
         faces = []
         for t in top:
@@ -351,7 +434,7 @@ def deck(cells, tree, heights, hidden, footprint, ground, paved):
             for p, q in zip(ring, ring[1:]):
                 faces += [(corner(p, depth), corner(q, depth), corner(q)), (corner(p, depth), corner(q), corner(p))]
         under = lambda at: float(heights[tree.query(at)[1]]) - depth
-        decks.append((faces + pillars(poly, under, ground), colour))
+        decks.append((faces + pillars(seen, under, ground), colour))
     return decks
 
 
