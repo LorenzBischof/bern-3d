@@ -126,6 +126,34 @@ class LaneLayout(unittest.TestCase):
         self.assertIsNone(bm.layout({'lanes': '2', 'tunnel': 'yes'}))
         self.assertIsNone(bm.layout({'lanes': '2', 'lane_markings': 'no'}))
 
+    def test_dashes_keep_their_gap_where_bridges_meet(self):
+        joint = bm.bridge_lanes.JOINT
+        for length in (23, 29, 34, 100):
+            first, period = bm.rhythm(length + 2 * joint, bm.GAP, (True, True))
+            first -= joint
+            last = first + period * ((length - first) // period)
+            self.assertAlmostEqual(first + length - last - bm.DASH, period - bm.DASH)   # as between the others
+            self.assertLess(abs(period - bm.DASH - bm.GAP), 2.5)
+        self.assertEqual(bm.rhythm(30 + joint, bm.GAP, (True, False)), (joint + 3, 9))
+        self.assertEqual(bm.rhythm(30 + joint, bm.GAP, (False, True)), (6, 9))
+        self.assertEqual(bm.rhythm(30, bm.GAP, (False, False)), (0, 9))
+
+    def test_an_unbroken_line_goes_on_where_bridges_meet(self):
+        painted = []
+        for ends, on in ((((0, 0), (40.4, 0)), (False, True)), (((40.4, 0), (80, 0)), (True, False))):
+            axis = bm.bridge_lanes.longer(shapely.LineString(ends), on)
+            area = bm.bridge_lanes.lanes_area(axis, -3.2, 3.2)
+            lay = bm.layout({'lanes': '2', 'oneway': 'yes', 'change:lanes': 'no|no'}) | {'goes on': on}
+            painted += [shape for *_, shape in bm.lane_lines([(axis, lay)], area, area.buffer(-0.1), *[shapely.box(-99, -99, 199, 99)] * 2)]
+        line = shapely.union_all(painted)
+        self.assertEqual(line.geom_type, 'Polygon')
+        self.assertGreater(line.bounds[2] - line.bounds[0], 80)
+
+    def test_what_a_deck_leaves_of_a_line(self):
+        line = lambda length: shapely.box(0, 0, length, bm.LANE_LINE)
+        self.assertFalse(bm.whole_dash(line(bm.DASH), 0.5 * line(bm.DASH).area))
+        self.assertTrue(bm.whole_dash(line(5), 0.5 * line(5).area))
+
 
 @unittest.skipUnless(NEED, 'needs numpy, scipy and shapely')
 class LinesByTracks(unittest.TestCase):

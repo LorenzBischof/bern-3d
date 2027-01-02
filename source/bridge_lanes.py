@@ -6,6 +6,7 @@ kerb isn't seen on one side, the street is as wide as its lanes usually are, LAN
 of a bridge is the deck's, with the height it lies at; what lies beside them is the ground's. Where the scan sees only a
 higher bridge over it, the height comes from before and after."""
 import functools
+from collections import Counter, defaultdict
 
 import numpy as np
 import shapely
@@ -22,6 +23,7 @@ LEVEL = 3                 # m from a road to the scan's bridge points that it ru
 OVERLAP = 6               # m past the scan's bridge points that the deck gets paint too; the build cuts it to the deck
 PIECE = 50                # m: no longer is a marking on a deck that has one height
 PAST = 10                 # m that the lanes of a bridge are drawn on past its ends, for the same
+JOINT = 1.5               # m: the same where another bridge goes on, or the metre between two cross-sections would be bare in unbroken lines
 UNDER = 12                # m: as near to the axis of a bridge above, the scan sees that one
 
 
@@ -111,11 +113,24 @@ class Deck:
         return shapely.difference(shape, self.area), [(p, float(np.interp(self.axis.project(p.centroid), self.at, self.heights))) for p in pieces]
 
 
-def longer(axis):
-    """An axis with PAST m more at either end."""
+def joined(streets):
+    """The `streets` [(way, axis, level, layout)] with those as one that go on into each other with the same lanes, or their dashes would begin
+    again at each: [(the ways, axis, level, layout)], the layouts with `goes on`: whether another one does at the axis' start, and at its end."""
+    alike = defaultdict(list)
+    for street in streets:
+        alike[street[2], repr(street[3])].append(street)
+    out = [([way for way, axis, *_ in row if line.covers(axis)], line, *row[0][2:]) for row in alike.values()
+           for line in shapely.get_parts(shapely.line_merge(shapely.multilinestrings([axis for _, axis, *_ in row]), directed=True))]
+    ends = lambda line: [p.tobytes() for p in shapely.get_coordinates(line)[[0, -1]]]
+    there = Counter(end for _, line, *_ in out for end in ends(line))
+    return [(ways, line, level, lay | {'goes on': tuple(there[end] > 1 for end in ends(line))}) for ways, line, level, lay in out]
+
+
+def longer(axis, going_on):
+    """An axis with PAST m more at its start and its end, or JOINT where another goes on there (`going_on`, for both)."""
     c = shapely.get_coordinates(shapely.remove_repeated_points(axis))
-    out = lambda a, b: a + (a - b) / np.linalg.norm(a - b) * PAST
-    return shapely.LineString([out(c[0], c[1]), *c, out(c[-1], c[-2])])
+    out = lambda a, b, on: a + (a - b) / np.linalg.norm(a - b) * (JOINT if on else PAST)
+    return shapely.LineString([out(c[0], c[1], going_on[0]), *c, out(c[-1], c[-2], going_on[1])])
 
 
 def kerbs(lay, road):

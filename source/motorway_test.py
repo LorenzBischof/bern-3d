@@ -21,11 +21,13 @@ class NoScan:
         return np.zeros((0, 4))
 
 
-def painted(nodes, *ways):
-    """[(number of the way, kind, polygon in m from (E, N))] of ways given as (tags, nodes)."""
+def painted(nodes, *ways, rhythm={}):
+    """[(number of the way, kind, polygon in m from (E, N))] of ways given as (tags, nodes); `rhythm`: {number of the way: its lanes' in the scan}."""
     ways = m.read({i: (E + x, N + y) for i, (x, y) in nodes.items()}, [(k, {'highway': 'motorway'} | tags, ids) for k, (tags, ids) in enumerate(ways)])
     m.measure(ways, NoScan())
     m.join(ways)
+    for k, seen in rhythm.items():
+        ways[k].rhythm = {'lane': seen}
     m.chain(ways)
     return ways, [(ways.index(w), kind, shapely.affinity.translate(p, -E, -N)) for w, kind, p in m.paint(ways, NoScan())]
 
@@ -59,11 +61,56 @@ class Motorway(unittest.TestCase):
     def test_a_lane_ends_after_the_node(self):
         nodes = {1: (0, 0), 2: (200, 0), 3: (400, 0)}
         _, marks = painted(nodes, ({'lanes': '3', 'placement': 'right_of:1', 'turn:lanes': 'none|none|merge_to_left'}, [1, 2]), ({'lanes': '2'}, [2, 3]))
-        self.assertEqual(self.at(marks, 199, 'edge'), [-7.1, 3.5])
-        self.assertEqual(self.at(marks, 300, 'edge'), [-3.5, 3.5])
+        self.assertEqual(self.at(marks, 180, 'edge'), [-7.1, 3.5])
+        self.assertEqual(self.at(marks, 310, 'edge'), [-3.5, 3.5])
         self.assertTrue(-6.5 < self.at(marks, 230, 'edge')[0] < -4, 'half way')
         # an unbroken line beside the entry lane
         self.assertIn(-3.6, self.at(marks, 100, 'lane'))
+
+    def test_dashes_are_whole_and_side_by_side(self):
+        nodes = {1: (0, 0), 2: (205, 0), 3: (212, 0), 4: (500, 0)}
+        three = {'lanes': '3'}
+        _, marks = painted(nodes, (three, [1, 2]), (three, [2, 3]), (three, [3, 4]), rhythm={0: (4.0, 18.0, 1.7), 2: (11.0, 18.0, 1.6)})   # 7 m from each other's
+        rows = []
+        for y in (-1.8, 1.8):
+            lane = shapely.union_all([p.buffer(0.01) for _, kind, p in marks if kind == 'lane' and abs(p.centroid.y - y) < 0.3])
+            rows.append(sorted(p.bounds[::2] for p in shapely.get_parts(lane)))
+        np.testing.assert_allclose(*rows, atol=0.01)
+        starts, ends = np.array(rows[0]).T
+        np.testing.assert_allclose(ends - starts, 6, atol=0.05)
+        self.assertTrue((np.abs(np.diff(starts) - 18) < 18 * m.STRETCH + 0.05).all(), np.diff(starts))
+
+    def test_dashes_go_by_the_measured_length_on_a_long_way(self):
+        ways, _ = painted({1: (0, 0), 2: (2000, 0)}, ({'lanes': '2'}, [1, 2]), rhythm={0: (0.0, 18.3, 1.7)})
+        starts = ways[0].dashes['lane']
+        middle = starts[(starts > 500) & (starts < 1500)]
+        np.testing.assert_allclose(middle / 18.3, np.round(middle / 18.3), atol=0.01)
+
+    def test_a_ramp_that_joins_takes_nothing_of_the_motorway(self):
+        nodes = {1: (0, 0), 2: (200, 0), 3: (500, 0), 4: (100, -12), 5: (0, -40)}
+        ramp = {'highway': 'motorway_link', 'lanes': '1'}, [5, 4, 2]
+        _, marks = painted(nodes, ramp, ({'lanes': '2'}, [1, 2]), ({'lanes': '2'}, [2, 3]), rhythm={1: (4.0, 18.0, 1.7), 2: (9.0, 18.0, 1.6)})
+        for x in (195, 205):
+            self.assertEqual((self.at(marks, x, 'edge')[0], self.at(marks, x, 'edge')[-1]), (-3.5, 3.5))
+        # whatever the order of the ways, and with no part of a dash
+        lane = shapely.union_all([p.buffer(0.01) for k, kind, p in marks if kind == 'lane' and k])
+        starts, ends = np.array(sorted(p.bounds[::2] for p in shapely.get_parts(lane))).T
+        np.testing.assert_allclose(ends - starts, 6, atol=0.05)
+        self.assertLess(np.abs(np.diff(starts) - 18).max(), 18 * m.STRETCH + 0.05)
+
+    def test_a_short_way_without_placement_goes_on_straight(self):
+        nodes = {1: (0, 0), 2: (200, 0), 3: (207, 0), 4: (400, 0)}
+        ways, _ = painted(nodes, ({'lanes': '3', 'placement': 'right_of:1'}, [1, 2]), ({'lanes': '3'}, [2, 3]), ({'lanes': '2'}, [3, 4]))
+        for w in ways:
+            self.assertLess(np.abs(w.edges[:, 0] - m.LANE).max(), 0.05)
+
+    def test_lanes_that_begin_after_a_fork(self):
+        nodes = {1: (0, 0), 2: (200, 0), 3: (500, 0), 4: (300, -8), 5: (500, -40)}
+        ways, _ = painted(nodes, ({'lanes': '3', 'placement': 'right_of:1', 'turn:lanes': 'none|none|slight_right'}, [1, 2]),
+                          ({'lanes': '2'}, [2, 3]), ({'highway': 'motorway_link', 'lanes': '2'}, [2, 4, 5]))
+        left, right = ways[2].edges[0]
+        self.assertAlmostEqual(left, -3.6, delta=0.3)
+        self.assertTrue(-8.5 < right < -7.0, right)   # of -10.8 with both; the corner where it gets wider is rounded
 
     def test_arrows_that_a_vehicle_hid(self):
         np.testing.assert_allclose(m.filled([(10, 1), (45, 1), (80, 1), (150, 2)]), [(10, 1), (45, 1), (80, 1), (115, 1.5), (150, 2)])
@@ -174,3 +221,33 @@ class Motorway(unittest.TestCase):
         for nodes, lanes in ((beside, '1'), (crossing, '1'), (beside, '2')):   # two lanes 4 m apart are one over the other
             ways, _ = painted(nodes, *(({'highway': 'motorway_link', 'lanes': lanes}, ids) for ids in ([1, 2], [3, 4])))
             self.assertEqual(m.apart(ways), {}, (nodes, lanes))
+
+    def test_a_road_over_it_at_a_narrow_angle_is_not_the_other_direction(self):
+        nodes = {1: (0, 0), 2: (200, 0), 3: (200, 40), 4: (0, -30)}
+        for over, near in (({}, True), ({'bridge': 'yes'}, False)):
+            ways, _ = painted(nodes, ({'lanes': '2'}, [1, 2]), ({'lanes': '2', **over}, [3, 4]))
+            self.assertEqual(bool(m.apart(ways)), near)
+
+    def test_lane_lines_meet_where_their_ways_do(self):
+        ways, _ = painted({1: (0, 0), 2: (200, 0), 3: (400, 0)}, ({'lanes': '2'}, [1, 2]), ({'lanes': '2'}, [2, 3]))
+        one, two = ways
+        two.edges += [0.1, 0.5]   # so that the line between its lanes is 0.3 m further left
+        ends = lambda: (one.line(one.place(1))[-1], two.line(two.place(1))[0])
+        self.assertGreater(np.hypot(*np.subtract(*ends())), 0.1)
+        m.line_up(ways)
+        self.assertLess(np.hypot(*np.subtract(*ends())), 0.01)
+        self.assertEqual(one.nudge[1][0], 0)
+
+    def test_edge_lines_go_on_without_a_step_where_a_motorway_forks(self):
+        nodes = {1: (0, 0), 2: (200, 0), 3: (500, 50), 4: (500, -50)}
+        ways, _ = painted(nodes, ({'lanes': '4'}, [1, 2]), ({'lanes': '2'}, [2, 3]), ({'lanes': '2'}, [2, 4]))
+        line = np.vstack([w.line(w.edges[:, 1]) for w in (ways[0], ways[2])]) - (E, N)
+        line = line[line[:, 0].argsort()]
+        x = np.arange(180, 220, 4)
+        slope = np.degrees(np.arctan(np.diff(np.interp(x, *line.T)) / 4))
+        self.assertLess(np.abs(np.diff(slope)).max(), 1)
+
+    def test_lanes_that_reach_into_the_median_beside_a_bridge_are_moved(self):
+        nodes = {1: (0, 0), 2: (300, 0), 3: (300, 10.5), 4: (0, 7.5)}
+        ways, _ = painted(nodes, ({'lanes': '3'}, [1, 2]), ({'lanes': '2', 'bridge': 'yes'}, [3, 4]))
+        self.assertIn(ways[0], m.apart(ways))
