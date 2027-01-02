@@ -76,6 +76,7 @@ SETTLED = 0.1     # m that it is off that slope at most
 # (MAX_DIP in build/bridges.mjs, and 1 m more)
 GAP_DEEP = 3.5, 4.5
 LIP = 1.0         # m from the deck's height to the street's within which its new end takes the street's: a ramp rather than a step
+MEETS = 0.02      # m from the city's deck on which one from the scan goes on at its height
 CORNER = 20       # degrees that a deck's edge turns at a corner, at least
 DECK_CLEAR = 2    # m: what is this far over a deck is higher, and hides it from the scan
 SOURCES = {
@@ -217,8 +218,22 @@ def scan_decks(city, sheets, paved):
         hidden = shapely.union_all([*shapely.box(*(cells[over] - STEP / 2).T, *(cells[over] + STEP / 2).T),
                                     *plan[t[low[t] > at + DECK_CLEAR]]])
         footprint = shapely.union_all(plan[t[(low[t] <= at + DECK_CLEAR) & (high[t] > at - DECK_CLEAR)]])
-        decks += deck(own, tree, top, hidden, footprint, ground, paved)
+        decks += deck(own, tree, top, hidden, footprint, ground, paved, tris[t])
     return [(faces, colour, [items[s] for s in sheets_of(faces) if s in items]) for faces, colour in decks]
+
+
+def city_heights(points, level, tris):
+    """The top of the city's decks (triangles) at points on their edges, within LEVEL of the heights `level` there (not a parapet's); NaN elsewhere."""
+    out = np.full(len(points), np.nan)
+    k, t = shapely.STRtree(shapely.polygons(tris[..., :2])).query(shapely.points(points), 'dwithin', MEETS)
+    a, u, v = tris[t, 0], tris[t, 1] - tris[t, 0], tris[t, 2] - tris[t, 0]
+    normal = np.cross(u, v)
+    lies = np.abs(normal[:, 2]) > 0.7 * np.linalg.norm(normal, axis=1)
+    k, a, normal = k[lies], a[lies], normal[lies]
+    z = a[:, 2] - ((points[k] - a[:, :2]) * normal[:, :2]).sum(1) / normal[:, 2]
+    near = np.abs(z - level[k]) < LEVEL
+    np.fmax.at(out, k[near], z[near])
+    return out
 
 
 def joined(groups, cells, heights, low, city):
@@ -382,11 +397,11 @@ def sheets_of(faces):
             for n in range(math.floor(n0 / 1000), math.floor(n1 / 1000) + 1)]
 
 
-def deck(cells, tree, heights, hidden, footprint, ground, paved):
+def deck(cells, tree, heights, hidden, footprint, ground, paved, city=np.empty((0, 3, 3))):
     """The triangles and colours of the decks from a deck's cells (centres, and a cKDTree of them) and their
     heights: the cells as one area, on under what is over it (`hidden`) where that hides it from the
     scan, its outline the survey's (surveyed) or straightened (not the cells' steps), without what is too narrow or small, and
-    without what the city has (`footprint`)."""
+    without what the city has (`footprint`), whose decks' height it takes where it meets them (its triangles there, `city`)."""
     area = shapely.union_all(shapely.box(*(cells - STEP / 2).T, *(cells + STEP / 2).T))
     closed = shapely.buffer(shapely.buffer(area, DECK_HIDDEN, join_style='mitre'), -DECK_HIDDEN, join_style='mitre')
     area = shapely.union(area, shapely.intersection(closed, hidden))
@@ -419,7 +434,10 @@ def deck(cells, tree, heights, hidden, footprint, ground, paved):
         level, on = tops(corners), ground.heights(corners)
         # where it lands, as high as the street
         lands = (shapely.distance(seen, shapely.points(corners)) > 0.1) & (np.abs(on - level) < LIP)
-        height = dict(zip(map(tuple, corners), np.where(lands, on, level).tolist()))
+        level = np.where(lands, on, level)
+        meets = city_heights(corners, level, city)
+        level = np.where(np.isfinite(meets), meets, level)
+        height = dict(zip(map(tuple, corners), level.tolist()))
         colour, thin = paved.on(seen)
         depth = SMALL_DEPTH if thin or seen.area <= SMALL_AREA else DECK_DEPTH
         corner = lambda c, down=0: (float(c[0]), float(c[1]), height[tuple(c)] - down)

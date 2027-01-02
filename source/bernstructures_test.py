@@ -7,7 +7,7 @@ import shapely.affinity
 from scipy.spatial import cKDTree
 
 import bernstructures
-from bernstructures import deck, end_walls, joined, landings, seen_sides, straight, surveyed
+from bernstructures import city_heights, deck, end_walls, joined, landings, seen_sides, straight, surveyed
 from citybuildings import normals
 from citybuildings_test import facing, house
 
@@ -162,6 +162,14 @@ class Landings(unittest.TestCase):
         self.closes(shapely.difference(area, shapely.box(0, 0, 20, 6)), shapely.box(20, 0, 21.6, 6))
         self.assertEqual({round(p[2], 2) for f in top for p in f if p[0] > 21.6}, {500.2})   # as high as the street there
         self.assertEqual({round(p[2], 2) for f in top for p in f if p[0] < 20.1}, {500})
+
+
+class Beside(unittest.TestCase):
+    def test_at_the_height_of_the_citys_deck_where_it_meets_it(self):
+        slab = lambda x0, x1, z: [[(x0, 0, z), (x1, 0, z), (x1, 6, z)], [(x0, 0, z), (x1, 6, z), (x0, 6, z)]]
+        tris = np.array(slab(0, 10, 500.0) + slab(9.7, 10, 500.9) + slab(0, 10, 499.5), float)   # its top, a parapet's and its underside
+        found = city_heights(np.array([[10.0, 3], [10.01, 1], [12, 3]]), np.array([500.25, 500.25, 500.25]), tris)
+        np.testing.assert_allclose(found, [500, 500, np.nan], atol=1e-6)
 
 
 class Straight(unittest.TestCase):
