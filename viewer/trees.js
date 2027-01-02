@@ -637,33 +637,30 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
   // The same picture of every kind as the layers of one texture, sent to the GPU one by one: three.js
   // takes a texture with layers only as plain arrays, not as the images these are.
   // Free each decoded ImageBitmap right after copyTextureToTexture (~150 MB across the 18 full atlases);
-  // on WebGL context restore, re-upload small bitmaps or reload full atlases from browser cache.
-  let made = [], savedSmall = null, savedKinds = null, savedFull = false;
-  let modelTextures = null;   // { barks, kindBarks, leaves } for webglcontextrestored reload after closing ImageBitmaps
-  const freeOnUpload = (attr) => attr.onUpload(function () { this.byteLength = this.array.byteLength; this.array = null; });
-  const layered = (pictures, { keep = false } = {}) => {
+  // after a lost context they are loaded again, the full ones from the browser's cache. Vertex arrays are kept for that.
+  // `contexts` counts the contexts: pictures on their way when one is lost are given up.
+  let made = [], contexts = 0, sharpening = false;
+  let modelTextures = null;
+  const layered = (pictures) => {
     const [first] = pictures, last = pictures.length - 1;
     const texture = new THREE.DataArrayTexture(null, first.image.width, first.image.height, pictures.length);
     for (const key of ['format', 'anisotropy', 'minFilter', 'magFilter', 'generateMipmaps']) texture[key] = first[key];
     texture.source.dataReady = false;
     texture.needsUpdate = true;
     const send = pictures.map((picture, k) => () => {
+      if (!made.includes(layers)) return closeBitmap(picture);   // given up
       texture.mipmapsAutoUpdate = k === last;   // once all are there
       // a bitmap was flipped and multiplied when it was decoded
       for (const key of ['flipY', 'premultiplyAlpha']) texture[key] = picture.image instanceof HTMLImageElement && picture[key];
       renderer.copyTextureToTexture(picture, texture, null, new THREE.Vector3(0, 0, k));
-      if (!keep) closeBitmap(picture);
+      closeBitmap(picture);
     });
-    const disposePictures = () => { for (const p of pictures) closeBitmap(p); };
-    const layers = { texture, send, disposePictures };
+    const layers = { texture, send };
     made.push(layers);
     return layers;
   };
   const setAtlas = (layers) => {
-    for (const old of made) if (!layers.includes(old)) {
-      old.disposePictures?.();
-      old.texture.dispose();
-    }
+    for (const old of made) if (!layers.includes(old)) old.texture.dispose();
     made = layers;
     atlasVersion++;
     castersCache = null;
@@ -673,29 +670,49 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
   };
   // three.js makes the other textures again after a lost context
   renderer?.domElement?.addEventListener?.('webglcontextrestored', () => {
-    if (savedFull && savedKinds) {
-      loadImpostors(savedKinds).catch(() => {});
-      if (modelTextures) {
-        const reload = async (map, clones, file, kind) => Promise.all(Object.entries(map).map(async ([name, tex]) => {
-          const fresh = await picture(file(name), kind);
-          if (!fresh) return;
-          const targets = clones ? clones.filter((c) => c.source === tex.source) : [tex];
-          for (const t of targets) {
-            t.image = fresh.image;
-            t.flipY = fresh.flipY;
-            t.premultiplyAlpha = fresh.premultiplyAlpha;
-            t.needsUpdate = true;
-          }
-          await uploaded([...targets.map((t) => () => renderer.initTexture(t)), () => closeBitmap(tex)]);
-        }));
-        reload(modelTextures.barks, modelTextures.kindBarks, (n) => `bark-${n}.jpg`, { srgb: true, bitmap: true, anisotropy: 4 }).catch(() => {});
-        reload(modelTextures.leaves, null, (n) => `leaves-${n}.webp`, { multiplied: true, bitmap: true, anisotropy: 4 }).catch(() => {});
-      }
-    } else if (savedSmall) {
-      for (const { send } of savedSmall) for (const layer of send) layer();
+    const mine = ++contexts, sharp = sharpening;   // not what starts from now on
+    if (!shadowKinds) return;   // nothing made yet
+    if (modelTextures) modelTextures.sent = modelTextures.sent.then(reloadModelTextures).catch(() => {});
+    // all the trees' shadows again: they were drawn without pictures meanwhile
+    const shadowsAgain = () => {
+      castersVersion++;
+      castersCache = null;
       invalidate?.();
-    }
+    };
+    if (sharp) complete = false;
+    (async () => {
+      await loadSmall(shadowKinds);
+      shadowsAgain();
+      if (!sharp || mine !== contexts) return;
+      await loadImpostors(shadowKinds);
+      shadowsAgain();
+      await modelTextures?.sent;
+    })().catch(() => {}).finally(() => {
+      if (!sharp || mine !== contexts) return;
+      complete = true;
+      invalidate?.();
+    });
   });
+  // once those of before are sent, as each picture is closed then
+  function reloadModelTextures() {
+    const { barks, kindBarks, leaves } = modelTextures;
+    const reload = (map, clones, file, kind) => Object.entries(map).map(async ([name, tex]) => {
+      const fresh = await picture(file(name), kind);
+      if (!fresh) return;
+      const targets = clones ? clones.filter((c) => c.source === tex.source) : [tex];
+      for (const t of targets) {
+        t.image = fresh.image;
+        t.flipY = fresh.flipY;
+        t.premultiplyAlpha = fresh.premultiplyAlpha;
+        t.needsUpdate = true;
+      }
+      await uploaded([...targets.map((t) => () => renderer.initTexture(t)), () => closeBitmap(tex)]);
+    });
+    return Promise.all([
+      ...reload(barks, kindBarks, (n) => `bark-${n}.jpg`, { srgb: true, bitmap: true, anisotropy: 4 }),
+      ...reload(leaves, null, (n) => `leaves-${n}.webp`, { multiplied: true, bitmap: true, anisotropy: 4 }),
+    ]);
+  }
   const retire = warmMaterials(group, [
     modelMaterial({ map: blank }, false, context(stages[0])),
     modelMaterial({ map: blank, alphaTest: 0.5, side: THREE.DoubleSide }, true, context(stages[0])),
@@ -809,9 +826,9 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       const g = new THREE.InstancedBufferGeometry();
       g.index = flatIndex;
       for (const name of ['position', 'normal', 'uv']) g.setAttribute(name, quad.attributes[name]);
-      g.setAttribute('treeFoot', freeOnUpload(new THREE.InstancedBufferAttribute(sFoot, 3)));
-      g.setAttribute('treePacked', freeOnUpload(new THREE.InstancedBufferAttribute(sPacked, 4, true)));
-      g.setAttribute('treeKind', freeOnUpload(new THREE.InstancedBufferAttribute(sKind, 1)));
+      g.setAttribute('treeFoot', new THREE.InstancedBufferAttribute(sFoot, 3));
+      g.setAttribute('treePacked', new THREE.InstancedBufferAttribute(sPacked, 4, true));
+      g.setAttribute('treeKind', new THREE.InstancedBufferAttribute(sKind, 1));
       const far = new THREE.InstancedBufferAttribute(new Uint8Array(m), 1, true).setUsage(THREE.DynamicDrawUsage);
       g.setAttribute('treeFar', far);
       g.instanceCount = m;
@@ -870,10 +887,11 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       const g = new THREE.InstancedBufferGeometry();
       g.index = flatIndex;
       for (const name of ['position', 'normal', 'uv']) g.setAttribute(name, quad.attributes[name]);
-      // Subarrays share the unpacked buffers; treeFoot and treeKind are already copied into global arrays and freed once uploaded.
-      g.setAttribute('treeFoot', freeOnUpload(new THREE.InstancedBufferAttribute(u.foot.subarray(3 * tr.start, 3 * (tr.start + tr.n)), 3)));
+      // parts of the arrays that are kept anyway
+      const from = first + tr.start, to = from + tr.n;
+      g.setAttribute('treeFoot', new THREE.InstancedBufferAttribute(foot.subarray(3 * from, 3 * to), 3));
       g.setAttribute('treePacked', new THREE.InstancedBufferAttribute(u.packed.subarray(4 * tr.start, 4 * (tr.start + tr.n)), 4, true));
-      g.setAttribute('treeKind', freeOnUpload(new THREE.InstancedBufferAttribute(u.kindOf.subarray(tr.start, tr.start + tr.n), 1)));
+      g.setAttribute('treeKind', new THREE.InstancedBufferAttribute(kindOf.subarray(from, to), 1));
       g.setAttribute('treeFar', noModels);
       g.instanceCount = tr.n;
       g.boundingSphere = tbox.getBoundingSphere(new THREE.Sphere());
@@ -937,21 +955,27 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
   }
 
   const ATLASES = [['colour', { multiplied: true, bitmap: true, anisotropy: 4 }], ['normal', { bitmap: true }], ['depth', { grey: true, bitmap: true }]];
+  // the small pictures that come with the models, at once
+  async function loadSmall(kinds) {
+    const small = await Promise.all(ATLASES.map(([what, type]) => Promise.all(kinds.map((kind) => texture(kind.small[what], type)))));
+    const layers = small.map(layered);
+    for (const { send } of layers) for (const layer of send) layer();
+    setAtlas(layers);
+  }
   async function loadImpostors(kinds) {
+    const mine = contexts;
     const full = await Promise.all(ATLASES.map(([what, type]) => Promise.all(kinds.map((kind) => picture(`impostor-${kind.name}-${what}.webp`, type)))));
-    if (full.flat().includes(null)) {
+    if (mine !== contexts || full.flat().includes(null)) {
       for (const p of full.flat()) closeBitmap(p);
       return;
     }
-    const layers = full.map((pics) => layered(pics));
+    const layers = full.map(layered);
     await uploaded(layers.flatMap(({ send }) => send));
-    savedFull = true;
-    savedSmall = null;
-    setAtlas(layers);
+    if (mine === contexts && made.includes(layers[0])) setAtlas(layers);
   }
   // the full pictures in place of the small ones, and the 3D models
   async function sharpen(kinds) {
-    savedKinds = kinds;
+    sharpening = true;
     const named = async (names, kind, file) => Object.fromEntries(await Promise.all([...new Set(names)].map(async (name) => [name, await picture(file(name), kind)])));
     const [barks, leaves] = await Promise.all([
       named(kinds.map((kind) => kind.bark), { srgb: true, bitmap: true, anisotropy: 4 }, (name) => `bark-${name}.jpg`),
@@ -969,12 +993,13 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
       bark.repeat.set(1, kind.barkRepeat);
       return bark;
     });
-    modelTextures = { barks, kindBarks, leaves };
-    await uploaded([
+    const sent = uploaded([
       ...kindBarks.map((texture) => () => renderer.initTexture(texture)),
       ...Object.values(leaves).map((texture) => () => { renderer.initTexture(texture); closeBitmap(texture); }),
       () => { for (const texture of Object.values(barks)) closeBitmap(texture); },
     ]);
+    modelTextures = { barks, kindBarks, leaves, sent };
+    await sent;
     addModels(kinds, kindBarks, leaves);
   }
 
@@ -1013,10 +1038,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
     markOf = new Uint32Array(count);
     const forUnpacking = kinds.map((k) => ({ centre: k.impostor.centre, radius: k.impostor.radius, halfExt: k.impostor.halfExt,
       leafMinY: k.leafMinY, modelRadius: k.modelRadius }));
-    const small = (await Promise.all(ATLASES.map(([what, type]) => Promise.all(kinds.map((kind) => texture(kind.small[what], type)))))).map((pics) => layered(pics, { keep: true }));
-    savedSmall = small;
-    for (const { send } of small) for (const layer of send) layer();
-    setAtlas(small);
+    await loadSmall(kinds);
     const { unpack } = await unpacking;
     // Shows a stage once its files are in, or after a while without some of them. Gives a promise of them all.
     const loadStage = async (stage, some) => {
