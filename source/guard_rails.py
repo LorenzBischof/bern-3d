@@ -76,11 +76,13 @@ def carriageways(ways):
 
 
 class Side:
-    """The left edge line of a carriageway: its points `p` every 2 m at `s`, with the directions `ahead` and to the `left`."""
+    """The left edge line of a carriageway: its points `p` every 2 m at `s`, with the directions `ahead` and to the `left`, and the
+    level (`layer`) that it is on there."""
 
     def __init__(self, row):
-        join = lambda of: np.vstack([of(row[0]), *(of(w)[1:] for w in row[1:])])
+        join = lambda of: np.concatenate([of(row[0]), *(of(w)[1:] for w in row[1:])])
         self.p, self.left, self.ahead = join(edge), join(lambda w: w.left), join(lambda w: w.ahead)
+        self.layer = join(lambda w: np.full(len(w.s), w.layer))
         self.s = np.r_[0, np.cumsum(np.hypot(*np.diff(self.p, axis=0).T))]
         self.line = shapely.LineString(self.p)
 
@@ -177,7 +179,7 @@ def barriers(ways, scan):
     """[(line with the road's height beside it, height over that, whether it is solid, whether the scan shows it)] between the carriageways
     of measured `ways` (motorway.measure())."""
     sides = [side for row in carriageways(ways) if (side := Side(row)).s[-1] >= SHORT]
-    lefts = [(side.p, side.ahead) for side in sides]
+    lefts = [(side.p, side.ahead, side.layer) for side in sides]
     tree = shapely.STRtree([side.line for side in sides])
     out, rooms = [], []
 

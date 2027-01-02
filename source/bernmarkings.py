@@ -639,8 +639,18 @@ def red_strips(at, edge_a, edge_b, photo, clear, box):
     return out
 
 
-def painted_line(at, corners, width, solid, gap, clear, cut, box):
-    """The paint of a lane line through `corners`, `at` m along its road: solid, or dashes with a `gap` between."""
+def rhythm(length, gap, goes_on):
+    """(where a road's first dash starts, how far apart they start): from its start on, or with half a `gap` left at its start and its end
+    where another road `goes_on` from there, whose own dashes do the same. The `length` is with the JOINT at these ends."""
+    period = DASH + gap
+    if all(goes_on):
+        period = (length - 2 * bridge_lanes.JOINT) / max(1, round((length - 2 * bridge_lanes.JOINT) / period))
+    half = bridge_lanes.JOINT + (period - DASH) / 2
+    return (half if goes_on[0] else (length - half - DASH) % period if goes_on[1] else 0), period
+
+
+def painted_line(at, corners, width, solid, dashes, clear, cut, box):
+    """The paint of a lane line through `corners`, `at` m along its road: solid, or `dashes`: (where the first starts, how far apart they start)."""
     path = shapely.LineString(corners).simplify(.08)
     if path.length < 1.0:
         return []
@@ -649,12 +659,13 @@ def painted_line(at, corners, width, solid, gap, clear, cut, box):
         band = shapely.buffer(path, width / 2, cap_style='flat')
         painted = cut(shapely.intersection(shapely.intersection(band, clear), box))
         return [painted] if not painted.is_empty and painted.area > 0.05 else []
-    # Dashes counted from the start of the way, so that they are where they are
+    # Dashes counted along the whole way, so that they are where they are
     # whichever square the run is cut to
-    out, period = [], DASH + gap
+    out = []
+    first, period = dashes
     along = np.r_[0, np.cumsum(np.linalg.norm(np.diff(corners, axis=0), axis=1))]
     along *= path.length / along[-1]
-    for start in np.arange(math.ceil(at[0] / period) * period, at[-1] - DASH + 1e-9, period):
+    for start in np.arange(first + math.ceil((at[0] - first) / period) * period, at[-1] - DASH + 1e-9, period):
         dash = substring(path, *np.interp([start, start + DASH], at, along))
         if clear.covers(dash):
             band = shapely.buffer(dash, width / 2, cap_style='flat')
@@ -667,7 +678,8 @@ def lane_lines(roads, room, clear, within, box, photo=None, avoid=(), tracks=())
     """The lane lines (dashed and solid, white and yellow) and confirmed red bike lane surfaces
     of `roads` [(line, layout)], as [(kind, paint, polygon)]. `avoid`, if given, is a sequence of
     approach footprints (stop/yield lines, bike boxes) that lane lines keep clear of. `tracks`: street_tracks().
-    A layout's `deck`: where the road is on a bridge, over the ground that is painted."""
+    A layout's `deck`: where the road is on a bridge, over the ground that is painted; `goes on`: whether another one does at its
+    start, and at its end."""
     out = []
     tracks = np.array(tracks, object)
     rails = shapely.union_all([track.offset_curve(side * GAUGE / 2) for track in tracks for side in (1, -1)])
@@ -699,6 +711,7 @@ def lane_lines(roads, room, clear, within, box, photo=None, avoid=(), tracks=())
                 else:
                     colour, solid = dividers[i - 1]
                 width = BIKE_LINE if bike else BUS_LINE if colour == 'yellow' else LANE_LINE
+                dashes = rhythm(line.length, BIKE_GAP if bike else GAP, lay.get('goes on', (False, False)))
                 even = span * i / n
                 place = on_tracks(even, beside, span, width, lay['each way'] and not bike)
                 line_at = edges[:, 0] + (edges[:, 1] - edges[:, 0]) * (place / span)[:, None]
@@ -707,8 +720,10 @@ def lane_lines(roads, room, clear, within, box, photo=None, avoid=(), tracks=())
                 breaks = np.flatnonzero(~(moved < KINK)) + 1
                 for piece in np.split(np.arange(len(at)), breaks):
                     if len(piece) > 1:
-                        out += [('lane', colour, poly if 'deck' not in lay else shapely.difference(poly, lay['deck'])) for poly in
-                                painted_line(at[piece], line_at[piece], width, solid, BIKE_GAP if bike else GAP, bare, cut_avoid, box)]
+                        for poly in painted_line(at[piece], line_at[piece], width, solid, dashes, bare, cut_avoid, box):
+                            beside_deck = shapely.difference(poly, lay['deck']) if 'deck' in lay else poly
+                            if whole_dash(poly, beside_deck.area):
+                                out.append(('lane', colour, beside_deck))
             # 2. Red-painted bike lanes confirmed in the square's aerial photo
             if photo is not None:
                 if right:
@@ -1333,21 +1348,23 @@ def scanned(nodes, ways, chosen, mapped, tracks):
                if tags.get('bridge', 'no') != 'no' and tags.get('highway') in ROADS and (axis := axis_of(ids, nodes))]
     tree = shapely.STRtree([axis for axis, _ in bridges])
     above = lambda axis, layer: [bridges[i][0] for i in tree.query(axis, 'intersects') if bridges[i][1] > layer]
-    marks, on_deck = bridge_marks([s for s in streets if wanted.intersects(s[1])], above, scan, wanted, tracks)
-    return motorway_marks(motorways, nodes, ways, above, scan, wanted) + marks, on_deck
+    marks, on_deck, lanes = bridge_marks([s for s in bridge_lanes.joined(streets) if wanted.intersects(s[1])], above, scan, wanted, tracks)
+    return motorway_marks(motorways, nodes, ways, above, scan, wanted, lanes) + marks, on_deck
 
 
-def motorway_marks(motorways, nodes, ways, above, scan, wanted):
-    """scanned()'s paint of the motorway; `above(axis, level)`: the axes of the bridges over a road."""
+def motorway_marks(motorways, nodes, ways, above, scan, wanted, lanes):
+    """scanned()'s paint of the motorway; `above(axis, level)`: the axes of the bridges over a road; `lanes`: {way of a street on a
+    bridge: its area from kerb to kerb}."""
     city = [w for w in motorways if wanted.intersects(shapely.LineString(w.p))]
-    near = list(dict.fromkeys(w for v in city for w in (v, *motorway.near_ways(v))))
-    motorway.measure(near, scan)
+    # all of them, as the dashes go on from way to way
+    motorway.measure(motorways, scan)
     motorway.join(motorways)
     motorway.chain(motorways)
     # the other streets that the ramps come from and go into
     ends = {i for w in city for i in (w.ids[0], w.ids[-1])}
-    streets = [(axis.buffer(max(2, int(tags['lanes']) if tags.get('lanes', '').isdigit() else 2) * 1.6, cap_style='flat'), motorway.level(tags), ids)
-               for _, tags, ids in ways if tags.get('highway') in ROADS and not motorway.its(tags) and not ends.isdisjoint(ids)
+    streets = [(shapely.union(axis.buffer(max(2, int(tags['lanes']) if tags.get('lanes', '').isdigit() else 2) * 1.6, cap_style='flat'),
+                              lanes.get(way, shapely.Polygon())), motorway.level(tags), ids)
+               for way, tags, ids in ways if tags.get('highway') in ROADS and not motorway.its(tags) and not ends.isdisjoint(ids)
                and (axis := axis_of(ids, nodes))]
     deck_of, out = {}, []
     for w, kind, polygon in motorway.paint(city, scan, streets):
@@ -1361,23 +1378,32 @@ def motorway_marks(motorways, nodes, ways, above, scan, wanted):
 
 
 def bridge_marks(streets, above, scan, wanted, tracks):
-    """scanned()'s paint of the other `streets` on bridges, [(way, axis, level, layout)], and the area of each one's bridge."""
-    out, on_deck = [], {}
+    """scanned()'s paint of the other `streets` on bridges, [(ways, axis, level, layout)], and for each way the area of its bridge and that
+    from kerb to kerb."""
+    out, on_deck, lanes = [], {}, {}
     tracks = np.array(tracks, object)
     track_tree = shapely.STRtree(tracks)
     everywhere = shapely.box(*wanted.buffer(2000).bounds)
-    for way, axis, layer, lay in streets:
+    for its_ways, axis, layer, lay in streets:
         over, kerbs = above(axis, layer), bridge_lanes.kerbs(lay, scan.road(axis))
         # the deck's model can go on past OpenStreetMap's bridge
-        axis = bridge_lanes.longer(axis)
+        axis = bridge_lanes.longer(axis, lay['goes on'])
         deck = bridge_lanes.Deck(axis, scan.squares, over)
         if deck.heights is None:
             continue
-        on_deck[way] = deck.area
         area = bridge_lanes.lanes_area(axis, *kerbs)
+        for way in its_ways:
+            on_deck[way], lanes[way] = deck.area, area
         for kind, colour, shape in lane_lines([(axis, lay)], area, area.buffer(-0.1), everywhere, everywhere, tracks=tracks[track_tree.query(area)]):
-            out += [(kind, colour, painted, height) for painted, height in deck.split(shape)[1]]
-    return out, on_deck
+            painted = deck.split(shape)[1]
+            if whole_dash(shape, sum(piece.area for piece, _ in painted)):
+                out += [(kind, colour, piece, height) for piece, height in painted]
+    return out, on_deck, lanes
+
+
+def whole_dash(shape, left):
+    """Whether a marking can be painted if this area is `left` of it: nearly all of it, unless it is longer than any dash, so an unbroken line."""
+    return left > motorway.WHOLE * shape.area or shape.length / 2 > 1.1 * (DASH + BUS_LINE)
 
 
 def build_square(square, roads, platforms, approaches, tracks, more):
