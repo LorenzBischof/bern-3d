@@ -466,6 +466,27 @@ export function cleanBarrier(b, size) {
   return boundedSimplify(b, [CLEAN, CLEAN / 2, CLEAN / 5], CLEAN, 0.01, simplify) ?? b;
 }
 
+// A barrier in a 500 m or 1 km square: barriers have no sloped roofs whose brightness shifts, so
+// they try tolerances up to `error` while staying within `error` m and 5% area, locking vertices on
+// `size` m leaf borders so adjacent pieces stay joined; otherwise falls back to `shape` (unbounded,
+// as other objects do).
+export function simplifiedBarrier(b, error, shape, size) {
+  if (!simplified(b, error, error)) return null;
+  const lock = gridBorderLock(b.position, size);
+  const run = (e, ...flags) => MeshoptSimplifier.simplifyWithAttributes(b.index, b.position, 3, EMPTY_ATTRS, 0, [], lock, 0, e, ['ErrorAbsolute', ...flags])[0];
+  // 'Prune' takes out small parts with their locked corners too, and their other halves across the border would end there
+  const border = [...new Set(b.index)].filter((v) => lock[v]);
+  const within = (e) => {
+    const index = run(e, 'Prune'), kept = new Set(index);
+    return border.every((v) => kept.has(v)) ? index : run(e);
+  };
+  const steps = [error, 0.25, 0.15, 0.1].filter((e, i) => !i || e < error);
+  const found = boundedSimplify(b, steps, error, 0.05, within);
+  if (found) return found;
+  const fallback = within(shape);
+  return fallback.length ? { ...b, index: fallback } : null;
+}
+
 // Triangles cut along the borders of the squares of `size` m, each in the one of `colours` whose number styleOf(its place in `tris`)
 // gives: {"i,j": piece}. With `normals` of the corners `p`, where the corners of a triangle have the same one, the pieces have theirs.
 export function cutPieces(p, tris, egid, size, styleOf, colours, normals = null) {
