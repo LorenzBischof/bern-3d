@@ -46,7 +46,7 @@ from scipy.spatial import Delaunay, QhullError, cKDTree
 
 import ground_cache
 from ground_streets import mask
-from ground_walls import ASIDE, STEP, sides_of
+from ground_walls import ASIDE, LEVELS, STEP, sides_of
 from swissdata import union
 
 TOLERANCE = 0.30           # m off the terrain
@@ -429,7 +429,7 @@ class Tin:
         if len(below):
             t, k, corner = t[below], k[below], corner[below]
             low, found, _ = self.alti.out(self.points[corner], unit(self.points[triangles[t]].mean(1) - self.points[corner]))
-            levels = np.array([self.meeting[c] for c in corner[found].tolist()]).reshape(found.sum(), -1)
+            levels = np.array([self.meeting[c] for c in corner[found].tolist()]).reshape(-1, LEVELS)   # none where none has a way out
             nearest = np.nanargmin(np.abs(levels - low[found, None]), 1)
             heights[t[found], k[found]] = np.minimum(levels[np.arange(len(levels)), nearest], self.top[corner[found]])
         return heights
