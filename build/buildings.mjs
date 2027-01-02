@@ -139,13 +139,23 @@ export function structure(egid, roof, corners, tris) {
     min[i % 3] = Math.min(min[i % 3], corners[i]);
     max[i % 3] = Math.max(max[i % 3], corners[i]);
   }
-  return { egid, position, solid: new Uint32Array(solid), sheet: new Uint32Array(sheet), min, max, deck: roof ?? DECK };
+  const s = { egid, position, solid: new Uint32Array(solid), sheet: new Uint32Array(sheet), min, max, deck: roof ?? DECK, ownColour: !!roof };
+  // its decks' normals, before they are simplified, so that they are the same in every size of square and in the ground at their edges (bridges.mjs)
+  s.normals = deckNormals(s);
+  return s;
+}
+
+const unit = (v) => { const l = Math.hypot(...v) || 1; return v.map((x) => x / l); };
+
+// A triangle's normal, twice its area long.
+function areaNormal(p, a, b, c) {
+  const u = [0, 1, 2].map((k) => p[3 * b + k] - p[3 * a + k]), w = [0, 1, 2].map((k) => p[3 * c + k] - p[3 * a + k]);
+  return [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
 }
 
 // The part of a triangle's normal that is up (-1 to 1; 0 for one without an area).
 function upward(p, a, b, c) {
-  const u = [0, 1, 2].map((k) => p[3 * b + k] - p[3 * a + k]), w = [0, 1, 2].map((k) => p[3 * c + k] - p[3 * a + k]);
-  const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+  const n = areaNormal(p, a, b, c);
   return n[1] / (Math.hypot(...n) || 1);
 }
 
@@ -179,11 +189,12 @@ function narrow(p, index) {
 
 // Cuts triangles along the borders of the squares of `size` m (counted from GRID). `triangle(a, b, c)` gives its parts
 // as [["i,j", corners], ...], each convex and wound as the triangle; `corner(i)` is where a corner is, of the corners
-// `p` or added by a cut. A cut of an edge is made once, so that all the triangles at it meet there.
-function squareCutter(p, size) {
-  const added = [], cuts = new Map(), count = p.length / 3;
+// `p` or added by a cut, and `normal(i)` its normal, from those of `p`. A cut of an edge is made once, so that all the triangles at it meet there.
+function squareCutter(p, size, normals) {
+  const added = [], between = [], cuts = new Map(), count = p.length / 3;
   const origin = [ORIGIN[0] - GRID[0], ORIGIN[1] - GRID[1]];
   const corner = (i) => (i < count ? p.subarray(3 * i, 3 * i + 3) : added[i - count]);
+  const normal = (i) => (i < count ? normals.slice(3 * i, 3 * i + 3) : between[i - count]);
   // how many squares east (axis 0) or north (1) of GRID a corner is
   const along = (i, axis) => ((axis ? -corner(i)[2] : corner(i)[0]) + origin[axis]) / size;
   const cutAt = (a, b, axis, line) => {
@@ -194,6 +205,7 @@ function squareCutter(p, size) {
       const at = [0, 1, 2].map((k) => u[k] + t * (v[k] - u[k]));
       at[axis ? 2 : 0] = axis ? origin[1] - line * size : line * size - origin[0];
       cuts.set(key, count + added.push(at) - 1);
+      if (normals) between.push(unit([0, 1, 2].map((k) => normal(a)[k] + t * (normal(b)[k] - normal(a)[k]))));
     }
     return cuts.get(key);
   };
@@ -220,12 +232,14 @@ function squareCutter(p, size) {
   };
   return {
     corner,
+    normal,
     triangle: (a, b, c) => strips([a, b, c], 0).flatMap(([i, strip]) => strips(strip, 1).map(([j, part]) => [`${i},${j}`, part])),
   };
 }
 
-// The structure simplified to within `error` m and coloured, cut along the borders of the squares of `size` m:
-// {"i,j": piece}, each piece as a building is (position, colour, index, min, max). Cut, not given whole to one of the
+// The structure simplified to within `error` m and coloured, cut along the borders of the squares of `size` m: [["i,j", piece], ...], a piece as a
+// building is (position, colour, index, min, max). Those of its decks and hidden sides have a `normal` and are drawn as the ground is,
+// so that a street looks the same on a bridge as before it. Cut, not given whole to one of the
 // squares: the triangles, up to hundreds of metres long, differ from one size of square to the next, which would
 // leave holes where squares of two sizes meet. Sheets and the rest are simplified each
 // on its own, and of each what faces up, what faces down and the sides. Many of the decks are a sheet whose two sides
@@ -233,8 +247,8 @@ function squareCutter(p, size) {
 // be drawn in to nothing without an error, which made holes in the bridges. A side of its own has an open border, which
 // the simplifier holds. A sheet is drawn both ways; where the parts meet they may part by the error, which a square
 // is only drawn at when it is less than a pixel (holding their borders kept twice the triangles).
-// Under the tracks' `beds` (beds.mjs), if given, the deck has the track area's colour.
-export function structurePieces(s, error, size, beds) {
+// Under the tracks' `beds` (beds.mjs), if given, the deck has the track area's colour. What is `buried` of its sides (bridges.mjs) looks as the deck.
+export function structurePieces(s, error, size, beds, buried = () => false) {
   const p = s.position;
   // what faces up, what faces down and the sides, by the part of the normal that is up
   const facing = (index) => {
@@ -252,13 +266,47 @@ export function structurePieces(s, error, size, beds) {
     ? [...MeshoptSimplifier.simplify(new Uint32Array(part), p, 3, 0, error, ['ErrorAbsolute', 'Prune'])[0]] : []));
   const sheet = shape(s.sheet), tris = shape(s.solid);
   for (let t = 0; t < sheet.length; t += 3) tris.push(sheet[t], sheet[t + 1], sheet[t + 2], sheet[t], sheet[t + 2], sheet[t + 1]);
-  const upOf = (t) => upward(p, tris[3 * t], tris[3 * t + 1], tris[3 * t + 2]);
-  const style = Array.from({ length: tris.length / 3 }, (_, t) => +(Math.abs(upOf(t)) > UP && !bars[upOf(t) > 0 ? 0 : 1].has(tris[3 * t])));
-  const colours = [[0, 0, 0, 0], [...s.deck, 255], [...TRACK, 255]];
-  const laid = beds?.cut({ count: p.length / 3, at: (c) => [p[3 * c], -p[3 * c + 2], p[3 * c + 1]], tris, takes: (t) => style[t] && upOf(t) > 0 }, error);
-  if (!laid) return cutPieces(p, tris, s.egid, size, (t) => style[t], colours);
-  const corners = new Float32Array([...p, ...laid.added.flatMap(([e, n, h]) => [e, h, -n])]);
-  return cutPieces(corners, laid.tris, s.egid, size, (t) => (laid.inBed[t] ? 2 : style[laid.from[t]]), colours);
+  // what lies flat and is no bar has the deck's colour, from below too
+  const top = [], flat = [], rest = [], inner = [], colour = [...s.deck, 255];
+  for (let t = 0; t < tris.length; t += 3) {
+    const corners = tris.slice(t, t + 3), up = upward(p, ...corners), lies = Math.abs(up) > UP && !bars[up > 0 ? 0 : 1].has(corners[0]);
+    if (lies && up > 0) top.push(...corners);
+    else if (Math.abs(up) < 1 - UP && buried(corners.map((c) => [p[3 * c], -p[3 * c + 2], p[3 * c + 1]]))) inner.push(...corners);
+    else { rest.push(...corners); flat.push(+lies); }
+  }
+  const laid = beds?.cut({ count: p.length / 3, at: (c) => [p[3 * c], -p[3 * c + 2], p[3 * c + 1]], tris: top, takes: () => true }, error);
+  const { added, tris: shown, inBed } = laid ?? { added: [], tris: top, inBed: [] };
+  const normals = laid ? new Float32Array([...s.normals, ...addedNormals(p, s.normals, top, laid)]) : s.normals;
+  const decks = cutPieces(new Float32Array([...p, ...added.flatMap(([e, n, h]) => [e, h, -n])]), [...shown, ...inner], s.egid, size, (t) => inBed[t] ?? 0, [colour, [...TRACK, 255]], normals);
+  return [...decks, ...cutPieces(p, rest, s.egid, size, (t) => flat[t], [[0, 0, 0, 0], colour])];
+}
+
+// The normals of the corners of a structure's decks: of all that meets at a place, by area. Up for the other corners.
+export function deckNormals(s) {
+  const p = s.position, tops = deckTops(s).flat(), out = new Float32Array(p.length).map((_, k) => +(k % 3 === 1)), sums = new Map(), key = (v) => `${p[3 * v]},${p[3 * v + 1]},${p[3 * v + 2]}`;
+  for (let t = 0; t < tops.length; t += 3) {
+    const corners = tops.slice(t, t + 3), n = areaNormal(p, ...corners);
+    for (const v of corners) {
+      const k = key(v), sum = sums.get(k) ?? sums.set(k, [0, 0, 0]).get(k);
+      for (let i = 0; i < 3; i++) sum[i] += n[i];
+    }
+  }
+  for (const v of new Set(tops)) out.set(unit(sums.get(key(v))), 3 * v);
+  return out;
+}
+
+// The normals of the corners that a cut (beds.mjs) added within the triangles `tris`, from those of each triangle's corners.
+function addedNormals(p, normals, tris, { added, tris: parts, from }) {
+  const out = new Float32Array(3 * added.length), count = p.length / 3;
+  parts.forEach((v, i) => {
+    if (v < count || out[3 * (v - count) + 1]) return;
+    const corners = tris.slice(3 * from[Math.floor(i / 3)], 3 * from[Math.floor(i / 3)] + 3), [e, n] = added[v - count];
+    const [a, b, c] = corners.map((k) => [p[3 * k], -p[3 * k + 2]]);
+    const area = (q, r, s) => (r[0] - q[0]) * (s[1] - q[1]) - (r[1] - q[1]) * (s[0] - q[0]), whole = area(a, b, c);
+    const share = [area([e, n], b, c) / whole, area(a, [e, n], c) / whole, area(a, b, [e, n]) / whole];
+    out.set(unit([0, 1, 2].map((k) => corners.reduce((sum, corner, j) => sum + share[j] * normals[3 * corner + k], 0))), 3 * (v - count));
+  });
+  return out;
 }
 
 // The triangles of a structure's decks: what faces up and is no bar.
@@ -488,9 +536,9 @@ export function simplifiedBarrier(b, error, shape, size) {
 }
 
 // Triangles cut along the borders of the squares of `size` m, each in the one of `colours` whose number styleOf(its place in `tris`)
-// gives: {"i,j": piece}. With `normals` of the corners `p`, where the corners of a triangle have the same one, the pieces have theirs.
+// gives: {"i,j": piece}. With `normals` of the corners `p`, the pieces have theirs.
 export function cutPieces(p, tris, egid, size, styleOf, colours, normals = null) {
-  const pieces = new Map(), cut = squareCutter(p, size);
+  const pieces = new Map(), cut = squareCutter(p, size, normals);
   for (let t = 0; t < tris.length; t += 3) {
     const style = styleOf(t / 3);
     for (const [square, corners] of cut.triangle(tris[t], tris[t + 1], tris[t + 2])) {
@@ -502,7 +550,7 @@ export function cutPieces(p, tris, egid, size, styleOf, colours, normals = null)
           piece.ids.set(id, piece.ids.size);
           piece.position.push(...cut.corner(i));
           piece.colour.push(...colours[style]);
-          if (normals) piece.normal.push(...normals.slice(3 * tris[t], 3 * tris[t] + 3));
+          if (normals) piece.normal.push(...cut.normal(i));
         }
         return piece.ids.get(id);
       });

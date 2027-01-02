@@ -88,7 +88,7 @@ test("a deck has the track area's colour under a bed, and its own beside it", as
   const deck = structure(0, [156, 146, 134], new Float64Array(corners), new Uint32Array([4, 5, 6, 4, 6, 7, 0, 2, 1, 0, 3, 2]));
   for (const [error, half] of [[0.01, 1.755], [2, 2.4]]) {
     let coloured = 0, whole = 0;
-    for (const { position: p, colour, index } of structurePieces(deck, error, 1000, new TrackBeds(straight)).values()) {
+    for (const [, { position: p, colour, index }] of structurePieces(deck, error, 1000, new TrackBeds(straight))) {
       const at = (c) => [p[3 * c], -p[3 * c + 2]], isTrack = (t) => colour.subarray(4 * index[3 * t], 4 * index[3 * t] + 3).join() === rgb(COVER.Bahn).join();
       coloured += areaOf(at, index, isTrack);
       whole += areaOf(at, index, () => true);

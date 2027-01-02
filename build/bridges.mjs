@@ -11,11 +11,12 @@
 //
 // This module detects each structure's open deck abutment edges (where traffic enters from a
 // street, sidewalk, rail or paved surface, excluding railings/parapets, underpasses and high
-// canopies), splits ground edges that cross those abutment lines without T-junctions, ramps the
+// canopies), gives the ground an edge along those abutment lines without T-junctions, ramps the
 // dipping approach ground smoothly up to the deck height over REACH m, and clamps any ground
 // vertices strictly under a deck safely below the deck surface so nothing clips through.
 // Ground triangles tucked under a deck near its height are flagged (`g.underDeck`) so the build
-// keeps street-side vertex normals flat across the abutment seam.
+// keeps street-side vertex normals flat across the abutment seam, where the street is lit as
+// the deck (`g.seam`). The decks are drawn as ground (structurePieces in buildings.mjs), in the colour of what they lead to.
 
 const APPROACH_COVERS = ['Strasse_Weg', 'Trottoir', 'Verkehrsinsel', 'Bahn', 'Bahnsteig', 'uebrige_befestigte', 'Fussgaengerstreifen',
   'Markierung_weiss', 'Markierung_blau', 'Markierung_gelb', 'Markierung_rot'];
@@ -28,8 +29,10 @@ const REACH = 8.0;          // m: approach blend length outside the abutment
 const SIDE_TAPER = 3.0;     // m: lateral fade past the ends of an abutment line
 const MAX_DIP = 3.5;        // m: largest bare-earth dip accepted right at the abutment (0.5 m out)
 const MAX_RISE = 1.2;       // m: largest ground-over-deck offset accepted at the abutment
+const SMALL_STEP = 0.5;     // m: a deck this near the ground beside it is joined to it, whatever lies beyond
 const MAX_PLATEAU = 1.2;    // m: approach ground must come within this of deck within REACH
 const DECK_CLEAR = 0.04;    // m: keep under-deck ground vertices at least this far below deck top
+const ON_EDGE = 0.005;      // m: a deck's corner this near an edge of the ground is on it
 const KERB_DOWN = 0.05;     // m: keep Randstein bottom vertices below the lower surface
 const CELL = 8;             // m: spatial hash cell size
 
@@ -80,6 +83,8 @@ export class Cells {
   }
 }
 
+const mixed = (from, to, t) => from.map((x, k) => x + t * (to[k] - x));
+
 const smoothstep01 = (t) => {
   const x = Math.max(0, Math.min(1, t));
   return x * x * (3 - 2 * x);
@@ -122,7 +127,8 @@ function analyzeStructure(s) {
       const minH = Math.min(h0, h1, h2), maxH = Math.max(h0, h1, h2);
       const area2d = 0.5 * Math.abs(nz);
       if (Math.abs(nz) > DECK_NY * len && area2d > MIN_AREA) {
-        horiz.push({ e0, n0, h0, e1, n1, h1, e2, n2, h2, minE, maxE, minN, maxN, minH, maxH });
+        const normals = [a, b, c].map((v) => [s.normals[3 * v], -s.normals[3 * v + 2], s.normals[3 * v + 1]]);
+        horiz.push({ e0, n0, h0, e1, n1, h1, e2, n2, h2, minE, maxE, minN, maxN, minH, maxH, normals });
       } else if (Math.abs(nz) < 0.5 * len && maxH - minH > 0.25) {
         // Vertical wall / parapet / railing face for rejecting non-entrance side edges
         const hlen = Math.hypot(nx, ny) || 1;
@@ -179,14 +185,73 @@ function segmentCross(ae, an, be, bn, ce, cn, de, dn) {
   return { alpha, beta: Math.max(0, Math.min(1, beta)) };
 }
 
+// Where on the edge (a -> b) an end of an abutment segment is, as segmentCross tells it, or null.
+function endOnEdge(ae, an, be, bn, seg) {
+  const de = be - ae, dn = bn - an, length2 = de * de + dn * dn;
+  for (const [e, n, beta] of [[seg.e0, seg.n0, 0], [seg.e1, seg.n1, 1]]) {
+    const alpha = ((e - ae) * de + (n - an) * dn) / length2, margin = 2 * ON_EDGE / Math.sqrt(length2);
+    if (alpha > margin && alpha < 1 - margin && Math.hypot(ae + alpha * de - e, an + alpha * dn - n) <= ON_EDGE) return { alpha, beta };
+  }
+  return null;
+}
+
+// Puts the ends of the abutment segments into the triangles of ground square `g` that they are in, so that splitting the edges
+// that cross the segments (splitGroundAlongAbutments) leaves the ground an edge along all of the deck's, its corners too. What is
+// within ON_EDGE of a triangle's side is left to that. Returns {corner: { zDeck, normal }}, the deck's there.
+function cornersInGround(g, segments, waterKinds) {
+  const corners = new Cells(4), targets = new Map(), seen = new Set();
+  for (const s of segments) {
+    for (const [e, n, zDeck, normal] of [[s.e0, s.n0, s.z0, s.normals[0]], [s.e1, s.n1, s.z1, s.normals[1]]]) {
+      const x = Math.round((e - g.e0) * 1000), y = Math.round((n - g.n0) * 1000), key = pair(x, y);
+      if (x <= 0 || y <= 0 || x >= 1e6 || y >= 1e6 || seen.has(key)) continue;
+      seen.add(key);
+      corners.addBox(x / 1000, y / 1000, x / 1000, y / 1000, { x, y, zDeck, normal });
+    }
+  }
+  if (!seen.size) return targets;
+  const raw = Array.from(g.raw), tris = [], from = [];
+  const add = (a, b, c, t, points) => {
+    const [ax, ay, bx, by, cx, cy] = [a, b, c].flatMap((v) => [raw[3 * v], raw[3 * v + 1]]), area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    const inside = points.filter(({ x, y }) => [[ax, ay, bx, by], [bx, by, cx, cy], [cx, cy, ax, ay]].every(([px, py, qx, qy]) =>
+      ((qx - px) * (y - py) - (qy - py) * (x - px)) * Math.sign(area) > 1000 * ON_EDGE * Math.hypot(qx - px, qy - py)));
+    if (!inside.length) { tris.push(a, b, c); from.push(t); return; }
+    const [target, ...rest] = inside, { x, y } = target, v = raw.length / 3;
+    const u = ((x - ax) * (cy - ay) - (y - ay) * (cx - ax)) / area, w = ((bx - ax) * (y - ay) - (by - ay) * (x - ax)) / area;
+    const h = raw[3 * a + 2] + u * (raw[3 * b + 2] - raw[3 * a + 2]) + w * (raw[3 * c + 2] - raw[3 * a + 2]);
+    if (h / 1000 < target.zDeck - MAX_DIP || h / 1000 > target.zDeck + MAX_RISE) { add(a, b, c, t, rest); return; }
+    raw.push(x, y, Math.round(h));
+    targets.set(v, target);
+    for (const [p, q] of [[a, b], [b, c], [c, a]]) add(p, q, v, t, rest);
+  };
+  for (let t = 0; t < g.cover.length; t++) {
+    const a = g.tris[3 * t], b = g.tris[3 * t + 1], c = g.tris[3 * t + 2];
+    const west = Math.min(raw[3 * a], raw[3 * b], raw[3 * c]) / 1000, east = Math.max(raw[3 * a], raw[3 * b], raw[3 * c]) / 1000;
+    const south = Math.min(raw[3 * a + 1], raw[3 * b + 1], raw[3 * c + 1]) / 1000, north = Math.max(raw[3 * a + 1], raw[3 * b + 1], raw[3 * c + 1]) / 1000;
+    const hit = !waterKinds.has(g.cover[t]) && corners.some(west, south, east, north, () => true);
+    add(a, b, c, t, hit ? corners.near((west + east) / 2, (south + north) / 2, Math.max(east - west, north - south) / 2) : []);
+  }
+  Object.assign(g, { raw: new Int32Array(raw), tris: new Uint32Array(tris), cover: Uint8Array.from(from, (t) => g.cover[t]),
+    surface: g.surface && Uint8Array.from(from, (t) => g.surface[t]) });
+  return targets;
+}
+
 // Conforming edge split of ground square `g` along abutment segments (zero T-junctions).
 function splitGroundAlongAbutments(g, segGrid, waterKinds) {
   let raw = g.raw, tris = g.tris, cover = g.cover, surface = g.surface;
-  const seamTargets = new Map(); // vertex index -> exact deck height (m)
+  // the triangles with an edge near a segment; the others, nearly all, stay as they are
+  let active = new Uint8Array(cover.length);
+  for (let t = 0; t < active.length; t++) {
+    const a = 3 * tris[3 * t], b = 3 * tris[3 * t + 1], c = 3 * tris[3 * t + 2];
+    const west = Math.min(raw[a], raw[b], raw[c]), east = Math.max(raw[a], raw[b], raw[c]), south = Math.min(raw[a + 1], raw[b + 1], raw[c + 1]), north = Math.max(raw[a + 1], raw[b + 1], raw[c + 1]);
+    active[t] = +segGrid.some(g.e0 + west / 1000 - 0.1, g.n0 + south / 1000 - 0.1, g.e0 + east / 1000 + 0.1, g.n0 + north / 1000 + 0.1, () => true);
+  }
+  if (!active.includes(1)) return new Map();
+  const seamTargets = new Map(); // vertex index -> { zDeck, normal }, the deck's height (m) and normal there
 
-  for (let pass = 0; pass < 2; pass++) {
+  // once an edge a pass: most are crossed once, the long ones with the deck's corners on them more often
+  for (let pass = 0; pass < 6; pass++) {
     const nt = tris.length / 3;
-    const edgeSplit2d = new Map(); // canonical 2D edge key -> { alpha, eMm, nMm, zDeck }
+    const edgeSplit2d = new Map(); // canonical 2D edge key -> { alpha, eMm, nMm, zDeck, normal }
     // the split edges' ends, each place as one number: getMid makes the key only of an edge with
     // both ends among them (two places that came out the same number only cost that key)
     const ends = new Set(), xy = (v) => pair(raw[3 * v], raw[3 * v + 1]);
@@ -197,7 +262,7 @@ function splitGroundAlongAbutments(g, segGrid, waterKinds) {
 
     // 1. Find all 2D edges crossing an abutment segment near deck height
     for (let t = 0; t < nt; t++) {
-      if (waterKinds.has(cover[t])) continue;
+      if (!active[t] || waterKinds.has(cover[t])) continue;
       for (let k = 0; k < 3; k++) {
         const a = tris[3 * t + k], b = tris[3 * t + (k + 1) % 3];
         const aeMm = raw[3 * a], anMm = raw[3 * a + 1];
@@ -219,7 +284,7 @@ function splitGroundAlongAbutments(g, segGrid, waterKinds) {
         for (const seg of near) {
           const zSeg = 0.5 * (seg.z0 + seg.z1);
           if (maxZ < zSeg - MAX_DIP - 1.5 || minZ > zSeg + MAX_RISE + 1.0) continue;
-          const hit = segmentCross(pe, pn, qe, qn, seg.e0, seg.n0, seg.e1, seg.n1);
+          const hit = segmentCross(pe, pn, qe, qn, seg.e0, seg.n0, seg.e1, seg.n1) ?? endOnEdge(pe, pn, qe, qn, seg);
           if (!hit) continue;
           const distMid = Math.abs(hit.alpha - 0.5);
           if (!best || distMid < best.distMid) {
@@ -228,7 +293,7 @@ function splitGroundAlongAbutments(g, segGrid, waterKinds) {
               distMid,
               eMm: Math.round(raw[3 * p] + hit.alpha * (raw[3 * q] - raw[3 * p])),
               nMm: Math.round(raw[3 * p + 1] + hit.alpha * (raw[3 * q + 1] - raw[3 * p + 1])),
-              zDeck: seg.z0 + hit.beta * (seg.z1 - seg.z0),
+              zDeck: seg.z0 + hit.beta * (seg.z1 - seg.z0), normal: mixed(...seg.normals, hit.beta),
             };
           }
         }
@@ -258,7 +323,7 @@ function splitGroundAlongAbutments(g, segGrid, waterKinds) {
       const nv = newRaw.length / 3;
       newRaw.push(info.eMm, info.nMm, zMm);
       edgeVert3d.set(k3, nv);
-      seamTargets.set(nv, info.zDeck);
+      seamTargets.set(nv, info);
       return nv;
     };
 
@@ -266,9 +331,11 @@ function splitGroundAlongAbutments(g, segGrid, waterKinds) {
     const newTris = [], from = [];   // the triangles, and which of `tris` each is a part of
     for (let t = 0; t < nt; t++) {
       const v0 = tris[3 * t], v1 = tris[3 * t + 1], v2 = tris[3 * t + 2];
+      if (!active[t]) { newTris.push(v0, v1, v2); from.push(t); continue; }
       const m01 = getMid(v0, v1), m12 = getMid(v1, v2), m20 = getMid(v2, v0);
       const count = (m01 >= 0) + (m12 >= 0) + (m20 >= 0);
       if (count === 0) {
+        active[t] = 0;   // nor will any be later
         newTris.push(v0, v1, v2);
         from.push(t);
       } else if (count === 1) {
@@ -298,6 +365,7 @@ function splitGroundAlongAbutments(g, segGrid, waterKinds) {
     tris = new Uint32Array(newTris);
     cover = Uint8Array.from(from, (t) => cover[t]);
     surface = surface && Uint8Array.from(from, (t) => surface[t]);
+    active = Uint8Array.from(from, (t) => active[t]);
   }
 
   g.raw = raw;
@@ -307,10 +375,22 @@ function splitGroundAlongAbutments(g, segGrid, waterKinds) {
   return seamTargets;
 }
 
-// Adjust all ground squares in place against the structures' decks.
-export function prepareBridges(grounds, structures, kinds) {
-  if (!grounds.length || !structures.length) return { abutments: 0, splitTris: 0, adjustedVerts: 0, clampedVerts: 0 };
+// The part from `from` to `to` (shares of an edge of `len` m) in equal pieces of up to `step` m, as [from, to].
+function spans(from, to, len, step) {
+  const count = Math.max(1, Math.ceil((to - from) * len / step - 1e-6));
+  return Array.from({ length: count }, (_, k) => [from + (to - from) * k / count, from + (to - from) * (k + 1) / count]);
+}
 
+// A piece of an edge without what is `under` something: all of it, none, or what is left of it in pieces of FINE_STEP.
+const FINE_STEP = 0.2;   // m
+function uncovered(span, len, under) {
+  const isUnder = ([from, to]) => [0.02, 0.5, 0.98].some((t) => under(from + t * (to - from)));
+  return isUnder(span) ? spans(...span, len, FINE_STEP).filter((part) => !isUnder(part)) : [span];
+}
+
+// Adjust all ground squares in place against the structures' decks. Returns the `segments` that they are joined at, which of
+// each structure's sides are `buried` (structurePieces), and counts.
+export function prepareBridges(grounds, structures, kinds) {
   const approachKinds = new Set(APPROACH_COVERS.map((k) => kinds.indexOf(k)).filter((i) => i >= 0));
   const waterKinds = new Set(WATER_COVERS.map((k) => kinds.indexOf(k)).filter((i) => i >= 0));
   const kerbKind = kinds.indexOf('Randstein');
@@ -324,6 +404,7 @@ export function prepareBridges(grounds, structures, kinds) {
   for (const s of structures) {
     const info = analyzeStructure(s);
     if (!info) continue;
+    info.structure = s;
     analyzed.push(info);
     const box = { minE: s.min[0] - REACH - 4, maxE: s.max[0] + REACH + 4, minN: s.min[1] - REACH - 4, maxN: s.max[1] + REACH + 4 };
     boxCells.addBox(box.minE, box.minN, box.maxE, box.maxN, box);
@@ -336,7 +417,7 @@ export function prepareBridges(grounds, structures, kinds) {
   const gndGrid = new Cells(10);
   for (const g of grounds) {
     if (!nearAnyStructure(g.e0, g.n0, g.e0 + 1000, g.n0 + 1000)) continue;
-    const { raw, tris, cover, e0, n0 } = g;
+    const { raw, tris, cover, surface, e0, n0 } = g;
     const nt = tris.length / 3;
     for (let t = 0; t < nt; t++) {
       if (cover[t] === kerbKind) continue;
@@ -351,7 +432,7 @@ export function prepareBridges(grounds, structures, kinds) {
       if (!nearAnyStructure(minE, minN, maxE, maxN)) continue;
       gndGrid.addBox(minE, minN, maxE, maxN, {
         e0: ae, n0: an, h0: ah, e1: be, n1: bn, h1: bh, e2: ce, n2: cn, h2: ch,
-        minE, maxE, minN, maxN, cover: cover[t],
+        minE, maxE, minN, maxN, cover: cover[t], surface: surface?.[t] ?? 0,
       });
     }
   }
@@ -360,14 +441,14 @@ export function prepareBridges(grounds, structures, kinds) {
     let best = null;
     for (const tri of gndGrid.near(e, n, 0)) {
       const z = triHeightAt(tri, e, n);
-      if (z !== null && (!best || z > best.z)) best = { z, cover: tri.cover };
+      if (z !== null && (!best || z > best.z)) best = { z, cover: tri.cover, surface: tri.surface };
     }
     return best;
   };
 
   // 3. Detect open abutment segments for every structure
   const segments = [];
-  for (const { top, topGrid, walls } of analyzed) {
+  for (const { structure, top, topGrid, walls } of analyzed) {
     for (const tri of top) {
       const verts = [[tri.e0, tri.n0, tri.h0], [tri.e1, tri.n1, tri.h1], [tri.e2, tri.n2, tri.h2]];
       for (let k = 0; k < 3; k++) {
@@ -375,16 +456,23 @@ export function prepareBridges(grounds, structures, kinds) {
         const de = b[0] - a[0], dn = b[1] - a[1], len = Math.hypot(de, dn);
         if (len < 0.05) continue;
         const n1e = dn / len, n1n = -de / len;
-        const steps = Math.max(1, Math.ceil(len / SEG_STEP));
-        for (let j = 0; j < steps; j++) {
-          const t0 = j / steps, t1 = (j + 1) / steps;
-          const e0 = a[0] + t0 * de, n0 = a[1] + t0 * dn, z0 = a[2] + t0 * (b[2] - a[2]);
-          const e1 = a[0] + t1 * de, n1 = a[1] + t1 * dn, z1 = a[2] + t1 * (b[2] - a[2]);
-          const me = 0.5 * (e0 + e1), mn = 0.5 * (n0 + n1), mz = 0.5 * (z0 + z1);
-          const in1 = deckZAt(topGrid, me + 0.25 * n1e, mn + 0.25 * n1n, mz - 1.5, mz + 1.5) !== null;
-          const in2 = deckZAt(topGrid, me - 0.25 * n1e, mn - 0.25 * n1n, mz - 1.5, mz + 1.5) !== null;
-          if (in1 === in2) continue;
-          const outE = in1 ? -n1e : n1e, outN = in1 ? -n1n : n1n;
+        const pointAt = (t) => [a[0] + t * de, a[1] + t * dn, a[2] + t * (b[2] - a[2])];
+        // on which side of it the deck is, 1 or -1, or 0 for both or none
+        const deckSide = ([from, to]) => {
+          const [e, n, z] = pointAt((from + to) / 2);
+          const [one, two] = [0.25, -0.25].map((off) => deckZAt(topGrid, e + off * n1e, n + off * n1n, z - 1.5, z + 1.5) !== null);
+          return one === two ? 0 : one ? 1 : -1;
+        };
+        // what lies under another part of the deck, as a street under the sidewalk's slab, is no edge
+        const under = (t) => {
+          const [e, n, z] = pointAt(t);
+          return [0.1, -0.1].some((off) => deckZAt(topGrid, e + off * n1e, n + off * n1n, z + 0.05, z + 1.0) !== null);
+        };
+        for (const span of spans(0, 1, len, SEG_STEP).filter(deckSide).flatMap((part) => uncovered(part, len, under))) {
+          const side = deckSide(span);
+          if (!side) continue;
+          const [e0, n0, z0] = pointAt(span[0]), [e1, n1, z1] = pointAt(span[1]);
+          const me = 0.5 * (e0 + e1), mn = 0.5 * (n0 + n1), mz = 0.5 * (z0 + z1), outE = -side * n1e, outN = -side * n1n;
 
           // Reject raised parapets/railings/towers whose interior is a lower deck
           const inDeck = deckZAt(topGrid, me - 1.2 * outE, mn - 1.2 * outN, -Infinity, mz + 0.5);
@@ -416,14 +504,17 @@ export function prepareBridges(grounds, structures, kinds) {
               reach = Math.max(4, d);
             }
           }
-          if (!okPlateau) continue;
+          if (!okPlateau) {
+            if (Math.abs(dz0) > SMALL_STEP) continue;
+            reach = 2;
+          }
           // Prefer the farthest valid approach sample at REACH for smooth slope matching
           const gEnd = groundAt(me + REACH * outE, mn + REACH * outN);
           if (gEnd && approachKinds.has(gEnd.cover) && Math.abs(mz - gEnd.z) <= MAX_PLATEAU + 1.0) {
             zFar = gEnd.z;
             reach = REACH;
           }
-          segments.push({ e0, n0, z0, e1, n1, z1, outE, outN, zFar, reach });
+          segments.push({ structure, e0, n0, z0, e1, n1, z1, outE, outN, zFar, reach, normals: span.map((t) => mixed(tri.normals[k], tri.normals[(k + 1) % 3], t)), cover: g0.cover, surface: g0.surface });
         }
       }
     }
@@ -440,7 +531,7 @@ export function prepareBridges(grounds, structures, kinds) {
   for (const g of grounds) {
     if (!nearAnyStructure(g.e0, g.n0, g.e0 + 1000, g.n0 + 1000)) continue;
     const ntBefore = g.tris.length / 3;
-    const seamTargets = splitGroundAlongAbutments(g, segGrid, waterKinds);
+    const seamTargets = new Map([...cornersInGround(g, segments, waterKinds), ...splitGroundAlongAbutments(g, segGrid, waterKinds)]);
     splitTris += g.tris.length / 3 - ntBefore;
 
     const { raw, tris, cover, e0, n0 } = g;
@@ -466,6 +557,7 @@ export function prepareBridges(grounds, structures, kinds) {
     for (let v = 0; v < nv; v++) origZ[v] = raw[3 * v + 2];
     const coloc = new Map();
     const modified = new Uint8Array(nv);
+    const seam = new Map();   // the corners on a deck's edge: its normal there
     const addColoc = (v) => {
       const k = `${raw[3 * v]},${raw[3 * v + 1]}`;
       let arr = coloc.get(k);
@@ -478,14 +570,24 @@ export function prepareBridges(grounds, structures, kinds) {
       if (!nearAnyStructure(ve, vn, ve, vn)) continue;
       // water stays as it is, but a kerb's bottom goes with it (a quay wall's foot)
       addColoc(v);
-      if (isWater[v]) continue;
+      if (isWater[v]) {
+        // the edge of a quay is the water's corner too: not through a deck
+        const deck = isApproach[v] ? deckZAt(allDecks, ve, vn, vz - MAX_RISE, vz + DECK_CLEAR) : null;
+        if (deck !== null) {
+          raw[3 * v + 2] = Math.round((deck - DECK_CLEAR) * 1000);
+          modified[v] = 1;
+          clampedVerts++;
+        }
+        continue;
+      }
       const kerbOnly = hasKerb[v] && !hasNonKerb[v];
       if (kerbOnly) continue;
 
       // Exact seam vertex created by edge split: snap directly to deck height
       if (seamTargets.has(v)) {
-        const zNew = seamTargets.get(v);
-        raw[3 * v + 2] = Math.round(zNew * 1000);
+        const { zDeck, normal } = seamTargets.get(v);
+        raw[3 * v + 2] = Math.round(zDeck * 1000);
+        seam.set(v, normal);
         modified[v] = 1;
         adjustedVerts++;
         continue;
@@ -508,7 +610,7 @@ export function prepareBridges(grounds, structures, kinds) {
         const dist = Math.hypot(ve - qe, vn - qn);
         if (dist < bestScore) {
           bestScore = dist;
-          nearSeg = { seg, qz, dFwd: Math.max(0, dFwd), dSide, dist };
+          nearSeg = { seg, qz, dFwd: Math.max(0, dFwd), dSide, dist, share: sClamp };
         }
       }
 
@@ -520,6 +622,7 @@ export function prepareBridges(grounds, structures, kinds) {
       if (zDeckInside !== null) {
         if (nearSeg && nearSeg.dist < 0.05) {
           raw[3 * v + 2] = Math.round(zDeckInside * 1000);
+          seam.set(v, mixed(...nearSeg.seg.normals, nearSeg.share));
           modified[v] = 1;
           adjustedVerts++;
         } else if (vz > zDeckInside - DECK_CLEAR) {
@@ -544,6 +647,7 @@ export function prepareBridges(grounds, structures, kinds) {
         if (w > 1e-4) {
           const zNew = vz + w * (zRamp - vz);
           raw[3 * v + 2] = Math.round(zNew * 1000);
+          if (nearSeg.dist < 0.05) seam.set(v, mixed(...seg.normals, nearSeg.share));
           modified[v] = 1;
           adjustedVerts++;
         }
@@ -583,8 +687,51 @@ export function prepareBridges(grounds, structures, kinds) {
       const zd = deckZAt(allDecks, ce, cn, ch - 0.5, ch + MAX_DIP + 2.0);
       if (zd !== null) underDeck[t] = 1;
     }
-    g.underDeck = underDeck;
+    Object.assign(g, { underDeck, seam });
   }
 
-  return { abutments: segments.length, splitTris, adjustedVerts, clampedVerts };
+  const buried = new Map(analyzed.map(({ structure, topGrid }) => [structure, buriedSides(structure, topGrid, segGrid)]));
+  return { segments, buried, splitTris, adjustedVerts, clampedVerts };
+}
+
+// Gives each structure whose deck's own colour isn't known that of the ground it leads on to, `colourOf(cover, surface)` of the
+// most of its abutment: a railway's or a path's bridge isn't the streets' grey.
+export function colourDecks(segments, colourOf) {
+  const found = new Map();
+  for (const { structure, cover, surface, e0, n0, e1, n1 } of segments) {
+    if (structure.ownColour) continue;
+    const colour = colourOf(cover, surface).join(), shares = found.get(structure) ?? found.set(structure, new Map()).get(structure);
+    shares.set(colour, (shares.get(colour) ?? 0) + Math.hypot(e1 - e0, n1 - n0));
+  }
+  for (const [s, shares] of found) s.deck = [...shares].reduce((a, b) => (b[1] > a[1] ? b : a))[0].split(',').map(Number);
+  return found.size;
+}
+
+// Whether a side of a structure, a triangle of corners [east, north, height], is hidden all along its top: where the deck goes on behind it, as between
+// two slabs, or it faces the ground that is joined to it (`segments`). Cracks a pixel wide show it nevertheless, as pale as a wall, if it doesn't look like the deck.
+// Not what stands under a deck, as a pier, nor a wall that only ends level with it.
+const BURIED = 0.1;   // m beside it
+const STEP_UP = 0.6;  // m that the deck is higher on one side at most, as a sidewalk
+const SLAB = 1.5;     // m that a slab is thick at most
+function buriedSides(structure, topGrid, segGrid) {
+  return (corners) => {
+    const [p, q, r] = corners;
+    const across = [(q[1] - p[1]) * (r[2] - p[2]) - (q[2] - p[2]) * (r[1] - p[1]), (q[2] - p[2]) * (r[0] - p[0]) - (q[0] - p[0]) * (r[2] - p[2])];
+    const length = Math.hypot(...across);
+    if (length < 1e-9) return false;
+    const [x, y] = across.map((v) => v / length);
+    const [a, b, c] = [...corners].sort((v, w) => w[2] - v[2]);
+    // along its top; where its highest corner is alone, along that of the rectangle it is half of
+    const [below, beyond] = [b, c].sort((v, w) => Math.hypot(v[0] - a[0], v[1] - a[1]) - Math.hypot(w[0] - a[0], w[1] - a[1]));
+    const end = a[2] - b[2] < BURIED ? b : [beyond[0], beyond[1], beyond[2] + a[2] - below[2]];
+    return [0.1, 0.5, 0.9].map((t) => mixed(a, end, t)).every(([e, n, z]) => {
+      const [one, two] = [BURIED, -BURIED].map((off) => deckZAt(topGrid, e + off * x, n + off * y, z - BURIED, z + STEP_UP));
+      if (a[2] - c[2] < SLAB && one !== null && two !== null && Math.min(one, two) < z + BURIED) return true;
+      return segGrid.near(e, n, BURIED).some((j) => {
+        if (j.structure !== structure) return false;
+        const de = j.e1 - j.e0, dn = j.n1 - j.n0, l = Math.hypot(de, dn), t = ((e - j.e0) * de + (n - j.n0) * dn) / l;
+        return x * j.outE + y * j.outN > 0.99 && Math.abs((e - j.e0) * dn - (n - j.n0) * de) < BURIED * l && t > -BURIED && t < l + BURIED && Math.abs(j.z0 - z) < 0.5;
+      });
+    });
+  };
 }
