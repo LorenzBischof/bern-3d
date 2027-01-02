@@ -48,7 +48,8 @@ import { TileCache, digestOf } from './reuse.mjs';
 import { writeShadows } from './shadows.mjs';
 import { writeTrees } from './trees.mjs';
 import { readArcades } from './arcades.mjs';
-import { addWindows } from './facades.mjs';
+import { readBalconies } from './balconies.mjs';
+import { addWindows, wallRgbOf } from './facades.mjs';
 import { readSculptures, standsFor } from './sculptures.mjs';
 
 // the largest square of the land round the city with content of its own
@@ -203,6 +204,10 @@ async function build(tilesDir, out, cache, layers) {
     { grounds, kinds: index.ground.kinds, arcades });
   console.log(`windows: on ${windowed.walls} walls of ${windowed.buildings} buildings; ${windowed.arcades} houses' parts of arcades and passages and `
     + `${windowed.cellars} cellars' doors built, ${windowed.lowered} ground corners lowered and ${windowed.cut} triangles cut under them`);
+  // the balconies and canopies (source/balconies.py), left out with their building as the doors are, their railings in its walls' colour
+  for (const b of readBalconies(JSON.parse(readFileSync(join(tilesDir, 'balconies.json'), 'utf8')), ORIGIN, (b) => wallRgbOf(b, register.get(b.egid)))) {
+    if (!gone.has(b.egid) && inArea(squareOf(b.middle))) leafOf(...b.middle).buildings.push(b);
+  }
   // the ground kept under the tracks' beds
   console.log(`rails: ${bedsOverGround(grounds, rails)} ground corners lowered under the tracks' beds`);
   for (const g of grounds) finishGround(g, index.ground.kinds, painted(g).crossings, materials);

@@ -348,7 +348,7 @@ const WALL_PALETTES = {
   other: [[227, 223, 215], [222, 218, 209], [230, 226, 218], [218, 215, 207]],
 };
 
-function wallRgbOf(b, entry) {
+export function wallRgbOf(b, entry) {
   const key = b.egid || ((Math.round((b.middle?.[0] ?? 0) * 10) * 73856093) ^ (Math.round((b.middle?.[1] ?? 0) * 10) * 19349663));
   const seed = Math.imul(key, 2654435761) >>> 0;
   let palette = WALL_PALETTES.other;
