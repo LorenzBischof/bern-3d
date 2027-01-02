@@ -42,3 +42,8 @@ export function readBalconies(rows, origin, wallOf = () => [0, 0, 0]) {
     return { egid, position: new Float32Array(position), colour: new Uint8Array(colour), index: new Uint32Array(index), min, max, middle };
   });
 }
+
+// The same rows by their building, for its windows (facades.mjs): { EGID: [{ outline: [[x, z], ...], floors }] }, without the roofs.
+export const balconiesOf = (rows, origin) => Map.groupBy(rows.map(({ egid, outline, floors, roof }) => (
+  { egid, outline: outline[0].map(([e, n]) => [e - origin[0], origin[1] - n]), floors: roof ? floors.slice(0, -1) : floors }
+)).filter((b) => b.floors.length), (b) => b.egid);
