@@ -57,6 +57,9 @@ const DEPTH_FROM = 10, DEPTH_TO = 16, DEPTH_TALL = 20;
 // the screen's own pixels a tree is high over which it goes over from three blended views to one. With one it jumps
 // to the next view as the camera turns or tilts, so not before that is too small to see.
 const SINGLE_FROM = 10, SINGLE_TO = 6;
+// m/px over which the lamps' light on the trees goes over to the coarse map alone: 'far' (impostorMaterial) has no other,
+// and the trees of a file go over to that all at once, where one of DEPTH_TALL m would even if all are lower
+const LAMPS_FAR_PX = [DEPTH_TALL / SINGLE_TO / 2, DEPTH_TALL / SINGLE_TO];
 const LEFT_OUT = 0.5;      // a view of less than this share of the main one's weight isn't read, once a tree is small
 const LEAN_FROM = 30, LEAN_TO = 15;   // the screen's own pixels a tree is high over which they go
 const TENT = 0.8;          // the share of the crown's depth from its middle to its front that the tent bulges
@@ -64,6 +67,7 @@ const TENT = 0.8;          // the share of the crown's depth from its middle to 
 // trees are there. Crowns that overlap cover each other differently then, which shows on larger ones.
 const TENT_FROM = 16, TENT_TO = 10;
 const SPLIT_REACH = 34 * DEPTH_TALL;   // m within which a file is split into its sub-chunks, or as far as its 3D models reach
+const TENT_MEAN = 0.4;     // how high the tent is over a round crown on average, of its middle's height
 const FRONT = 0.5;         // crown radii in front of the crown's middle at which the flattened tent lies, about where its leaves are seen
 const SUB_SIZE = 500;      // m, spatial sub-chunks for close 2 km files (culling, Early-Z order & tight near tier)
 const SUB_CACHE = 8;       // max split 2 km files kept in GPU memory (bounded LRU)
@@ -97,7 +101,7 @@ const INSTANCE = /* glsl */`
 
 function common(shader, { reveal, thin, extend, shade }, instance, farOnly = false) {
   Object.assign(shader.uniforms, { treeReveal: reveal, treeThin: thin });
-  shade(shader, farOnly);
+  shade(shader, farOnly, LAMPS_FAR_PX);
   shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>
     ${instance}`);
   shader.fragmentShader = shader.fragmentShader.replace('#include <common>', `#include <common>
@@ -191,7 +195,7 @@ function impostorMaterial(impostors, atlas, context, mode = 'near') {
       attribute vec4 treePacked;
       #define treeSize (treePacked.xyz * vec3(${(65535 / PACKED).toFixed(5)}, ${(65535 / PACKED).toFixed(5)}, ${(2 * Math.PI).toFixed(6)}))
       #define treeRank treePacked.w
-      ${INSTANCE}`, !isNear);
+      ${INSTANCE}`, isFar);
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
         attribute float ${isFar ? 'treeKind' : 'treeFar, treeKind'};
@@ -234,6 +238,7 @@ ${isNear ? `
         vec3 scale = treeSize.xyx * vec3(widen, min(widen, 1.0), widen);
         vec3 centre = treeFoot + treeTurnCS(treeCentre * scale, co, si), transformed = centre;
         float treeFront = 0.0;   // m towards the camera at which the quad's depth lies
+        float treeLit = 0.0;     // and at which a flattened crown is lit: where its tent was on average, not at its middle, nearer the lamps
         // a tree beside the view needs no more work: the files reach far beyond it
         vec4 seenAt = projectionMatrix * (viewMatrix * vec4(centre, 1.0));
         float around = treeRadius * max(scale.x, scale.y) * 1.5 + 7e-8 * baseDist * baseDist;   // and as far as the earth's curve lowers it (CURVE in city.js)
@@ -318,8 +323,8 @@ ${isNear ? `
         float halfH = min(1.0, treeHalfExt.x * d.y + treeHalfExt.y * sqrt(max(0.0, 1.0 - d.y * d.y)));
         // a tent of 4 triangles as deep as the crown bulges towards the camera, so that crowns that
         // overlap meet along a line that moves with the view: as flat quads one would cover the other all at once
-        vec3 q = right * (position.x * halfW) + up * (position.y * halfH)${isFar ? '' : ` + d * (position.z * ${TENT.toFixed(2)} * (1.0 - flattened)
-          / length(vec2(length(d.xz) / treeHalfExt.x, d.y / treeHalfExt.y)))`};
+        float tent = ${TENT.toFixed(2)} / length(vec2(length(d.xz) / treeHalfExt.x, d.y / treeHalfExt.y));
+        vec3 q = right * (position.x * halfW) + up * (position.y * halfH)${isFar ? '' : ' + d * (position.z * tent * (1.0 - flattened))'};
 ${isFar ? `
         // so far off, every corner is seen along d
         vTreeUv = treeFrameProj(most, q, d).xy;` : `
@@ -345,13 +350,16 @@ ${isNear ? `
         vTreeQd = dot(q, d);
         vTreeZ = vec4(projectionMatrix[2][2], projectionMatrix[3][2], treeRadius * length(d * scale), depthBlend);` : ''}
         treeFront = ${FRONT.toFixed(2)} * treeRadius * length(d * scale)${isFar ? '' : ' * flattened'};
+        treeLit = treeFront * tent * ${(TENT_MEAN / FRONT).toFixed(2)};
         }`);
+    // tools/tree-changes.html draws them without the city's light, and so without vCityWorld
     shader.vertexShader = shader.vertexShader.replace('#include <logdepthbuf_vertex>', `
         // as the tent flattens, the quad stays where it is, but at the depth of the crown's front, clear of the slope or wall behind
         if (treeFront > 0.0) {
           float treeZ = min(mvPosition.z + treeFront, -1.0);
           gl_Position.z = max((projectionMatrix[2][2] * treeZ + projectionMatrix[3][2]) / -treeZ, -1.0) * gl_Position.w;
         }
+        ${shader.vertexShader.includes('vCityWorld') ? 'vCityWorld += normalize(cameraPosition - vCityWorld) * treeLit;' : ''}
         #include <logdepthbuf_vertex>`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
@@ -1172,7 +1180,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
           for (let s = 0; s < chunk.subs.length; s++) {
             const sub = chunk.subs[s];
             const sd = Math.max(sub.box.distanceToPoint(eye), 1);
-            const mode = sd <= sub.depthAlone ? 0 : sd <= Math.max(singleFrom * sub.maxHeight, modelReach * sub.maxHeight + slack) ? 1 : 2;
+            const mode = sd <= sub.depthAlone ? 0 : sd <= Math.max(singleFrom * Math.max(sub.maxHeight, DEPTH_TALL), modelReach * sub.maxHeight + slack) ? 1 : 2;
             sub.mesh.material = chunk.materials[mode];
             sub.mesh.geometry.index = mode === 2 ? flatIndex : indexAt(sd, sub.maxHeight);
             // Front-to-back in 200 m bands after ground/buildings/3D models so Early-Z culls occluded canopy
@@ -1190,7 +1198,7 @@ export function createTrees({ url, modelsUrl, query = '', frame, renderer, exten
           }
           for (const tr of chunk.tiers) {
             const td = Math.max(tr.box.distanceToPoint(eye), 1);
-            const farMode = td > singleFrom * tr.maxHeight;
+            const farMode = td > singleFrom * Math.max(tr.maxHeight, DEPTH_TALL);
             tr.mesh.material = chunk.materials[farMode ? 2 : 1];
             tr.mesh.geometry.index = farMode ? flatIndex : indexAt(td, tr.maxHeight);
             const { none } = thinning(td / from);

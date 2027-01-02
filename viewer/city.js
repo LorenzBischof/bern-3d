@@ -198,9 +198,9 @@ export function outdoors(shader) {
 }
 
 // Lit by the street lamps too, at night.
-export function outdoorsLit(shader, farOnly = false) {
+export function outdoorsLit(shader, farOnly, lampFarPx) {
   outdoors(shader);
-  streetLight(shader, farOnly);
+  streetLight(shader, farOnly, lampFarPx);
 }
 
 // Lit by the sun and the sky alone, as the buildings.
