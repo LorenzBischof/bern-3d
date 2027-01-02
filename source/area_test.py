@@ -20,7 +20,7 @@ STEPS = [('survey', 'survey.py'), ('crossings', 'swisscrossings.py --bfs 351'), 
          (None, 'make.py'),
          ('signal-masts', 'bernsignals.py'), ('street-items', 'scanitems.py'), ('street-lamps', 'scanlamps.py'), ('bridges', 'scanbridges.py'),
          ('mast-places', 'swissmasts.py'), ('fountains', 'swissfountains.py --bfs 351'),
-         ('arcades', 'arcades.py'), ('water', 'swisswater.py'), ('tunnels', 'swisstunnels.py'), ('tunnel-outlines', 'tunnel_outlines.py'), ('trees', 'swisstrees.py --bfs 351'),
+         ('arcades', 'arcades.py'), ('balconies', 'balconies.py'), ('water', 'swisswater.py'), ('tunnels', 'swisstunnels.py'), ('tunnel-outlines', 'tunnel_outlines.py'), ('trees', 'swisstrees.py --bfs 351'),
          ('forest', 'swissforest.py --bfs 351'), ('region', 'swissregion.py --bfs 351'),
          (None, 'make.py')]   # again, for the signals, the bridges, the street furniture and the masts
 # those that don't: a photo scan and the horizon stay where they are

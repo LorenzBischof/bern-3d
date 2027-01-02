@@ -1,8 +1,9 @@
-// The old town's arcades ("Lauben") and the doors over its cellars' stairs, from what the cadastral survey and the laser scan have of them
+// The old town's arcades ("Lauben"), the passages through houses and the doors over the old town's cellars' stairs, from what the cadastral survey and the laser scan have of them
 // (tiles/arcades.json, source/arcades.py, which says what is measured), built into the buildings that stand over them: the city's
 // model closes a house with its front at the arcade's pillars, from the street to the roof, on the very line of the survey. Under each
 // house, what stands in the arcade's outline below its ceiling is taken out; in its place come the arches in its front, the
-// pillars, the floor, the ceiling and the back wall with the shops, along the outline.
+// pillars, the floor, the ceiling and the back wall with the shops, along the outline. A passage is the same, with level lintels
+// over its ends and plain walls.
 //
 // Points here are [east, north, height] in m from ORIGIN; a building has them as x = east, y = height, z = -north.
 import { ShapeUtils, Vector2 } from 'three';
@@ -24,6 +25,8 @@ const CELL = 25;
 // code, Art. 85), the cellars' doors oak ("Praxisblatt Altstadt: Kellerabgänge").
 export const NO_WINDOWS = 1, BACK = 2;
 const STONE = [0, 0, 0, NO_WINDOWS], SHOPS = [0, 0, 0, BACK], FLOOR = [138, 136, 131, 255], OAK = [122, 96, 68, 255];
+// a passage's walls and ceiling, darker than the front, as little daylight gets in there (a guess)
+const INSIDE = [122, 118, 111, 255];
 
 export const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 export const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -85,14 +88,14 @@ export function readArcades(rows, origin) {
     }
     const rings = row.outline.map((ring) => ring.map(local));
     const [h, east, north] = row.floor, [e0, n0] = rings[0][0];
-    const part = { rings, ceiling: row.ceiling, pillars: row.pillars.map((ring) => counterclockwise(ring.map(local))), holes: row.hole.map((ring) => counterclockwise(ring.map(local))),
+    const part = { rings, passage: row.passage, ceiling: row.ceiling, pillars: row.pillars.map((ring) => counterclockwise(ring.map(local))), holes: row.hole.map((ring) => counterclockwise(ring.map(local))),
       openings: row.openings.map(([a, b, crown, rise]) => ({ a: local(a), b: local(b), crown, rise })),
       floor: ([e, n]) => h + east * (e - e0) + north * (n - n0), sides: [] };
     for (const ring of rings) {
       ring.forEach(([ea, na, kind], i) => {
         const [eb, nb] = ring[(i + 1) % ring.length], length = Math.hypot(eb - ea, nb - na);
         if (length < 1e-6) return;
-        part.sides.push({ a: [ea, na], b: [eb, nb], kind, length, out: [(nb - na) / length, (ea - eb) / length] });
+        part.sides.push({ a: [ea, na], b: [eb, nb], kind: kind === 'wall' && part.passage ? 'end' : kind, length, out: [(nb - na) / length, (ea - eb) / length] });
       });
     }
     part.box = boxOf(rings[0]);
@@ -274,10 +277,10 @@ export function archAt(o, point) {
 
 // A part's arches, pillars, floor, ceiling, back wall and ends.
 function partOf(part) {
-  const { out, face } = faces(), top = part.ceiling, up = [0, 0, 1], down = [0, 0, -1];
+  const { out, face } = faces(), top = part.ceiling, up = [0, 0, 1], down = [0, 0, -1], stone = part.passage ? INSIDE : STONE;
   const wall = (a, b, low, high, facing, colour) => face([at(a, low(a)), at(b, low(b)), at(b, high), at(a, high)], [...facing, 0], colour);
   const under = (p) => part.floor(p) - DOWN, foot = (p) => part.floor(p) - FOOT;
-  for (const t of trianglesOf(part.rings)) for (const facing of [down, up]) face(t.map((p) => at(p, top)), facing, STONE);   // (from above, where no roof is over it)
+  for (const t of trianglesOf(part.rings)) for (const facing of [down, up]) face(t.map((p) => at(p, top)), facing, stone);   // (from above, where no roof is over it)
   // the floor: without what of it lies on open stairs or a cellar's doors, which begin below it
   const gaps = [...part.holes, ...part.cellars.map((c) => c.ring)];
   for (const t of trianglesOf(part.rings)) {
@@ -297,9 +300,9 @@ function partOf(part) {
   for (const side of part.sides) {
     const { a, b, out: outward, kind, next } = side, inward = outward.map((v) => -v);
     if (kind === 'wall') wall(a, b, under, top, inward, SHOPS);
-    else if (kind === 'end') wall(a, b, under, top, inward, STONE);
+    else if (kind === 'end') wall(a, b, under, top, inward, stone);
     else if (kind === 'next') {
-      if (top > next.ceiling + 0.01) wall(a, b, () => next.ceiling, top, inward, STONE);
+      if (top > next.ceiling + 0.01) wall(a, b, () => next.ceiling, top, inward, stone);
       wall(a, b, under, Math.max(part.floor(a), part.floor(b)), outward, STONE);   // the step down to a lower floor
     } else {
       // the step from the street, but where a cellar's doors come through
@@ -403,6 +406,17 @@ export function groundUnderArcades(grounds, parts, cellars, groundAt, building) 
       ...(g.underDeck && { underDeck: Uint8Array.from(from, (t) => g.underDeck[t]) }) });
   }
   return { lowered: lower.length, cut };
+}
+
+// What a passage takes out of a building's wall (facades.mjs): [[from, to, its ceiling], ...], the first two along the wall, in m from
+// its first end.
+export function opensInWall({ ends, n }, { cells }) {
+  const a = [ends[0], -ends[1]], b = [ends[2], -ends[3]], length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  return cells.near(...lerp(a, b, 0.5), length / 2 + 1).filter((part) => part.over && part.passage).flatMap((part) => part.sides
+    .filter((s) => s.kind === 'front' && n[0] * s.out[0] - n[1] * s.out[1] > 0.95
+      && Math.abs((s.a[0] - a[0]) * n[0] - (s.a[1] - a[1]) * n[1]) < 0.65)
+    .map((s) => [...[s.a, s.b].map((p) => toSegment(p, a, b)[1] * length).sort((x, y) => x - y), part.ceiling])
+    .filter(([from, to]) => to - from > 0.02));
 }
 
 // The ceiling of the arcade that a building's wall (facades.mjs) stands over, along most of its length, or null.

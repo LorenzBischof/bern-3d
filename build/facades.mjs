@@ -17,7 +17,7 @@
 //   rather too few windows than too many;
 // - the shops of a building with dwellings and something else in it are on its ground floor, where it faces a street;
 // - an arcade that was surveyed is built (arcades.mjs), with the shops on its back wall; it is the ground floor, one of the register's
-//   storeys, and the others share what the front has over its ceiling.
+//   storeys, and the others share what the front has over its ceiling. Beside a passage's opening there are none that it would cut.
 //
 // Each corner of a wall gets `window`: where it is in its wall's grid, in columns from the first window's left edge
 // and in storeys from the wall's foot or the ground in front of it; `facade` and `facade2`, the same over the wall:
@@ -25,7 +25,7 @@
 // with windows, the style (+8 with shops, +32 times the building's variant, 0 to 7), how high a
 // sill is and a number for the wall, from which the viewer picks the lit rooms at night. The corners of the other
 // surfaces have zeros there, which draw no windows.
-import { BACK, DOWN, NO_WINDOWS, buildArcades, groundUnderArcades, overArcade, readArcades } from './arcades.mjs';
+import { BACK, DOWN, NO_WINDOWS, buildArcades, cutOut, groundUnderArcades, opensInWall, overArcade, readArcades } from './arcades.mjs';
 import { Cells } from './bridges.mjs';
 import { betweenArrays, clip } from './tunnels.mjs';
 
@@ -348,7 +348,7 @@ const WALL_PALETTES = {
   other: [[227, 223, 215], [222, 218, 209], [230, 226, 218], [218, 215, 207]],
 };
 
-function wallRgbOf(b, entry) {
+export function wallRgbOf(b, entry) {
   const key = b.egid || ((Math.round((b.middle?.[0] ?? 0) * 10) * 73856093) ^ (Math.round((b.middle?.[1] ?? 0) * 10) * 19349663));
   const seed = Math.imul(key, 2654435761) >>> 0;
   let palette = WALL_PALETTES.other;
@@ -495,7 +495,10 @@ export function addWindows(buildings, register, { grounds = [], kinds = [], arca
       const width = Math.min(look.w, 0.8 * column), high = Math.min(look.h, 0.7 * storey), sill = Math.min(look.sill, storey - high - 0.25);
       // shops on the ground floor where the building has some, on a side that faces a street (or in an arcade)
       const shop = reaches && (back || (shops && facesStreet(w, cover, street)));
-      windows.push({ w, base, storey, columns, column, top, first,
+      // the columns and storeys that a passage's opening reaches into
+      const cut = (back || over ? [] : opensInWall(w, arcades)).map(([from, to, ceiling]) => [Math.floor((from - CORNER) / column),
+        Math.ceil((to - CORNER) / column), Math.ceil((ceiling - base) / storey - 0.1)]).filter(([, , rows]) => rows > first);
+      windows.push({ w, base, storey, columns, column, top, first, cut,
         facade: [columns, top, Math.round(255 * width / column), Math.round(255 * high / storey)],
         facade2: [first, style + (shop ? 8 : 0) + 32 * variant, Math.round(255 * Math.max(sill, 0) / storey),
           ((seed >>> 8) + 37 * k) & 255] });
@@ -527,6 +530,25 @@ export function addWindows(buildings, register, { grounds = [], kinds = [], arca
       return ids.get(key);
     };
     const cornerOf = (c) => [...p.subarray(3 * c, 3 * c + 3), ...colour.subarray(4 * c, 4 * c + 4)];
+    const add = (piece, x) => {
+      const ring = piece.map((c) => corner(c, c.map(Math.fround).join(), x));
+      for (let k = 2; k < ring.length; k++) {
+        if (ring[0] !== ring[k - 1] && ring[k - 1] !== ring[k] && ring[k] !== ring[0]) index.push(ring[0], ring[k - 1], ring[k]);
+      }
+    };
+    // a piece of a wall, without windows where a passage cuts them
+    const addWall = (piece, x) => {
+      let pieces = [piece];
+      for (const [from, to, rows] of x?.cut ?? []) {
+        const along = (c) => (alongWall(x.w, c) - x.w.u0 - CORNER) / x.column, sides = [(c) => along(c) - from, (c) => to - along(c), (c) => rows - (c[1] - x.base) / x.storey];
+        pieces = pieces.flatMap((q) => {
+          const { inside, outside } = cutOut(q, sides);
+          if (inside) add(inside);
+          return inside ? outside : [q];
+        });
+      }
+      for (const q of pieces) add(q, x);
+    };
     for (let t = 0; t < b.index.length; t += 3) {
       const corners = [...b.index.subarray(t, t + 3)];
       let at = sections.get(t) ?? [];
@@ -535,7 +557,9 @@ export function addWindows(buildings, register, { grounds = [], kinds = [], arca
         at = at.filter((w) => Math.min(...u) < w.u1 - 0.001 && Math.max(...u) > w.u0 + 0.001);
       }
       if (at.length < 2 || !at.some((w) => windowsOf.has(w))) {
-        for (const c of corners) index.push(corner(cornerOf(c), `${c}`, windowsOf.get(at[0])));
+        const x = windowsOf.get(at[0]);
+        if (x?.cut.length) addWall(corners.map(cornerOf), x);
+        else for (const c of corners) index.push(corner(cornerOf(c), `${c}`, x));
         continue;
       }
       // a triangle over more than one section is cut between them
@@ -543,10 +567,7 @@ export function addWindows(buildings, register, { grounds = [], kinds = [], arca
         let piece = corners.map(cornerOf);
         if (i > 0) piece = clip(piece, (c) => alongWall(w, c) - w.u0, betweenArrays);
         if (i < at.length - 1) piece = clip(piece, (c) => at[i + 1].u0 - alongWall(w, c), betweenArrays);
-        const ring = piece.map((c) => corner(c, c.map(Math.fround).join(), windowsOf.get(w)));
-        for (let k = 2; k < ring.length; k++) {
-          if (ring[0] !== ring[k - 1] && ring[k - 1] !== ring[k] && ring[k] !== ring[0]) index.push(ring[0], ring[k - 1], ring[k]);
-        }
+        addWall(piece, windowsOf.get(w));
       }
     }
     // `plain`: the building as it was, for what is drawn from too far for its windows (the preview's squares)

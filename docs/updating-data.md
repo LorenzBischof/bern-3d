@@ -120,6 +120,16 @@ heights of their arches and floors from the laser scan. The build puts them into
 nix develop -c python3 source/arcades.py
 ```
 
+The passages through houses are in the same file. One that the scan shows too little of is as high as most.
+That all of them are open, and not closed by a gate, isn't checked.
+
+The balconies and canopies at the houses are in `tiles/balconies.json`: their outlines from the survey, and from the laser scan which of them are
+balconies, on which floors. Run it after `swissbuildings.py`, as it reads `tiles/made/buildings`, and after a new survey or scan:
+
+```sh
+nix develop -c python3 source/balconies.py
+```
+
 `barriers.py` uses the survey's wall footprints and OpenStreetMap's walls, retaining walls, fences
 and hedges. It checks what the buildings and structures already draw, sits barriers on the ground
 or bridge deck, and colors the ground's upright faces along walls.
@@ -175,7 +185,7 @@ Then look at what no test can tell:
 
 ## The survey
 
-The streets, sidewalks, gardens, steps, fountains, tracks and the arcades' outlines and pillars are the canton's cadastral survey, in `source/survey/`. It is in
+The streets, sidewalks, gardens, steps, fountains, tracks, the arcades' and passages' outlines and pillars and those of the balconies are the canton's cadastral survey, in `source/survey/`. It is in
 the repository because the canton's server doesn't answer GitHub's runners. For a newer one, now and then:
 
 ```sh

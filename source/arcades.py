@@ -1,13 +1,14 @@
-"""The arcades ("Lauben") as they were surveyed and scanned, into tiles/arcades.json: a line for each house's part of
-one, which the build puts in place of the ground floor of the house over it (build/arcades.mjs).
+"""The arcades ("Lauben") and the passages through houses as they were surveyed and scanned, into tiles/arcades.json: a line for each
+house's part of one, which the build puts in place of the ground floor of the house over it (build/arcades.mjs).
 
     nix develop -c python3 source/arcades.py
 
 - The cadastral survey (source/survey) has the arcades' outlines among its Tunnel_Unterfuehrung_Galerie, with the shops' set-back
   doors and the passages to the back; OpenStreetMap's ways under arcades (covered=arcade) say which of those are
-  arcades. The survey's houses (Gebaeude) divide them, and its pillars (Pfeiler) stand in their fronts.
+  arcades. The others mostly under houses are passages (the rest is tunnel_outlines.py's). The survey's houses (Gebaeude) divide
+  them, and its pillars (Pfeiler) stand in their fronts.
 - The laser scan (swissSURFACE3D) sees the fronts and, through the openings, the first metre or two of the floor. Each opening's arch
-  is fitted to the scan's points round it (`arches`). Each part's floor slopes as the street before it does, as far over it as the scan's ground points inside are.
+  is fitted to the scan's points round it (`arches`), a passage's as a level lintel. Each part's floor slopes as the street before it does, as far over it as the scan's ground points inside are.
 - The survey's stairs (wichtige_Treppe) at the fronts go down to the cellars, most under two sloping doors that lie between the
   street and the arcade ("Praxisblatt Altstadt: Kellerabgänge", 2025). How steep each is, the scan's points on it say.
 
@@ -20,12 +21,15 @@ A row of an arcade has, in LV95 m and heights above the sea:
             ("Praxisblatt Altstadt: Lauben und Schaufenster", 2025). Nothing measures it, nor what is further in
   floor     [a, b, c]: a + b (east - E) + c (north - N), from the outline's first corner (E, N)
   hole      the outlines of the open stairs in it (those with their steps surveyed), where it has no floor
+  passage   true for a passage's, whose walls have no shops
 
 A row of a cellar's doors has `cellar`, the outline with the doors' height at each corner, and `foot`, the street's before them.
 
-What the scan has too few points of is taken from the nearest opening or floor in the same arcade. Arcades without an outline in the survey are left out, and so is one with no opening measured in or next to it. It reads the scan's whole
-point clouds, some 120 MB for each of the few squares with arcades."""
+What the scan has too few points of is taken from the nearest opening or floor in the same arcade or passage; of a passage without any,
+the floor is the street's and the opening as high over it as most that are measured, or twice as high as it is wide, which is a guess. Arcades without an outline in the survey are left out, and so is one with no opening measured in or next to it. It reads the scan's whole
+point clouds, some 120 MB for each of the squares with arcades or passages."""
 import math, sys
+from concurrent.futures import ProcessPoolExecutor
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -35,11 +39,12 @@ from scipy.spatial import cKDTree
 import osm
 from scan import GROUND, las_points, scan_item
 from survey import SOURCE as SURVEY, objects as survey_objects
-from swissdata import TILES, fetch, to_lv95, write_index, write_rows
+from swissdata import TILES, fetch, municipality, to_lv95, write_index, write_rows
 
 OUT = TILES / 'arcades.json'
 ALONG = 0.125      # of an outline's area in m² (some 4 m of width are twice this), and at most ALONG_MOST m: as much of a
 ALONG_MOST = 5     # way under arcades runs through an arcade; less is a passage or an underpass that one crosses
+UNDER_HOUSES = 0.5 # of an outline that isn't an arcade's, for a passage
 SMALLEST = 1.0     # m², a house's part of an arcade: less is the survey's lines not quite meeting
 ON_LINE = 0.02     # m between two outlines' lines that are the same
 AT_FRONT = 0.6     # m from a front that a pillar in it stands
@@ -51,6 +56,7 @@ OVER = 1.5         # m of front over the crown that is compared with the opening
 THROUGH = 0.07     # of the front's points on a m²: as many in an opening (goods, awnings, people)
 FROM = 0.5         # m over the ground in front, where the front's points start to count
 TOGETHER = 9       # m between the openings of a house that are fitted together
+LEAST = 2.2        # m, a passage's height where nothing measures it: as most, but at most twice its width, and no less than this
 SURE = 0.35        # m, a crown's standard error at most
 HIGHEST = 2.0      # m, an arch's rise at most: half round on the widest usual opening
 BEFORE = 0.8       # m from a front that the street is measured, every metre along it
@@ -68,7 +74,7 @@ UPPER = 0.3        # ...this share of the way up, for their slope; else they are
 DOWN = -0.4        # m: two points this far under the street, and the doors were open
 NEAR = 30          # m: what isn't seen is taken from an opening or a floor this near in the same arcade
 SOURCES = {
-    'Cadastral survey (the arcades\' outlines, the houses, the pillars)': SURVEY,
+    'Cadastral survey (the arcades\' and passages\' outlines, the houses, the pillars)': SURVEY,
     'swissSURFACE3D (the arches\' and the floors\' heights)': {
         'url': 'https://www.swisstopo.admin.ch/en/height-model-swisssurface3d',
         'licence': 'swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices'},
@@ -170,9 +176,9 @@ RISES = np.arange(0, 0.5001, 0.05)   # of the opening's width
 ACROSS = np.linspace(-0.975, 0.975, 40)
 
 
-def likely(a, b, points, base):
-    """How likely each arch of CROWNS (over `base`) and RISES makes the scan's points round the opening from a to b, as logarithms:
-    the front's points lie evenly over it, with THROUGH as many in the opening. `points` are (east, north, height)."""
+def likely(a, b, points, base, rises):
+    """How likely each arch of CROWNS (over `base`) and `rises` makes the scan's points round the opening from a to b, as logarithms:
+    the front's points lie evenly over it, with THROUGH as many in the opening. `points` are (east, north, height). """
     width = np.hypot(*(b - a))
     t = (b - a) / width
     r = points[:, :2] - (a + b) / 2
@@ -180,21 +186,21 @@ def likely(a, b, points, base):
     on = (np.abs(x) < 1) & (np.abs(r @ (t[1], -t[0])) < FACE) & (h > FROM) & (h < UP[1] + OVER)
     x, h = x[on], h[on]
     if not len(x):   # no arch is likelier than another
-        return np.zeros((len(CROWNS), len(RISES)))
-    wall = (h[:, None, None] > CROWNS[:, None] - below(x[:, None, None], RISES * width)).sum(0)
-    under = np.maximum(CROWNS[:, None] - below(ACROSS[:, None, None], RISES * width), FROM)
+        return np.zeros((len(CROWNS), len(rises)))
+    wall = (h[:, None, None] > CROWNS[:, None] - below(x[:, None, None], rises * width)).sum(0)
+    under = np.maximum(CROWNS[:, None] - below(ACROSS[:, None, None], rises * width), FROM)
     area = width * (UP[1] + OVER - under.mean(0))
     through = THROUGH * (width * (UP[1] + OVER - FROM) - area)
     # the front's points on a m² as each arch has them
     return len(x) * np.log(len(x) / (area + through)) + (len(x) - wall) * math.log(THROUGH)
 
 
-def arches(found, points, tree, base):
+def arches(found, points, tree, base, rises=RISES):
     """The [crown, rise] of each of a house's openings, the mean of all arches by how likely they are, or None where the crown's
     standard error is over SURE. A house's arches are at one level, as the floor over them is (between two of a house the fitted
     crowns differ by no more than their errors), so each is fitted with those within TOGETHER of it."""
     middles = [(a + b) / 2 for a, b in found]
-    each = [likely(a, b, points[tree.query_ball_point(m, np.hypot(*(b - a)) / 2 + 1)], base) for (a, b), m in zip(found, middles)]
+    each = [likely(a, b, points[tree.query_ball_point(m, np.hypot(*(b - a)) / 2 + 1)], base, rises) for (a, b), m in zip(found, middles)]
     out = []
     for (a, b), m in zip(found, middles):
         total = sum(v for v, other in zip(each, middles) if math.dist(m, other) < TOGETHER)
@@ -202,7 +208,7 @@ def arches(found, points, tree, base):
         p /= p.sum()
         crown = p.sum(1) @ CROWNS
         sure = math.sqrt(p.sum(1) @ (CROWNS - crown) ** 2) <= SURE
-        out.append([base + crown, min(HIGHEST, p.sum(0) @ RISES * np.hypot(*(b - a)))] if sure else None)
+        out.append([base + crown, min(HIGHEST, p.sum(0) @ rises * np.hypot(*(b - a)))] if sure else None)
     return out
 
 
@@ -238,36 +244,46 @@ def cellar(stair, fronts, points, street):
     return up(corners), top if top < DOORS[1] else None   # higher: what stands on them
 
 
-def scanned(area):
-    """The scan's points within an area: (east, north, height, class)."""
-    west, south, east, north = area.bounds
+def in_sheet(sheet, area):
+    """The scan's points of a sheet of 1 km within an area: (east, north, height, class), or None where it has nothing of it."""
+    e0, n0 = sheet[0] * 1000, sheet[1] * 1000
+    area = area.intersection(shapely.box(e0, n0, e0 + 1000, n0 + 1000))
+    if area.is_empty:
+        return None
     shapely.prepare(area)
+    item, url = scan_item(sheet)
     found = []
-    for e in range(int(west // 1000), int(east // 1000) + 1):
-        for n in range(int(south // 1000), int(north // 1000) + 1):
-            if not area.intersects(shapely.box(e * 1000, n * 1000, e * 1000 + 1000, n * 1000 + 1000)):
-                continue
-            item, url = scan_item((e, n))
-            for x, y, z, c in las_points(fetch(url, f'{item}.las.zip')):
-                k = shapely.contains_xy(area, x, y)
-                found.append(np.column_stack([x[k], y[k], z[k], c[k]]))
+    for x, y, z, c in las_points(fetch(url, f'{item}.las.zip')):
+        k = shapely.contains_xy(area, x, y)
+        found.append(np.column_stack([x[k], y[k], z[k], c[k]]))
     return np.concatenate(found)
+
+
+def scanned(area):
+    """The scan's points within an area, of every sheet that has some of it."""
+    sheets = {(int(e // 1000), int(n // 1000)) for part in shapely.get_parts(area) for w, s, e1, n1 in [part.bounds] for e in (w, e1) for n in (s, n1)}
+    with ProcessPoolExecutor(4) as pool:
+        return np.concatenate([p for p in pool.map(in_sheet, sorted(sheets), [area] * len(sheets)) if p is not None])
 
 
 def main():
     if len(sys.argv) != 1:
         sys.exit(__doc__)
     ways = shapely.union_all([shapely.LineString(line) for line in read_arcades() if len(line) > 1])
-    west, south, east, north = ways.bounds
-    box = west - 100, south - 100, east + 100, north + 100
-    arcades = [g for g in surveyed(box, 'SOSF', 'Tunnel_Unterfuehrung_Galerie')
-               if ways.intersection(g).length > min(ALONG_MOST, ALONG * g.area)]
+    squares = municipality(351)
+    (west, east), (south, north) = ((min(v), max(v) + 1) for v in zip(*squares))
+    box = west * 1000, south * 1000, east * 1000, north * 1000
     houses, all_stairs = surveyed(box, 'LCSF', 'Gebaeude'), surveyed(box, 'SOSF', 'wichtige_Treppe')
+    outlines = surveyed(box, 'SOSF', 'Tunnel_Unterfuehrung_Galerie')
+    under = shapely.STRtree(houses)
+    arcades = [g for g in outlines if ways.intersection(g).length > min(ALONG_MOST, ALONG * g.area)]
+    passages = [g for g in outlines if g not in arcades and shapely.area(g.intersection(shapely.union_all([houses[i] for i in under.query(g)]))) > UNDER_HOUSES * g.area]
+    count, arcades = len(arcades), arcades + passages   # from `count` on they are passages
     all_of_it = shapely.union_all(arcades)
     # each arcade's parts: what is under each house, and what is under none
     pieces, arcade = [], []
     for k, g in enumerate(arcades):
-        over = [h for h in houses if h.intersects(g)]
+        over = [houses[i] for i in under.query(g, 'intersects')]
         for p in (q for h in [*over, None] for q in parts_of(g.intersection(h) if h else g.difference(shapely.union_all(over)))):
             if p.area > SMALLEST:
                 pieces.append(shapely.orient_polygons(p))
@@ -291,11 +307,12 @@ def main():
     rows, all_fronts, spread = [], [], []
     for piece, k in zip(pieces, arcade):
         rings = sides(piece, pieces, piece_tree, houses, house_tree)
-        near = [pillars[j] for j in pillar_tree.query(piece, 'dwithin', AT_FRONT)]
+        near = [pillars[j] for j in sorted(pillar_tree.query(piece, 'dwithin', AT_FRONT))]
         origin = np.array(rings[0][0][:2])
         fronts = [(np.array(ring[j][:2]), np.array(ring[(j + 1) % len(ring)][:2])) for ring in rings for j in range(len(ring)) if ring[j][2] == 'front']
         lines = shapely.union_all([shapely.LineString(f) for f in fronts])
-        all_fronts.append(lines)
+        if k < count:   # only the arcades have cellars' doors before them
+            all_fronts.append(lines)
         # the street before the fronts, and how far over it the ground points behind them are, off the stairs
         before = [a + (b - a) * (t + 0.5) / n + np.array([b[1] - a[1], a[0] - b[0]]) / math.dist(a, b) * BEFORE
                   for a, b in fronts for n in [math.ceil(math.dist(a, b))] for t in range(n)]
@@ -314,8 +331,8 @@ def main():
                     step = float(np.median(over))
                     spread += np.abs(over - step).tolist()
         ends = openings(rings, near)
-        fits = arches(ends, front[:, :3], front_tree, float(np.median([street_at((a + b) / 2) for a, b in ends]))) if ends else []
-        rows.append({'arcade': k, 'rings': rings, 'origin': origin, 'openings': [[a, b, fit] for (a, b), fit in zip(ends, fits)], 'street': street, 'before': before, 'step': step,
+        fits = arches(ends, front[:, :3], front_tree, float(np.median([street_at((a + b) / 2) for a, b in ends])), RISES[:1] if k >= count else RISES) if ends else []
+        rows.append({'arcade': k, 'passage': k >= count, 'rings': rings, 'origin': origin, 'openings': [[a, b, fit] for (a, b), fit in zip(ends, fits)], 'street': street, 'before': before, 'step': step,
                      'pillars': near, 'middle': np.array(piece.centroid.coords[0]),
                      'hole': [q for s in open_stairs for q in parts_of(s.intersection(piece)) if q.area > 0.1]})
 
@@ -328,8 +345,8 @@ def main():
     measured_floors, floor_at = len(floors), lambda r, p: r['floor'][0] + float(r['floor'][1:] @ (p - r['origin']))
     for r in rows:
         other = r if r['step'] is not None else nearest(floors, r['arcade'], r['middle'])
-        if other is None:
-            r['floor'] = None
+        if other is None:   # a passage's is the street's then
+            r['floor'] = r['street'] if r['passage'] else None
         elif r['street'] is not None:
             r['floor'] = r['street'] + [other['step'], 0, 0]
         else:   # it has no front: the floor beside it goes on
@@ -342,7 +359,13 @@ def main():
     cm = lambda *v: [round(float(c), 2) for c in v]
     mm = lambda ring: [[round(float(c), 3) for c in p[:2]] for p in ring]
     out, drawn, left = [], set(), []
+    usual = np.median([np.median([high for k, _, (high, _) in seen if k == p]) for p in {k for k, *_ in seen if k >= count}])
+    guessed, in_scan = 0, len(seen)
     for r in rows:
+        if r['passage'] and r['floor'] is not None and not nearest(seen, r['arcade'], r['middle']):   # one without a measure
+            guessed += 1
+            wide = max((math.dist(*o[:2]) for o in r['openings']), default=usual)
+            seen.append((r['arcade'], r['middle'], (min(usual, max(2 * wide, LEAST)), 0)))
         if r['floor'] is None or not (other := nearest(seen, r['arcade'], r['middle'])):
             left.append(r)
             continue
@@ -362,6 +385,7 @@ def main():
                     'openings': [[*mm(o[:2]), *cm(*o[2])] for o in r['openings']],
                     'pillars': [mm(shapely.get_coordinates(p.exterior)[:-1]) for p in own],
                     'ceiling': round(ceiling, 2), 'floor': [round(float(r['floor'][0]), 2), *(round(float(v), 4) for v in r['floor'][1:])],
+                    **({'passage': True} if r['passage'] else {}),
                     'hole': [mm(shapely.get_coordinates(q.exterior)[:-1]) for q in r['hole']]})
     # the cellars' doors
     fronts, doors = shapely.union_all(all_fronts), []
@@ -374,21 +398,23 @@ def main():
         street = street_at(at)
         doors.append((s, street, *cellar(s, fronts, p[shapely.contains_xy(s.buffer(-0.1), p[:, 0], p[:, 1])], street)))
     measured = [d[3] for d in doors if d[3] is not None]
-    usual = float(np.median(measured))
+    steep = float(np.median(measured))
     lids = 0
     for s, street, up, top in doors:
-        top = usual if top is None else top
+        top = steep if top is None else top
         if top >= DOORS[0]:
             lids += 1
             out.append({'cellar': [cm(*c, street + u * top) for c, u in zip(shapely.get_coordinates(s.exterior)[:-1], up)], 'foot': round(street, 2)})
     print(f'{len(stairs)} stairs to the cellars: {len(open_stairs)} open, {len(doors)} with doors, {len(measured)} of them measured '
           f'({", ".join(f"{v:.2f}" for v in np.percentile(measured, (10, 50, 90)))} m high), {lids} drawn', file=sys.stderr)
     total = sum(len(r['openings']) for r in rows)
-    print(f'{len(rows) - len(left)} parts of {len(arcades)} arcades, {len(left)} left out (up to {max((shapely.Polygon([c[:2] for c in r["rings"][0]]).area for r in left), default=0):.0f} m²); '
-          f'{len(seen)} of {total} openings and {measured_floors} floors measured, half of the ground points inside within {np.median(spread):.2f} m of them and nine in ten '
+    print(f'{sum("passage" in r for r in out)} parts of {len(passages)} passages, {guessed} without a measure, as high as most ({usual:.2f} m); '
+          f'left out: {[tuple(round(float(v)) for v in r["middle"]) for r in left if r["passage"]]}', file=sys.stderr)
+    print(f'{len(rows) - len(left)} parts of {count} arcades and the passages, {len(left)} left out (up to {max((shapely.Polygon([c[:2] for c in r["rings"][0]]).area for r in left), default=0):.0f} m²); '
+          f'{in_scan} of {total} openings and {measured_floors} floors measured, half of the ground points inside within {np.median(spread):.2f} m of them and nine in ten '
           f'within {np.percentile(spread, 90):.2f} m; {len(drawn)} pillars; {ways.intersection(all_of_it).length:.0f} of {ways.length:.0f} m of ways under arcades', file=sys.stderr)
     write_rows(OUT, out)
-    write_index('arcades', {'all': {'parts': len(rows) - len(left), 'cellars': lids, 'openings': total, 'measured': len(seen), 'floors': measured_floors, 'pillars': len(drawn)}},
+    write_index('arcades', {'all': {'parts': len(rows) - len(left), 'cellars': lids, 'openings': total, 'measured': in_scan, 'floors': measured_floors, 'pillars': len(drawn)}},
                 {'sources': SOURCES}, replace=True)
 
 

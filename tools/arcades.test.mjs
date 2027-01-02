@@ -107,3 +107,30 @@ test('the back wall has shops, though the house has a wall of its own in its pla
   assert.ok(shops.length);
   assert.ok(shops.every((i) => b.position[3 * i + 1] <= 503.61));
 });
+
+test('a passage is open at both ends, with plain walls and no windows that it would cut', () => {
+  // 3 m wide, through a house 12 m long and 10 m deep
+  const passage = { outline: [[lv(4, 0, 'front'), lv(7, 0, 'wall'), lv(7, 10, 'front'), lv(4, 10, 'wall')]], ceiling: 503, floor: [500, 0, 0],
+    openings: [[lv(4, 0), lv(7, 0), 502.9, 0], [lv(4, 10), lv(7, 10), 502.9, 0]], hole: [], pillars: [], passage: true };
+  const b = house(0, 12);
+  addWindows([b], new Map([[1, [4, 8012, 1040, 1122]]]), { arcades: readArcades([passage], ORIGIN) });
+  assert.equal(blocked([b], [5.5, -3, 501.5], [5.5, 13, 501.5]), false);
+  assert.equal(blocked([b], [5.5, 5, 501.5], [2, 5, 501.5]), true);
+  assert.equal(blocked([b], [5.5, 5, 501.5], [5.5, 5, 505]), true);
+  assert.equal(blocked([b], [1, -3, 501.5], [1, 13, 501.5]), true);
+  // the front's windows: whole ones only on the ground floor, and above the passage too
+  const at = (e, h) => {
+    for (let t = 0; t < b.index.length; t += 3) {
+      const c = [0, 1, 2].map((k) => b.index[t + k]), p = c.map((i) => [...b.position.subarray(3 * i, 3 * i + 3)]);
+      if (p.some((q) => Math.abs(q[2]) > 1e-3)) continue;
+      const side = (i) => { const [u, v] = [p[i], p[(i + 1) % 3]]; return (v[0] - u[0]) * (h - u[1]) - (v[1] - u[1]) * (e - u[0]); };
+      const s = [0, 1, 2].map(side);
+      if (s.every((v) => v >= 0) || s.every((v) => v <= 0)) return b.facade[4 * c[0]];
+    }
+    return null;
+  };
+  assert.equal(at(5.5, 501.5), null);
+  assert.equal(at(3.9, 501.5), 0);
+  assert.ok(at(1, 501.5) > 0);
+  assert.ok(at(5.5, 508) > 0);
+});
