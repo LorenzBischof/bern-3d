@@ -35,11 +35,11 @@ LAYERS = {
     'transit-network': (('transit_network.py',), (), ('source/survey',), ('transit-network.npz',)),
     'structures': (('bernstructures.py',), ('ground', 'transit-network'), ('source/survey', 'tiles/bridges.json'), ('structures',)),
     'rails': (('swissrails.py',), ('ground', 'structures', 'transit-network'), (), ('rails.bin',)),
-    'furniture': (('streetfurniture.py',), ('buildings', 'ground', 'structures'), ('source/survey', 'tiles/bridges.json', 'tiles/sculptures', 'tiles/shelters', 'tiles/sports.json', 'tiles/street-items.json', 'tiles/street-lamps.json'), ('furniture', 'lamps.bin')),
+    'furniture': (('streetfurniture.py',), ('buildings', 'ground', 'structures'), ('source/survey', 'tiles/bridges.json', 'tiles/guard-rails.json', 'tiles/sculptures', 'tiles/shelters', 'tiles/sports.json', 'tiles/street-items.json', 'tiles/street-lamps.json'), ('furniture', 'lamps.bin')),
     'signals': (('signals.py',), ('ground', 'structures'), ('tiles/signals.json',), ('signals.bin',)),
     'masts': (('masts.py',), ('buildings', 'ground', 'structures'), ('tiles/masts.json',), ('masts.bin',)),
     'doors': (('swissdoors.py',), ('buildings', 'ground'), ('tiles/arcades.json',), ('doors',)),
-    'barriers': (('barriers.py',), ('buildings', 'ground', 'structures'), ('source/survey', 'tiles/bridges.json', 'tiles/shelters', 'tiles/barrier-heights.json'), ('barriers',)),
+    'barriers': (('barriers.py',), ('buildings', 'ground', 'structures'), ('source/survey', 'tiles/bridges.json', 'tiles/shelters', 'tiles/barrier-heights.json', 'tiles/guard-rails.json'), ('barriers',)),
     'facades': (('facades.py',), ('buildings',), (), ('facades',)),
     'transit': (('transit.py',), ('ground', 'structures', 'transit-network'), (), ('transit.bin',)),
 }

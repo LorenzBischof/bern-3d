@@ -1,4 +1,5 @@
-"""Garden walls, retaining walls, fences and hedges in the cadastral survey and OpenStreetMap.
+"""Garden walls, retaining walls, fences and hedges in the cadastral survey and OpenStreetMap, and the motorway's barriers
+(guard_rails.py).
 
 Generate the layer with source/make.py. Each footprint is resolved before it is assigned to a
 square. The layer uses the building mesh format so it travels with the city tiles and is
@@ -32,6 +33,7 @@ MIN_LENGTH = 0.5
 LEVEL = 3.0      # m: a bridge's deck, its parapets and its girders are this near in height; what is further off is an arch or a roof
 HOUSE = 14        # m: a surface that doesn't reach further isn't a bridge's deck but a roof on it, or a part of a parapet
 RAILED = 2.5     # m from a barrier mapped on a bridge to the model's railing or parapet that it is: the Kornhausbrücke's is mapped 2.2 m inside it
+DECK = 1.5, 3.0  # m from a surface to another one over it: a deck's thickness, more than a parapet's height and less than what a road passes under
 ON_DECK = 0.5    # m over the ground, from which it is on the bridge and not beside it
 ON_RAILING = 0.8, 1.0   # m in plan and height between a mapped fence and the bridge railing (bridges.py) that it is
 OPENING = 5.0    # m: a gap in a bridge's railings up to this is where a path leaves, and a fence mapped across it isn't there
@@ -44,13 +46,20 @@ DEEP = 0.35      # m from a surveyed wall to a model's face along it that is the
 ALONG = 0.35     # the cosine between that face's normal and the wall's side, at most
 TO_FOOT = 0.6    # m over the wall's foot: a model's wall that begins higher has only the upper part of it
 ON_STEP = 0.15   # m: a surveyed wall between two heights, over the higher one, where the scan doesn't tell: half of those it sees have no parapet
+OFF_ROAD = 4.0   # m from the road's height in the scan to what a barrier stands on: decks of the model are up to 3.6 m off
 SAME = 0.65      # m between a mapped wall and the survey's that it is
 MODELLED = 0.1   # of a wide wall's area at faces of a model: that has it, and what sticks out is no wall of its own
-COLOURS = {'wall': (148, 143, 131), 'retaining_wall': (140, 134, 122), 'fence': (91, 87, 77), 'hedge': (77, 98, 55)}
+COLOURS = {'wall': (148, 143, 131), 'retaining_wall': (140, 134, 122), 'fence': (91, 87, 77), 'hedge': (77, 98, 55),
+           'guard_rail': (150, 154, 156), 'jersey_barrier': (160, 157, 149)}
+# The motorway's barriers, as in the federal guideline ASTRA 11005: a steel rail's beam (profile A) and how far apart its posts are, and
+# a concrete one's cross-section: half its width at each height, the last below its top
+BEAM, POST, POSTS = (0.12, 0.31), 0.1, 2.0
+CONCRETE = (0.3, -0.08), (0.3, 0.08), (0.18, 0.33)
+CONCRETE_TOP = 0.1
 FILTER = 'w/barrier=' + ','.join(SIZES)
 SOURCES = {
     'Cadastral survey (walls)': survey.SOURCE,
-    'swissSURFACE3D (barrier heights)': {'url': 'https://www.swisstopo.admin.ch/en/height-model-swisssurface3d', 'licence': '© swisstopo, open geodata'},
+    'swissSURFACE3D (barrier heights and the motorway rails)': {'url': 'https://www.swisstopo.admin.ch/en/height-model-swisssurface3d', 'licence': '© swisstopo, open geodata'},
     'OpenStreetMap (barriers)': {'url': 'https://www.openstreetmap.org/copyright', 'licence': '© OpenStreetMap contributors, ODbL'},
 }
 
@@ -69,6 +78,17 @@ def mapped(bounds, extract):
             yield from ((kind, poly, tags) for poly in shapely.get_parts(areas_only(area([list(line.coords)]))))
         else:
             yield kind, line, tags
+
+
+def without(barriers, rails, measured):
+    """What is mapped, without what is a motorway's barrier. What is left of one keeps its `measured` height."""
+    tree = shapely.STRtree(rails)
+    for kind, shape, tags in barriers:
+        near = [rails[i].buffer(bridges.SAME) for i in tree.query(shape, 'dwithin', bridges.SAME)] if shape.geom_type == 'LineString' else []
+        near = [area for area in near if shape.intersection(area).length > 4 * bridges.SAME]   # not what crosses it, as on a bridge
+        if near and (height := measured.get(mapped_key(shape))):
+            tags = {'height': str(height)} | tags
+        yield from ((kind, part, tags) for part in (cut_lines(shape, near) if near else [shape]))
 
 
 class Railings:
@@ -234,17 +254,30 @@ class Surfaces:
         self.plan = shapely.convex_hull(shapely.multipoints(self.triangles[:, :, :2]))
         self.tree = shapely.STRtree(self.plan)
 
-    def deck(self, pts, ground, marked, most=math.inf):
-        """Seat barriers on a deck, interpolating its actual surface up to its edge: those `marked` as on a bridge on what
-        reaches furthest there, which is the deck, not an arch under it or the roof of a house on it, and no higher than `most`."""
+    def level(self, pts):
+        """The flat surfaces at points: (which point, which triangle, its height there), interpolated up to its edge."""
         points = shapely.points(pts)
         samples, ids = self.tree.query(points, 'dwithin', 0.65)
         use = self.flat[ids]
         samples, ids = samples[use], ids[use]
         closest = shapely.get_coordinates(shapely.shortest_line(self.plan[ids], points[samples]))[::2]
-        normal = self.normals[ids]
-        origin = self.triangles[ids, 0]
-        z = origin[:, 2] - np.sum((closest - origin[:, :2]) * normal[:, :2], axis=1) / normal[:, 2]
+        normal, origin = self.normals[ids], self.triangles[ids, 0]
+        return samples, ids, origin[:, 2] - np.sum((closest - origin[:, :2]) * normal[:, :2], axis=1) / normal[:, 2]
+
+    def nearest(self, pts, ground, heights):
+        """Of the `ground` and the flat surfaces at points the one nearest to the `heights` there, but none inside a deck: some models have
+        its underside's face turned up."""
+        samples, _, z = self.level(pts)
+        at, z = np.r_[np.arange(len(pts)), samples], np.r_[ground, z]
+        inside = np.array([((DECK[0] < (over := z[at == k] - up)) & (over < DECK[1])).any() for k, up in zip(at, z)])
+        at, z = at[~inside], z[~inside]
+        order = np.lexsort((np.abs(z - heights[at]), at))
+        return z[order[np.unique(at[order], return_index=True)[1]]]
+
+    def deck(self, pts, ground, marked, most=math.inf):
+        """Seat barriers on a deck, interpolating its actual surface up to its edge: those `marked` as on a bridge on what
+        reaches furthest there, which is the deck, not an arch under it or the roof of a house on it, and no higher than `most`."""
+        samples, ids, z = self.level(pts)
         # A barrier at street level under an overpass sees only decks meeting that level.
         same = (z >= ground[samples] - 0.15) & (marked | (z <= ground[samples] + 0.45))
         same &= z <= most
@@ -343,6 +376,35 @@ def fence(line, heights, width, top):
     return faces
 
 
+def swept(line, heights, outline):
+    """The sides, ends and top of a cross-section along a line: `outline`: [(half its width, height)] upwards."""
+    p = shapely.get_coordinates(shapely.segmentize(line, 2))
+    way = np.gradient(p, axis=0)
+    left = np.c_[-way[:, 1], way[:, 0]] / np.hypot(*way.T)[:, None]
+    half, up = np.array([*outline, *((-w, z) for w, z in outline[::-1])]).T
+    # [point of the line][corner of the cross-section]: clockwise looking along the line
+    corners = np.concatenate([p[:, None] + left[:, None] * half[:, None], (heights(p)[:, None] + up)[..., None]], axis=2)
+    quads = np.stack([corners[:-1, :-1], corners[:-1, 1:], corners[1:, 1:], corners[1:, :-1]], axis=2).reshape(-1, 4, 3)
+    pairs = [(i, i + 1, -i - 2, -i - 1) for i in range(len(outline) - 1)]
+    ends = [face for i in pairs for face in (corners[0][list(i)][::-1], corners[-1][list(i)])]
+    return [('RoofSurface', [tuple(c) for c in face]) for face in [*quads, *ends]]
+
+
+def guard_rail(line, heights, top):
+    """A steel rail on its posts."""
+    p = shapely.get_coordinates(shapely.segmentize(line, 2))
+    rail = bridges.Line(np.c_[p, heights(p) + top])
+    faces = rail.along(BEAM[1] / 2, *BEAM)
+    for s in rail.steps(POSTS):
+        faces += bridges.bar(rail(s, top + 0.08), rail(s, 0.02), POST, POST)
+    return faces
+
+
+def jersey_barrier(line, heights, top):
+    """One of concrete."""
+    return swept(line, heights, [*CONCRETE, (CONCRETE_TOP, top)])
+
+
 def fence_runs(line, walls):
     """Cut at changes of support so every cross-section rests on one surface."""
     left = line
@@ -365,7 +427,8 @@ def main():
         raise SystemExit('make the ground before the barriers')
     bounds = box_of(ground)
     measured = dict(json.loads((TILES / 'barrier-heights.json').read_text()))
-    barriers = list(mapped(bounds, osm.only('barriers', FILTER)))
+    rails = bridges.guard_rails()
+    barriers = list(without(mapped(bounds, osm.only('barriers', FILTER)), [shapely.LineString(row['line']) for row in rails], measured))
     survey_shapes = list(surveyed(bounds)) + [(wall, False) for wall in ground.walls]
     scanned = {key(wall) for wall in ground.walls}
     print(f'barriers: {len(survey_shapes) - len(scanned)} survey footprints, {len(scanned)} only in the scan and {dict(Counter(kind for kind, _, _ in barriers))} mapped objects', flush=True)
@@ -377,7 +440,7 @@ def main():
     del built
     structures = list(meshes(MADE / 'structures'))
     decks = Surfaces(np.concatenate(structures) if structures else [])
-    railings = Railings(bridges.found())
+    railings = Railings(bridges.drawn())
     coverage = shapely.union_all([shapely.box(e * 1000, n * 1000, (e + 1) * 1000, (n + 1) * 1000)
                                   for e, n in ground.squares])
     rows = defaultdict(list)
@@ -556,6 +619,36 @@ def main():
                     add(kind, poly.representative_point(), solid(poly, seat, (-0.08, top)))
                     if kind in ('wall', 'retaining_wall') and not marked:
                         retain(poly, top, heights)
+
+    walls = shapely.STRtree(retained)
+    for row in rails:
+        line, top = shapely.LineString(row['line']), row['height']
+
+        def road(pts):
+            return shapely.get_z(shapely.line_interpolate_point(line, shapely.line_locate_point(line, shapely.points(pts))))
+
+        def stand(pts):
+            return decks.nearest(pts, heights(pts), road(pts))
+
+        kind, draw = ('jersey_barrier', jersey_barrier) if row['solid'] else ('guard_rail', guard_rail)
+        for e, n in ground.squares:
+            for piece in shapely.get_parts(line.intersection(shapely.box(e * 1000, n * 1000, (e + 1) * 1000, (n + 1) * 1000))):
+                if piece.length < MIN_LENGTH:
+                    continue
+                xy = shapely.get_coordinates(shapely.segmentize(piece, 2))
+                middle = (xy[:-1] + xy[1:]) / 2
+                cuts = []
+                for a, b, at, base, grade, level in zip(xy, xy[1:], middle, stand(middle), heights(middle), road(middle)):
+                    segment = shapely.LineString([a, b])
+                    if abs(base - level) > OFF_ROAD:   # in a tunnel's mouth
+                        cuts.append(footprint(segment, 1.5))
+                        continue
+                    there = blockers(segment, base, base + top, base > grade + ON_DECK) + list(railings.along(segment, base, base + top))
+                    there += [retained[i].buffer(SAME) for i in walls.query(segment, 'dwithin', SAME) if grade < base + top and reaches(i, at, base)]
+                    limit = footprint(segment, 1.5)
+                    cuts.extend(mask.intersection(limit) for mask in there)
+                for run in cut_lines(piece, cuts):
+                    add(kind, run.interpolate(0.5, normalized=True), draw(run, stand, top))
 
     folder = MADE / 'barriers'
     folder.mkdir(exist_ok=True)

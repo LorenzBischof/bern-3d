@@ -532,7 +532,7 @@ def main():
                 sights[math.floor(at[0] / 1000), math.floor(at[1] / 1000)].append((f'{field[0]} equipment', T.parts))
     for (e, n), parts in stair_handrails.handrails(nodes, ways, ground):
         sights[math.floor(e / 1000), math.floor(n / 1000)].append(('handrail', parts))
-    for (e, n), kind, faces, colour in bridge_parts.things(bridge_parts.found()):
+    for (e, n), kind, faces, colour in bridge_parts.things(bridge_parts.drawn()):
         sights[math.floor(e / 1000), math.floor(n / 1000)].append((kind, [(faces, colour)]))
 
     lights, numbers = bernlamps.lights()

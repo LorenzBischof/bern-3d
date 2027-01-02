@@ -361,6 +361,22 @@
    "2604-1199": {"basins": 1, "columns": 1, "rim low": 1, "column guessed": 1, "bytes": 868, "sha256": "ee4846ec9105a930f7d8bd6da734418e27f6c9144cc98dc4c25a01225e8e6562", "sources": {"OpenStreetMap": "geofabrik-bern.osm.pbf", "swissSURFACE3D": "swisssurface3d_2023_2604-1199"}}
   }
  },
+ "guard-rails": {
+  "sources": {
+   "swissSURFACE3D": {
+    "url": "https://www.swisstopo.admin.ch/en/height-model-swisssurface3d",
+    "licence": "© swisstopo, open geodata"
+   },
+   "OpenStreetMap": {
+    "url": "https://www.openstreetmap.org/copyright",
+    "licence": "© OpenStreetMap contributors, ODbL"
+   }
+  },
+  "beside": "2598-1195 to 2601-1196",
+  "squares": {
+   "all": {"m": 27816, "m by the scan": 23340}
+  }
+ },
  "markings": {
   "sources": {
    "Swiss timetable (GTFS), stops": {
