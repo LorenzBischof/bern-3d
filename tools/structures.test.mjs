@@ -3,6 +3,7 @@ import test from 'node:test';
 import { MeshoptSimplifier } from 'meshoptimizer';
 import { barrierPieces, cleanBarrier, fromAfar, simplified, simplifiedBarrier, structure, structurePieces, withinSurfaceBound } from '../build/buildings.mjs';
 import { GRID, ORIGIN } from '../build/grid.mjs';
+import { colourDecks, prepareBridges } from '../build/bridges.mjs';
 import { deckMarkings, deckPaintPieces, paintDecks } from '../build/deck_paint.mjs';
 import { COVER, LINES, LINE_ALPHA, rgb } from '../build/ground.mjs';
 
@@ -21,6 +22,9 @@ function deck(n) {
   return structure(0, null, new Float64Array(corners), new Uint32Array(tris));
 }
 
+// its decks' pieces
+const decksOf = (...args) => new Map(structurePieces(...args).filter(([, piece]) => piece.normal));
+
 function topArea(pieces) {
   let area = 0;
   for (const { position: p, index } of pieces.values()) {
@@ -36,7 +40,7 @@ function topArea(pieces) {
 test('a deck has its own colour, or else the streets\'', () => {
   const top = (roof) => {
     const s = structure(0, roof, new Float64Array([0, 0, 5, 9, 0, 5, 9, 9, 5]), new Uint32Array([0, 1, 2]));
-    const [piece] = structurePieces(s, 0.01, 1000).values();
+    const [piece] = decksOf(s, 0.01, 1000).values();
     return [...piece.colour.slice(0, 4)];
   };
   assert.deepEqual(top([156, 146, 134]), [156, 146, 134, 255]);
@@ -46,7 +50,7 @@ test('a deck has its own colour, or else the streets\'', () => {
 test('simplifying a deck leaves no holes in it', () => {
   const whole = 2 * 60 * 12;
   for (const error of [0.01, 0.25, 0.5]) {
-    const area = topArea(structurePieces(deck(60), error, 1000));
+    const area = topArea(decksOf(deck(60), error, 1000));
     assert.ok(Math.abs(area - whole) < 0.03 * whole, `${area.toFixed(0)} of ${whole} m² at an error of ${error} m`);
   }
 });
@@ -58,9 +62,9 @@ test('a square has all of the deck inside it and nothing beyond, whatever its si
   for (let i = 0; i <= n; i++) for (const y of [0, 12]) corners.push(...turn([20 * i, y]), 10 + 0.1 * i);
   for (let i = 0; i < n; i++) tris.push(2 * i, 2 * i + 2, 2 * i + 3, 2 * i, 2 * i + 3, 2 * i + 1);
   const long = structure(0, null, new Float64Array(corners), new Uint32Array(tris));
-  const fine = structurePieces(long, 0.01, 250);
+  const fine = decksOf(long, 0.01, 250);
   for (const [size, error] of [[500, 0.25], [1000, 0.5]]) {
-    const coarse = structurePieces(long, error, size), per = size / 250;
+    const coarse = decksOf(long, error, size), per = size / 250;
     for (const [square, piece] of coarse) {
       const [i, j] = square.split(',').map(Number);
       const low = [i * size + GRID[0] - ORIGIN[0], j * size + GRID[1] - ORIGIN[1]];
@@ -97,7 +101,7 @@ test("a railing's bar has the railing's colour from above, not the deck's", () =
   const corners = [0, 0, 5, 30, 0, 5, 30, 10, 5, 0, 10, 5, 0, 1, 6, 30, 1, 6, 30, 1.1, 6, 0, 1.1, 6];
   const s = structure(0, [156, 146, 134], new Float64Array(corners), new Uint32Array([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]));
   const colours = new Map();
-  for (const { position, colour } of structurePieces(s, 0.01, 1000).values()) {
+  for (const [, { position, colour }] of structurePieces(s, 0.01, 1000)) {
     for (let i = 0; i < position.length / 3; i++) colours.set(position[3 * i + 1], [...colour.slice(4 * i, 4 * i + 4)]);
   }
   assert.deepEqual([colours.get(5), colours.get(6)], [[156, 146, 134, 255], [0, 0, 0, 0]]);
@@ -314,4 +318,96 @@ test('simplifiedBarrier drops tiny barriers and falls back to shape when looser 
   const at10 = simplified(zigzag, 0.25, 0.1);
   assert.ok(at10.index.length < zigzag.index.length && !withinSurfaceBound(zigzag.position, zigzag.index, at10.index, 0.25, 0.05));
   assert.deepEqual(simplifiedBarrier(zigzag, 0.25, 0.05, 250).index, simplified(zigzag, 0.25, 0.05).index);
+});
+
+// A deck from (400, 500) to (420, 506) at `height` m as a slab, and a street that ends under it in a square of ground at 10 m, of two
+// triangles so large that no corner of theirs is near the deck.
+const KINDS = ['Strasse_Weg', 'Bahn'];
+const slab = (height, [w, s, e, n] = [400, 500, 420, 506], first = 0) => ({
+  corners: [[w, s], [e, s], [e, n], [w, n]].flatMap(([x, y]) => [x, y, height]), tris: [0, 1, 2, 0, 2, 3].map((v) => v + first) });
+const field = (cover = 0) => ({ e0: 0, n0: 0, raw: Int32Array.from([0, 0, 10000, 1000000, 0, 10000, 1000000, 1000000, 10000, 0, 1000000, 10000]),
+  tris: Uint32Array.from([0, 1, 2, 0, 2, 3]), cover: Uint8Array.of(cover, cover), surface: Uint8Array.of(0, 0) });
+const made = (...slabs) => structure(0, null, new Float64Array(slabs.flatMap((s) => s.corners)), new Uint32Array(slabs.flatMap((s) => s.tris)));
+function heightAt(g, x, y) {
+  for (let t = 0; t < g.tris.length; t += 3) {
+    const [a, b, c] = [0, 1, 2].map((k) => [0, 1, 2].map((i) => g.raw[3 * g.tris[t + k] + i] / 1000));
+    const area = (p, q, r) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]), whole = area(a, b, c);
+    const [u, v, w] = [area([x, y], b, c), area(a, [x, y], c), area(a, b, [x, y])].map((s) => s / whole);
+    if (Math.min(u, v, w) >= -1e-9) return u * a[2] + v * b[2] + w * c[2];
+  }
+  return null;
+}
+
+test('the ground meets a deck along all of its edge, its corners too', () => {
+  const g = field();
+  prepareBridges([g], [made(slab(10.3))], KINDS);
+  for (const [x, y] of [[399.99, 500.01], [399.99, 503], [399.99, 505.99], [410, 506.01], [420.01, 505.99]]) {
+    assert.ok(Math.abs(heightAt(g, x, y) - 10.3) < 0.03, `${heightAt(g, x, y)} m at ${x}, ${y}`);
+  }
+  let area = 0;
+  for (let t = 0; t < g.tris.length; t += 3) {
+    const [a, b, c] = [0, 1, 2].map((k) => [0, 1].map((i) => g.raw[3 * g.tris[t + k] + i] / 1000));
+    const part = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2;
+    assert.ok(part > -1e-3, 'a triangle is turned over');
+    area += part;
+  }
+  assert.ok(Math.abs(area - 1e6) < 1, `${area} m²`);
+});
+
+test('at a joint the ground has the normals of the deck, where that bends too', () => {
+  // a deck of two slopes, whose middle corners have a normal between the two
+  const corners = [[400, 500, 10.3], [410, 500, 10.3], [420, 500, 11.3], [420, 506, 11.3], [410, 506, 10.3], [400, 506, 10.3]].flat();
+  const s = structure(0, null, new Float64Array(corners), new Uint32Array([0, 1, 4, 0, 4, 5, 1, 2, 3, 1, 3, 4])), g = field();
+  prepareBridges([g], [s], KINDS);
+  const near = [...g.seam].filter(([v]) => g.raw[3 * v] === 410000 && [500000, 506000].includes(g.raw[3 * v + 1]));
+  assert.equal(near.length, 2);
+  const at = (c) => [s.normals[3 * c], -s.normals[3 * c + 2], s.normals[3 * c + 1]];
+  for (const [v, normal] of near) normal.forEach((x, k) => assert.ok(Math.abs(x - at(g.raw[3 * v + 1] === 500000 ? 1 : 4)[k]) < 1e-6));
+  assert.ok(at(1)[0] < -0.02 && at(1)[0] > -0.09, `${at(1)}`);
+});
+
+test("the edge of a slab under another isn't what the ground is joined to", () => {
+  const g = field();
+  const { segments } = prepareBridges([g], [made(slab(10.1), slab(10.3, [400, 500, 420, 502], 4))], KINDS);
+  assert.ok(Math.abs(heightAt(g, 399.99, 501) - 10.3) < 0.03);
+  assert.ok(!segments.some((s) => s.z0 < 10.2 && Math.min(s.n0, s.n1) < 501.9 && Math.abs(s.e0 - 400) < 0.01));
+});
+
+test('a deck has the colour of what it leads on to, unless its own is known', () => {
+  const s = made(slab(10.3)), known = structure(0, [1, 2, 3], new Float64Array(slab(10.3).corners), new Uint32Array(slab(10.3).tris));
+  for (const [deck, colour] of [[s, rgb(COVER.Bahn)], [known, [1, 2, 3]]]) {
+    const { segments } = prepareBridges([field(1)], [deck], KINDS);
+    colourDecks(segments, (cover) => rgb(COVER[KINDS[cover]]));
+    assert.deepEqual([...deck.deck], colour);
+  }
+});
+
+test("the sides of a deck that the ground or another slab hides look as the deck, others and what stands under it as walls", () => {
+  const box = (w, e, first, [low, high] = [10, 10.3]) => ({ corners: [low, high].flatMap((h) => [[w, 500], [e, 500], [e, 506], [w, 506]].flatMap(([x, y]) => [x, y, h])),
+    tris: [[4, 5, 6], [4, 6, 7], [0, 2, 1], [0, 3, 2], ...[0, 1, 2, 3].flatMap((k) => [[k, (k + 1) % 4, (k + 1) % 4 + 4], [k, (k + 1) % 4 + 4, k + 4]])].flat().map((v) => v + first) });
+  const s = made(box(400, 410, 0), box(410, 420, 8),   // two slabs end to end
+    box(404, 406, 16, [0, 10]), box(414, 416, 24, [0, 10.3]),   // a pier under one, and a pier as high as the other
+    box(400, 400.05, 32, [0, 10.3]));   // a thin wall at the street, in the earth on that side
+  // the street is to the west alone
+  const g = { ...field(), raw: Int32Array.from([0, 0, 10000, 400000, 0, 10000, 400000, 1000000, 10000, 0, 1000000, 10000]) };
+  const pieces = structurePieces(s, 0.01, 1000, null, prepareBridges([g], [s], KINDS).buried.get(s));
+  const at = (ground) => [...new Set(pieces.filter(([, { normal }]) => !normal !== ground).flatMap(([, { position: p, index }]) => Array.from({ length: index.length / 3 }, (_, t) => {
+    const x = [0, 1, 2].map((k) => p[3 * index[3 * t + k]]);
+    return Math.max(...x) - Math.min(...x) < 0.01 ? Math.round(x[0]) : null;
+  })))].filter((x) => x !== null).sort();
+  assert.deepEqual([at(true), at(false)], [[400, 410], [400, 404, 406, 414, 416, 420]]);
+});
+
+test('without structures the ground stays as it is', () => {
+  const g = field();
+  prepareBridges([g], [], KINDS);
+  assert.deepEqual([g.raw, g.tris], [field().raw, field().tris]);
+});
+
+test('a side that another slab touches at a corner alone stays a wall', () => {
+  const half = [[400, 500, 10.3], [400, 500, 10], [420, 500, 10]];   // of the side to the south
+  for (const [east, hidden] of [[401, false], [420, true]]) {
+    const s = made(slab(10.3), slab(10.3, [400, 494, east, 500], 4));
+    assert.equal(prepareBridges([], [s], KINDS).buried.get(s)(half), hidden);
+  }
 });

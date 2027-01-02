@@ -42,6 +42,10 @@ export const SURFACE = {
 };
 // What tiles/markings calls the paints, as in the kinds Markierung_*.
 export const PAINTS = { white: 'weiss', blue: 'blau', yellow: 'gelb', red: 'rot' };
+const coverColour = (kind) => rgb(COVER[kind] ?? COVER['']);
+// the colour of a bridge that leads on to ground of this cover and material: under the paint, the street's
+export const leadsTo = (kinds, materials) => (cover, surface) => (/^(Markierung|Fussgaengerstreifen)/.test(kinds[cover]) ? rgb(COVER.Strasse_Weg)
+  : materials[surface] ? rgb(SURFACE[materials[surface]]) : coverColour(kinds[cover]));
 export const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 
 // The square (east and north in km) of a square of ground.
@@ -220,7 +224,7 @@ function crossingPhases(g, kinds, crossings) {
 // weighted by their area, across colours but not across a kerb's edge or a bridge abutment seam)
 // and colour (sRGB), and the triangles; with the middle of each triangle, for the leaf it goes in.
 export function finishGround(g, kinds, crossings, materials = []) {
-  const { raw, tris, cover, surface = new Uint8Array(cover.length), e0, n0, underDeck } = g;
+  const { raw, tris, cover, surface = new Uint8Array(cover.length), e0, n0, underDeck, seam } = g;
   const phase = crossingPhases(g, kinds, crossings), road = rgb(COVER.Strasse_Weg);
   const nv = raw.length / 3, nt = tris.length / 3;
   const kerb = kinds.indexOf('Randstein'), riser = kinds.indexOf('Stufenkante'), painted = kinds.indexOf(PAINTED);
@@ -235,9 +239,11 @@ export function finishGround(g, kinds, crossings, materials = []) {
     const side = 3 * sideOf(t);
     for (let k = 0; k < 3; k++) for (let i = 0; i < 3; i++) normals[12 * tris[3 * t + k] + side + i] += nrm[i];
   }
+  // on a deck's edge the street is lit as the deck
+  for (const [c, n] of seam ?? []) normals.set([n[0], n[2], -n[1]], 12 * c);
   const ids = new Map(), position = [], normal = [], colour = [], sides = [];
   const index = new Uint32Array(3 * nt), middle = new Float64Array(2 * nt);
-  const colours = kinds.map((k) => rgb(COVER[k] ?? COVER[''])), made = materials.map((m) => m && rgb(SURFACE[m]));
+  const colours = kinds.map(coverColour), made = materials.map((m) => m && rgb(SURFACE[m]));
   const crossing = Uint8Array.from({ length: nt }, (_, t) => !Number.isNaN(phase[3 * t]));
   const cut = patches(raw, tris, cover, surface, new Set(WATER_KINDS.map((k) => kinds.indexOf(k))));
   const lines = LINES.map((k) => kinds.indexOf(k)), line = new Uint8Array(nt);   // the alpha of a line's triangles, or 0

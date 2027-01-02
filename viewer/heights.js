@@ -42,7 +42,7 @@ export function createHeights(renderer, city) {
       const { min, max } = box.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
       if (x < min.x || x > max.x || z < min.z || z > max.z) return;
       if (layer === 'ground') { add(o); return; }
-      // the bridges are among the buildings, without a building's number, as are low things such as benches
+      // what a bridge has over its deck is among the buildings, without a building's number, as are low things such as benches
       for (let b = 0; b < egid.length; b++) {
         if (egid[b]) continue;
         const start = b;

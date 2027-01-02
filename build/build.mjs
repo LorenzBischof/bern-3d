@@ -32,12 +32,12 @@ import { copyFileSync, existsSync, readFileSync, readdirSync, statSync, writeFil
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
-import { CLEAN, barrierPieces, readSquare, structure, structurePieces } from './buildings.mjs';
+import { CLEAN, barrierPieces, deckNormals, readSquare, structure, structurePieces } from './buildings.mjs';
 import { COARSEST, LEAF, SHAPE, cityTile, errorOf, landTile, previewTile, standInTile } from './content.mjs';
-import { PAINTED, PAINT_FAR, SKIRT, checkCrossings, coverIndex, finishGround, paintedAreas, readGround } from './ground.mjs';
+import { PAINTED, PAINT_FAR, SKIRT, checkCrossings, coverIndex, finishGround, leadsTo, paintedAreas, readGround } from './ground.mjs';
 import { LAND_LEAF, OVERVIEW, OVERVIEW_ERROR, PREVIEW, PREVIEW_ERROR, readRegion } from './land.mjs';
 import { WATER_KINDS, prepareWater } from './water.mjs';
-import { prepareBridges } from './bridges.mjs';
+import { colourDecks, prepareBridges } from './bridges.mjs';
 import { GRID, ORIGIN, inSquares, squareOf } from './grid.mjs';
 import { deckMarkings, deckPaintPieces, paintDecks } from './deck_paint.mjs';
 import { cutFronts, cutSolids, parkTunnels, prepareTunnels, railsInTubes, transitInTubes } from './tunnels.mjs';
@@ -93,6 +93,7 @@ async function build(tilesDir, out, cache, layers) {
   // the railway tracks (source/swissrails.py), for the tunnels' openings, what is under them and viewer/rails.js
   const railsFile = join(tilesDir, 'made', 'rails.bin'), rails = readRails(readFileSync(railsFile), ORIGIN);
   console.log(`rails: ${bedsOverDecks(structures, rails)} corners of decks lowered under a funicular's bed`);
+  for (const s of structures) s.normals = deckNormals(s);
   const twice = drawnTwice(buildings, structures);
   console.log(`drawn twice: ${twice.worse.size} buildings left out, ${twice.cut} triangles cut out of the structures`);
   // the shelters are in the buildings' format, with EGID 0, their roofs coloured as a building's
@@ -146,7 +147,7 @@ async function build(tilesDir, out, cache, layers) {
       const level = new Map();
       for (const s of structures) {
         const err = size === LEAF ? CLEAN : size === PREVIEW ? PREVIEW_ERROR : size === OVERVIEW ? OVERVIEW_ERROR : SHAPE[size];
-        for (const [square, piece] of structurePieces(s, err, size, beds)) {
+        for (const [square, piece] of structurePieces(s, err, size, beds, bridges.buried.get(s))) {
           if (!level.has(square)) level.set(square, []);
           level.get(square).push(piece);
         }
@@ -155,6 +156,18 @@ async function build(tilesDir, out, cache, layers) {
     }
     return levels.get(size).get(`${i},${j}`) ?? [];
   };
+  // the ground, joined to bridge decks (bridges.mjs), and its water apart (water.mjs)
+  const materials = [...(index.ground.materials ?? []), 'retaining_wall'];
+  const grounds = files('made/ground').map(([path, name]) => {
+    const ground = readGround(path, name);
+    for (const triangle of index.barriers?.squares[name]?.steps ?? []) ground.surface[triangle] = materials.length - 1;
+    return ground;
+  });
+  const painted = paintedAreas(tilesDir);
+  checkCrossings(painted, grounds, index.ground.kinds);
+  const bridges = prepareBridges(grounds, structures, index.ground.kinds);
+  console.log(`bridges: ${bridges.segments.length} abutment segments, ${bridges.splitTris} split triangles, ${bridges.adjustedVerts} approach and ${bridges.clampedVerts} under-deck vertices adjusted`);
+  console.log(`bridges: ${colourDecks(bridges.segments, leadsTo(index.ground.kinds, materials))} decks in the colour of what they lead to`);
   // the paint on their decks (deck_paint.mjs), for each size of square as well; what is drawn from PAINT_FAR on has no thin lines
   const markingsDir = join(tilesDir, 'markings');
   const decks = paintDecks(structures, deckMarkings(existsSync(markingsDir)
@@ -170,17 +183,6 @@ async function build(tilesDir, out, cache, layers) {
   for (const key of levels.get(LEAF).keys()) {
     if (!leaves.has(key)) leaves.set(key, { buildings: [], ground: new Map(), water: new Map(), sculptures: [] });
   }
-  // the ground, joined to bridge decks (bridges.mjs), and its water apart (water.mjs)
-  const materials = [...(index.ground.materials ?? []), 'retaining_wall'];
-  const grounds = files('made/ground').map(([path, name]) => {
-    const ground = readGround(path, name);
-    for (const triangle of index.barriers?.squares[name]?.steps ?? []) ground.surface[triangle] = materials.length - 1;
-    return ground;
-  });
-  const painted = paintedAreas(tilesDir);
-  checkCrossings(painted, grounds, index.ground.kinds);
-  const bridges = prepareBridges(grounds, structures, index.ground.kinds);
-  console.log(`bridges: ${bridges.abutments} abutment segments, ${bridges.splitTris} split triangles, ${bridges.adjustedVerts} approach and ${bridges.clampedVerts} under-deck vertices adjusted`);
   // the tunnels' mouths: the ground cut out of them, and their portals and tubes as buildings
   const tunnelsFile = join(tilesDir, 'tunnels.json');
   let tunnels = null;

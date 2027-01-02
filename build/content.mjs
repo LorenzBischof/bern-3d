@@ -29,19 +29,21 @@ const HOUSE = { [PREVIEW]: { shape: 0.5, part: 2 }, [OVERVIEW]: { shape: 1, part
 
 const packed = (meshes, step, box = null) => (meshes.length ? { ...glb(meshes, step), layer: meshes.map((m) => m.name).join(' and '), box } : null);
 const landMesh = (land) => ({ name: 'land', ...land.part, extras: { layer: 'ground' } });
+// a square's structures: the decks, which are ground, and the rest (structurePieces in buildings.mjs)
+const apart = (pieces) => [pieces.filter((p) => p.normal), pieces.filter((p) => !p.normal)];
 const outside = (inCity) => (e, n) => !inCity(e, n);
 
 // a square of the city, of LEAF to COARSEST m; `paint`: what is painted on its decks (deck_paint.mjs)
 export function cityTile({ size, buildings, ground, water, pieces, paint, sculptures }) {
-  const meshes = [], error = errorOf(size);
+  const meshes = [], error = errorOf(size), [decks, others] = apart(pieces);
   const draw = (b) => (!b.barrier ? simplified(b, error, SHAPE[size])
     : size === LEAF ? cleanBarrier(b, LEAF) : simplifiedBarrier(b, error, SHAPE[size], LEAF));
-  const drawn = [...buildings.map(draw).filter(Boolean), ...pieces];
+  const drawn = [...buildings.map(draw).filter(Boolean), ...others];
   if (drawn.length) meshes.push(buildingsMesh(drawn));
   const wet = [...water].map(([g, list]) => waterParts(g, list, error));
   const carved = size === LEAF ? [] : sculptures.map((sc) => sculpturePart(sc, error)).filter(Boolean);
-  if (ground.size || wet.length || carved.length || paint.length) {
-    meshes.push(groundMesh([...[...ground].map(([g, list]) => groundPart(g, list, error || LEAF_GROUND)), ...wet.map((w) => w.bed), ...carved, ...paint]));
+  if (ground.size || wet.length || carved.length || decks.length || paint.length) {
+    meshes.push(groundMesh([...[...ground].map(([g, list]) => groundPart(g, list, error || LEAF_GROUND)), ...wet.map((w) => w.bed), ...carved, ...decks, ...paint]));
   }
   if (wet.length) meshes.push(waterMesh(wet.map((w) => w.surface)));
   if (size === LEAF) meshes.push(...sculptures.map(sculptureMesh));
@@ -50,18 +52,16 @@ export function cityTile({ size, buildings, ground, water, pieces, paint, sculpt
 
 // the city's look on a coarse grid, for the squares of PREVIEW and OVERVIEW m; `layer` is the ground's in the index
 export function previewTile({ size, i, j, buildings, water, pieces, region, cover, layer, inCity }) {
-  const meshes = [], err = size === OVERVIEW ? OVERVIEW_ERROR : PREVIEW_ERROR;
+  const meshes = [], err = size === OVERVIEW ? OVERVIEW_ERROR : PREVIEW_ERROR, [decks, others] = apart(pieces);
   let box = null;
   // the water's own surface, as the finer squares draw it
   const wet = [...water].map(([g, list]) => waterParts(g, list, err).surface);
   const preview = previewPart(region, cover, layer, GRID[0] - ORIGIN[0] + i * size, GRID[1] - ORIGIN[1] + j * size, size, outside(inCity), wet);
-  if (preview) {
-    meshes.push(landMesh(preview));
-    box = partBox(preview.part);
-  }
+  if (preview || decks.length) meshes.push({ ...groundMesh([...(preview ? [preview.part] : []), ...decks]), name: 'land' });
+  if (preview) box = partBox(preview.part);
   // the houses without their windows (`plain`, facades.mjs), which are less than a pixel where the preview is drawn
   const far = (b) => (b.house ? fromAfar({ ...b, ...b.plain }, err, HOUSE[size].shape, HOUSE[size].part) : simplified(b, err, SHAPE[size]));
-  const drawn = [...buildings.map(far).filter(Boolean), ...pieces];
+  const drawn = [...buildings.map(far).filter(Boolean), ...others];
   if (drawn.length) meshes.push(buildingsMesh(drawn));
   if (wet.length) meshes.push(waterMesh(wet));
   return packed(meshes, LAND_STEP, box);
