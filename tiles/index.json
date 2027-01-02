@@ -548,11 +548,11 @@
     "url": "https://www.swisstopo.admin.ch/en/landscape-model-swisstlm3d",
     "licence": "swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices"
    },
-   "OpenStreetMap (at which side the tracks are)": {
+   "OpenStreetMap (the tracks)": {
     "url": "https://download.geofabrik.de/europe/switzerland-latest.osm.pbf",
     "licence": "© OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright"
    },
-   "swissSURFACE3D (which are over the tracks)": {
+   "swissSURFACE3D (the tracks' heights, and how far the platforms are over them)": {
     "url": "https://www.swisstopo.admin.ch/en/height-model-swisssurface3d",
     "licence": "swisstopo open geodata, https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices"
    }

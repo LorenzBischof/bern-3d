@@ -1,25 +1,57 @@
 """The railway platforms of tiles/platforms.json (swissplatforms.py) as swissground.py raises them out of the ground: with an upright
-edge, and their surface at the height the laser scan has further in, where it isn't blurred with the track's."""
+edge, and a level surface that runs along the tracks beside them, whatever the laser scan sees there."""
 import json
+from typing import NamedTuple
 
 import numpy as np
 import shapely
-from scipy.spatial import cKDTree
 
 from swissdata import TILES
 
 FILE = TILES / 'platforms.json'
-CORE = 1.0        # m from the edge: from here on the scan's cells are the platform's alone
-ROUND = 4.0       # m round a place whose middle height is taken, past stairs and benches
-SMOOTH = 1.5      # m, the Gaussian's
-CELLS = 24        # that it is taken over
+OFF = 0.3         # m from the platform's surface: a height of the terrain this far off it is something else's
+
+
+class Heights:
+    """The height of a platform's surface at points on it, from its edges along the tracks, `edges`: lines of (east, north, height),
+    each about the same way along the platform. Straight across it, and level to the side with one edge only."""
+
+    def __init__(self, edges):
+        self.edges, self.lines = edges, np.array([shapely.linestrings(edge) for edge in edges])
+
+    def __call__(self, points):
+        lines, places = self.lines[:, None], shapely.points(points)
+        weights = 1 / np.maximum(shapely.distance(lines, places), 0.01) ** 2
+        heights = shapely.get_z(shapely.line_interpolate_point(lines, shapely.line_locate_point(lines, places)))
+        return (weights * heights).sum(0) / weights.sum(0)
+
+
+class Way(NamedTuple):
+    """Stairs or a ramp in a platform or beside it, `down` m to an underpass from the middle of its `top` to that of its `foot`."""
+    area: shapely.Geometry
+    top: np.ndarray
+    foot: np.ndarray
+    down: float
+
+
+class Platform(NamedTuple):
+    area: shapely.Geometry
+    edges: list    # as Heights takes them
+    stairs: list = []
+    ramps: list = []
+    step: float = 0.0   # m over the track's bed
 
 
 def read(path=FILE):
-    """The platforms' outlines and the paint on them, two lists of shapely areas."""
+    """The platforms, and the areas of the paint on them."""
+    def area(rings):
+        return shapely.make_valid(shapely.Polygon(rings[0], rings[1:]))
+
+    def ways(rows):
+        return [Way(shapely.Polygon(way['outline']), np.array(way['top']), np.array(way['foot']), way['down']) for way in rows]
     rows = json.loads(path.read_text())
-    area = lambda rings: shapely.make_valid(shapely.Polygon(rings[0], rings[1:]))
-    return [area(row['outline']) for row in rows], [area(rings) for row in rows for rings in row['lines']]
+    platforms = [Platform(area(row['outline']), [np.array(edge) for edge in row['edges']], ways(row['stairs']), ways(row['ramps']), row['step']) for row in rows]
+    return platforms, [area(rings) for row in rows for rings in row['lines']]
 
 
 def cells_in(area):
@@ -30,47 +62,19 @@ def cells_in(area):
     return cells[shapely.contains_xy(area, *cells.T)]
 
 
-class Heights:
-    """The height of a platform's surface at points on it."""
-
-    def __init__(self, cells, heights):
-        """`cells`: places in its core (LV95), and the ground's `heights` there."""
-        # the middle one of those round each, a few thousand cells
-        near = cKDTree(cells).query_ball_point(cells, ROUND)
-        self.cells, self.heights = cells, np.array([np.median(heights[k]) for k in near])
-        self.tree = cKDTree(cells)
-
-    @classmethod
-    def of(cls, area, ground):
-        """From an area and the heights (`ground`, points -> m, NaN where unknown) on it, or None where there are none."""
-        cells = cells_in(area)
-        if not len(cells):
-            return None
-        deep = shapely.distance(shapely.boundary(area), shapely.points(cells))
-        # a narrow platform's or a narrow end's deepest cells, where none is as deep as CORE
-        around = cKDTree(cells).query_ball_point(cells, ROUND)
-        core = deep >= np.minimum(CORE, 0.8 * np.array([deep[k].max() for k in around]))
-        cells = cells[core]
-        heights = ground(cells)
-        known = np.isfinite(heights)
-        return cls(cells[known], heights[known]) if known.sum() >= 3 else None
-
-    def __call__(self, points):
-        d, k = self.tree.query(points, min(CELLS, len(self.cells)))
-        weight = np.exp(-(d ** 2 - d[:, :1] ** 2) / (2 * SMOOTH ** 2))   # from the nearest on, so that none is left without
-        return (weight * self.heights[k]).sum(1) / weight.sum(1)
-
-
 class Raised:
-    """The platforms in a square and its margin, for ground_tin.Tin: their `area` and their surface's height."""
+    """The platforms in a square and its margin, for ground_tin.Tin: their `area` without the `ramps`, which are the ground's, and their
+    surface's height."""
 
-    def __init__(self, areas, ground):
-        self.parts = [(area, heights) for area in areas if (heights := Heights.of(area, ground))]
-        self.area = shapely.union_all([area for area, _ in self.parts])
+    def __init__(self, platforms):
+        self.parts, self.steps = [(p.area, Heights(p.edges)) for p in platforms], [p.step for p in platforms]
+        self.stairs, self.ramps = ([(way, heights) for p, (_, heights) in zip(platforms, self.parts) for way in getattr(p, kind)] for kind in ('stairs', 'ramps'))
+        self.ramp_area = shapely.union_all([way.area for way, _ in self.ramps])
+        self.area = shapely.difference(shapely.union_all([p.area for p in platforms]), self.ramp_area)
 
     @property
     def made_from(self):
-        return [self.area, *(v for _, h in self.parts for v in (h.cells, h.heights))]
+        return [self.area, np.array(self.steps), *(edge for _, heights in self.parts for edge in heights.edges), *(np.array([*way.top, *way.foot, way.down]) for way, _ in self.ramps)]
 
     def heights(self, points):
         """The surface's height at the points on a platform or its edge, NaN at others."""
@@ -80,3 +84,25 @@ class Raised:
             if on.any():
                 out[on] = heights(points[on])
         return out
+
+    @staticmethod
+    def down(ways, points, heights):
+        """The `heights` at the points, and on the `ways` (self.stairs or self.ramps) those of their slope down from the platform."""
+        heights = heights.copy()
+        for way, platform in ways:
+            on = np.flatnonzero(shapely.dwithin(way.area, shapely.points(points), 0.03))
+            if len(on):
+                along = way.foot - way.top
+                heights[on] = platform(points[on]) - way.down * np.clip((points[on] - way.top) @ along / (along @ along), 0, 1)
+        return heights
+
+    def over(self, heights, centres):
+        """The terrain's `heights` at its cells' `centres` with those of the tracks' bed on platforms where it has a pit or a roof,
+        or nothing: what is beside them is filled from there, and that is mostly the tracks."""
+        at = centres.reshape(-1, 2)
+        mine, bed = self.heights(at), np.full(len(at), np.nan)
+        for (area, _), step in zip(self.parts, self.steps):
+            on = shapely.contains_xy(shapely.buffer(area, 0.03), at[:, 0], at[:, 1])
+            bed[on] = mine[on] - step
+        mine, bed = mine.reshape(heights.shape), bed.reshape(heights.shape)
+        return np.where(np.isfinite(mine) & ~(np.abs(heights - mine) < OFF), bed, heights)

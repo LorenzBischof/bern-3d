@@ -10,6 +10,7 @@ import shapely
 import digests
 import swissground
 from covered_stairs import Surface
+from platforms import Platform
 
 SQUARE = (2600, 1200)
 ITEMS = {f'{e}-{n}': (f'alti-{e}-{n}', '') for e in range(2598, 2603) for n in range(1198, 1203)}
@@ -49,7 +50,7 @@ class MadeFrom(unittest.TestCase):
                              "swissTLM3D's stairs": {'tlm_stairs': [stair(2600500, 1200500)]},
                              'a stair of the next square, near': {'osm_steps': [stair(2601020, 1200500)]},
                              'a surface': {'surfaces': {3: shapely.box(2600500, 1200500, 2600505, 1200505)}},
-                             'a platform': {'platforms': [shapely.box(2600500, 1200500, 2600505, 1200600)]},
+                             'a platform': {'platforms': [Platform(shapely.box(2600500, 1200500, 2600505, 1200600), [np.zeros((2, 3))])]},
                              'a covered stair': {'covered': [Surface(np.array([[(2600500, 1200500, 9), (2600505, 1200500, 9), (2600500, 1200505, 9)]], float))]},
                              'a newer scan': {'scan': 'newer'},
                              'newer heights beside it': {'items': ITEMS | {'2601-1200': ('newer', '')}}}.items():
@@ -63,7 +64,7 @@ class MadeFrom(unittest.TestCase):
                              'stairs of the next square, far': {'osm_steps': [stair(2601500, 1200500)],
                                                                 'tlm_stairs': [stair(2601500, 1200500)]},
                              'a surface of the next square, far': {'surfaces': {3: shapely.box(2601500, 1200500, 2601505, 1200505)}},
-                             'a platform of the next square, far': {'platforms': [shapely.box(2601500, 1200500, 2601505, 1200600)]},
+                             'a platform of the next square, far': {'platforms': [Platform(shapely.box(2601500, 1200500, 2601505, 1200600), [np.zeros((2, 3))])]},
                              'heights elsewhere': {'items': ITEMS | {'2602-1200': ('newer', '')}}}.items():
             with self.subTest(name):
                 self.assertEqual(self.digest(**change), self.digest())

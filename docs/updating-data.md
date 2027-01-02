@@ -29,7 +29,7 @@ and some:
 
 | Tool | For |
 |---|---|
-| [osmium-tool](https://osmcode.org/osmium-tool/) (`osmium`) | the scripts that read OpenStreetMap: `swissground.py`, `swisscrossings.py`, `bernmarkings.py`, `swisswater.py`, `bernsignals.py`, `streetfurniture.py`, `scanitems.py`, `scanbridges.py`, `swissfountains.py`, `swisssports.py`, `transit_network.py`, `arcades.py`, `swissplatforms.py`, `swissmasts.py` |
+| [osmium-tool](https://osmcode.org/osmium-tool/) (`osmium`) | the scripts that read OpenStreetMap: `swissground.py`, `swisscrossings.py`, `bernmarkings.py`, `swisswater.py`, `bernsignals.py`, `streetfurniture.py`, `scanitems.py`, `scanbridges.py`, `swissfountains.py`, `swisssports.py`, `transit_network.py`, `arcades.py`, `swissmasts.py` |
 | [GDAL](https://gdal.org/) (`gdal_translate`, `ogr2ogr`) | `swissregion.py`, `swissforest.py`, `swisstunnels.py`, `swissstairs.py`, `swisssports.py`, `mountain_relief.py`, `survey.py`, `swissplatforms.py`, `swissmasts.py` |
 | Node.js, the npm modules and Chromium | `tree_models.mjs` |
 
@@ -53,7 +53,7 @@ nix develop -c python3 source/swisstunnels.py
 nix develop -c python3 source/tunnel_outlines.py
 nix develop -c python3 source/swissstairs.py
 nix develop -c python3 source/swisssports.py
-nix develop -c python3 source/swissplatforms.py
+nix develop -c python3 source/swissplatforms.py   # after source/make.py, see "Railway platforms"
 nix develop -c python3 source/covered_stairs.py
 nix develop -c python3 source/swisstrees.py --bfs 351
 nix develop -c python3 source/swissforest.py --bfs 351
@@ -202,7 +202,11 @@ Run `swisssports.py` before the ground and the street furniture. It finds the fi
 
 ## Railway platforms
 
-Run `swissplatforms.py` before the ground.
+`swissplatforms.py` reads the made ground, bridges and tracks (`ground`, `structures` and `rails.bin` in `tiles/made/`). Run it once they are there, look at what it
+prints for each platform (its step over the track, the depth of the stairs and ramps in it), and make the ground again with what it finds.
+Don't run it again on its own result: under roofs the ground beside the platforms is filled in from them, the tracks are fitted to that
+ground, and the platforms to the tracks. A second run moved some platforms by up to half a metre, at the Hauptbahnhof and in Worblaufen away from the
+scan. If new data calls for it, compare the heights with the scan's before committing them.
 
 ## Covered stairs
 
