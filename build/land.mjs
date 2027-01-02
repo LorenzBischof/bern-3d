@@ -4,7 +4,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { MeshoptSimplifier } from 'meshoptimizer';
 import { ORIGIN } from './grid.mjs';
-import { COVER, PAINTED, SURFACE, compact, rgb, skirt } from './ground.mjs';
+import { COVER, GRAIN, PAINTED, SURFACE, compact, lin, rgb, skirt, srgb } from './ground.mjs';
 import { BEDS } from './water.mjs';
 
 // The heights of tiles/region/ as one grid: `at(e, n)` (LV95 m from ORIGIN) between its points.
@@ -63,8 +63,6 @@ export function previewPart(region, cover, { kinds, materials = [] }, e, n, size
   const [cells, samples, error, under] = size === OVERVIEW ? [OVERVIEW_CELLS, OVERVIEW_SAMPLES, OVERVIEW_ERROR, OVERVIEW_UNDER]
     : [PREVIEW_CELLS, PREVIEW_SAMPLES, PREVIEW_ERROR, PREVIEW_UNDER];
   const cell = size / cells, lowest = lowestWater(water, cells, cell, e, n);
-  const lin = (c) => ((c / 255) <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4);
-  const srgb = (l) => Math.round(255 * (l <= 0.0031308 ? 12.92 * l : 1.055 * l ** (1 / 2.4) - 0.055));
   const colours = Object.fromEntries(Object.entries({ ...COVER, ...SURFACE, ...BEDS }).map(([kk, hex]) => [kk, rgb(hex).map(lin)]));
   const position = [], normal = [], colour = [], lock = [];
   const height = (x, y) => cover(x, y)?.z ?? region.at(x, y);
@@ -153,7 +151,7 @@ export function landPart(region, e, n, size, taken) {
   });
   if (!index) return null;
   const colour = new Uint8Array(4 * (position.length / 3));
-  const ground = [...rgb(COVER['']), 255];
+  const ground = [...rgb(COVER['']), GRAIN['']];
   for (let v = 0; v < colour.length; v += 4) colour.set(ground, v);
   // flat land takes few triangles: simplified to within LAND_ERROR of the size, but for the edges
   const full = { position: new Float32Array(position), normal: new Float32Array(normal), colour };

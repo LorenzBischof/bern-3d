@@ -102,6 +102,7 @@ const extend = (shader, layer) => {
 const city = createCity({ url: new URL('tileset.json', location.href).href, tileset: window.tilesetIn,
   keepGround: false, camera, renderer, invalidate, extend });
 scene.add(city.group);
+if (options.get('surfaces') === 'off') city.surfaces.show(false);
 // A link without vehicles needs neither the timetable nor the vehicle models.
 const transit = options.get('transit') === 'off' ? null : createTransit({
   url: new URL('transit.bin', location.href).href, city, camera, extend,
@@ -187,7 +188,7 @@ function viewLink() {
   // the time shown, which has gone on since the link that opened the map
   const { date, seconds } = bern(now());
   const params = new URLSearchParams({ date, time: new Date(seconds * 1000).toISOString().slice(11, 19) });
-  for (const key of ['hold', 'weather', 'transit']) {
+  for (const key of ['hold', 'weather', 'transit', 'surfaces']) {
     if (options.has(key)) params.set(key, options.get(key));
   }
   link.hash = `cam=${position.map(n => n.toFixed(2)).join(',')}&${params}`;

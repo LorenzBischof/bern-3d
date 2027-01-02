@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MeshoptSimplifier } from 'meshoptimizer';
 import { ORIGIN } from '../build/grid.mjs';
-import { COVER, LINES, PAINT_FAR, SURFACE, checkCrossings, finishGround, groundPart, rgb } from '../build/ground.mjs';
+import { COVER, GRAIN, LINES, PAINT_FAR, SURFACE, checkCrossings, finishGround, groundPart, rgb } from '../build/ground.mjs';
 
 const KINDS = ['Strasse_Weg', 'Trottoir', 'Fussgaengerstreifen'], KERB = 0.12, STEPS = 50, AT = 24;   // 20 m apart; the kerb at the 24th
 
@@ -68,8 +68,8 @@ test('a square keeps the stripes of a crossing for the shader until they are its
     ['Strasse_Weg', 'Fussgaengerstreifen'], [{ outlines: [rect(100, 100.5), rect(101, 101.5)] }]);
   const fine = groundPart(g, all(g), 0.25), coarse = groundPart(g, all(g), 0.5);
   const alphas = (p) => Array.from({ length: p.colour.length / 4 }, (_, i) => p.colour[4 * i + 3]);
-  assert.deepEqual(new Set(alphas(fine)), new Set([1, 123, 245, 255]));
-  assert.ok(alphas(coarse).every((a) => a === 255), 'coarse bakes crossing to solid colour');
+  assert.deepEqual(new Set(alphas(fine)), new Set([1, 119, 237, GRAIN.Strasse_Weg]));
+  assert.ok(alphas(coarse).every((a) => a === GRAIN.Strasse_Weg), 'coarse bakes crossing to solid colour');
 });
 
 test('a line of paint has the colour round it, a thin one until the shader has faded it, and a wide one is plain ground', () => {
@@ -158,4 +158,11 @@ test('a marking that the ground lacks stops the build, but not one that is joine
   assert.throws(check(long, mark(box(20, 30, 20, 20.2)), mark(box(30, 40, 20, 20.2))), /2 crossings and markings/);
   // the middles of both are in the next square
   assert.throws(check(mark(box(980, 1200, 20, 20.5)), mark(box(990, 1100, 20, 20.5))), /2 crossings and markings/);
+});
+
+test('what the ground is of is in the alpha, at every distance', () => {
+  const g = square(), alphas = (p) => new Set(Array.from({ length: p.colour.length / 4 }, (_, i) => p.colour[4 * i + 3]));
+  const surface = Uint8Array.from(g.cover, (_, t) => (g.middle[2 * t + 1] < 500 ? 1 : 0));
+  const h = finishGround({ raw: g.raw, tris: g.tris, cover: g.cover, surface, e0: 0, n0: 0 }, KINDS, [], ['', 'grass']);
+  for (const error of [0, 0.03, 0.5]) assert.deepEqual([...alphas(groundPart(h, all(h), error))].sort(), [GRAIN.grass, GRAIN.Strasse_Weg], `error ${error}`);
 });

@@ -29,6 +29,7 @@ import { bern } from './clock.js';
 import { createTreeShadows } from './tree-shadows.js';
 import { CLOSE, createSunShadows, sunShadow, withCloseShadows } from './sun.js';
 import { drawWindows } from './windows.js';
+import { RHYTHM, createSurfaces } from './surfaces.js';
 
 // The scene's origin unless `frame` says otherwise: the Swiss grid's own (LV95 2 600 000 /
 // 1 200 000, in Bern), 540 m above the sea; x east, y up, z south.
@@ -244,13 +245,14 @@ function outdoorAmbient(shader) {
 // The lines of the other markings too (LINES there), so that every square of the city shows them the same: the thin and the wider ones fade
 // away while a pixel grows over LINES_GO, as beyond they would be dots, and a crossing's stripes into their mean over STRIPES_GO. By 0.5 m,
 // where the squares without them take over (PAINT_FAR there), nothing is left to see go. The pixels are the page's
-// and by the distance, as those the squares are chosen by, not the screen's own.
+// and by the distance, as those the squares are chosen by, not the screen's own. The grain of grass, gravel and asphalt
+// (surfaces.js) goes over all but a sculpture.
 const PAINT = '#e8c23a';   // COVER.Fussgaengerstreifen in build/ground.mjs
 const LINE_PAINTS = ['#ecebe6', '#3c6fc0', PAINT, '#b6544e'];   // the COVER of LINES there, in its order
 const LINES_GO = [[0.25, 0.5], [0.5, 2]], STRIPES_GO = [0.3, 0.5];   // m
 const go = ([from, to]) => `smoothstep(${from.toFixed(2)}, ${to.toFixed(2)}, cityPixel)`;
 const pixelAt = { value: 0 };   // the size of a pixel 1 m away, in m
-function groundMaterial(reveal, extend, map = null) {
+function groundMaterial(reveal, extend, surfaces, map = null) {
   const material = new THREE.MeshLambertMaterial({ vertexColors: true, map });
   material.defines = { TREE_SHADOWS: '' };   // the trees' lie on it (tree-shadows.js)
   material.customProgramCacheKey = () => 'city-ground';
@@ -263,22 +265,25 @@ function groundMaterial(reveal, extend, map = null) {
       .replace('#include <common>', `#include <common>
         uniform vec3 cityPaint, cityLines[4];
         uniform float cityPixelAt;
+        ${map ? '' : surfaces.declare(shader)}
         // the paint's share of [0, x] in the rhythm: a stripe on [0, 0.5) of each period
         float cityStripes(float x) { return floor(x) * 0.5 + min(fract(x), 0.5); }`)
       .replace('#include <color_fragment>', `
         vec3 cityCover = sRGBTransferEOTF(vec4(vColor.rgb, 1.0)).rgb;
         float cityRhythm = vColor.a * 255.0;
-        if (cityRhythm > 0.5 && cityRhythm < 253.5) {
+        bool cityStriped = cityRhythm > 0.5 && cityRhythm < ${RHYTHM}.5;   // between the two is the ground's grain
+        if (cityStriped || (cityRhythm > 245.5 && cityRhythm < 253.5)) {
           float cityPixel = distance(vCityWorld, cameraPosition) * cityPixelAt;
-          if (cityRhythm > 245.5) {
+          if (!cityStriped) {
             int line = int(cityRhythm - 245.5);
             cityCover = mix(cityLines[line & 3], cityCover, line < 4 ? ${go(LINES_GO[0])} : ${go(LINES_GO[1])});
           } else {
-            float s = (cityRhythm - 1.0) / 244.0, w = max(fwidth(s), 1e-3);
+            float s = (cityRhythm - 1.0) / ${RHYTHM - 1}.0, w = max(fwidth(s), 1e-3);
             float share = (cityStripes(s + 0.5 * w) - cityStripes(s - 0.5 * w)) / w;
             cityCover = mix(cityCover, cityPaint, mix(share, 0.5, ${go(STRIPES_GO)}));
           }
         }
+        ${map ? '' : surfaces.colour}
         diffuseColor.rgb *= cityCover;`);
     outdoorsLit(shader);
     extend?.(shader, 'ground');
@@ -413,7 +418,8 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), keep
   // and close-range 2 m horizon sky-occlusion from heights.bin.gz (contact.js)
   const contact = createContact({ frame, renderer, invalidate, sunShadows });
   const treeShadows = createTreeShadows({ casters: () => trees.casters, renderer, invalidate });
-  const materials = { buildings: buildingsMaterial(reveal, extend), ground: groundMaterial(reveal, extend), water: water.material };
+  const surfaces = createSurfaces({ after: firstTiles, invalidate });
+  const materials = { buildings: buildingsMaterial(reveal, extend), ground: groundMaterial(reveal, extend, surfaces), water: water.material };
   // the materials for what is close to the camera, by those for the rest, and back
   const closeOf = new Map([materials.buildings, materials.ground, ...rails.lit].map((m) => [m, withCloseShadows(m)]));
   const farOf = new Map([...closeOf].map(([far, close]) => [close, far]));
@@ -422,7 +428,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), keep
   // a sculpture's texture comes with its tile, and its material goes with it
   const textured = (map) => {
     map.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
-    return groundMaterial(reveal, extend, map);
+    return groundMaterial(reveal, extend, surfaces, map);
   };
   const ground = new Set();
   const tiles = new CityTiles(url);
@@ -630,7 +636,8 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), keep
       parkDoors.update(camera, moved);
       // not while the view comes in: its first squares are so large that the camera is in them
       sunShadows.update(camera, chooseMaterials(tilesUpdated) && sharpEnough, !this.loading);
-      const extrasRevealing = trees.update(camera) || lightingUp;
+      const grainRevealing = surfaces.update();
+      const extrasRevealing = trees.update(camera) || lightingUp || grainRevealing;
       contact.update(camera);
       treeShadows.update(camera, sunShadows.shown);   // by the same rules: none at night, in rain or in snow
       if (revealStart === null || reveal.value >= 1) return extrasRevealing;
@@ -640,7 +647,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), keep
     },
     // the tileset, tiles for the view as it is, the trees, the tracks, the shadows or the lamps'
     // light still to load or come up; not what has failed for good
-    get loading() { return tilesLoading() || failed.pending || !sharpened || !extrasIn || trees.loading || lamps.loading || sunShadows.loading || contact.loading || treeShadows.loading; },
+    get loading() { return tilesLoading() || failed.pending || !sharpened || !extrasIn || trees.loading || lamps.loading || sunShadows.loading || contact.loading || treeShadows.loading || surfaces.loading; },
     // when the first view's tiles are in (or FIRST_VIEW_WAIT has passed)
     firstView,
     // when the initial view's sharp ground & houses tiles are in (or SHARP_VIEW_WAIT after firstView)
@@ -656,6 +663,7 @@ export function createCity({ url, tileset, frame = FRAME, hide = new Set(), keep
     parkDoors,
     sunShadows,
     treeShadows,
+    surfaces,
     // whether the water was drawn in the last frame and moves, so that another frame should follow;
     // a frame for it alone doesn't keep the view from counting as settled
     waterMoving: false,
