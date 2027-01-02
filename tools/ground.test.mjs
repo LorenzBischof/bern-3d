@@ -159,3 +159,19 @@ test('a marking that the ground lacks stops the build, but not one that is joine
   // the middles of both are in the next square
   assert.throws(check(mark(box(980, 1200, 20, 20.5)), mark(box(990, 1100, 20, 20.5))), /2 crossings and markings/);
 });
+
+test('a sliver folded from the start does not keep the whole square from being simplified', () => {
+  // a flat street of 20 by 20 fields of 1 m, and beside it a kerb's face that a cut left folded by 4 cm² seen from above
+  const raw = [], tris = [], n = 20;
+  for (let i = 0; i <= n; i++) for (let j = 0; j <= n; j++) raw.push(100000 + 1000 * i, 100000 + 1000 * j, 0);
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    const a = i * (n + 1) + j, b = a + n + 1;
+    tris.push(a, b, b + 1, a, b + 1, a + 1);
+  }
+  const first = raw.length / 3;
+  raw.push(130000, 100000, 0, 130000, 101000, 150, 130001, 100200, 500);
+  tris.push(first, first + 1, first + 2);
+  const g = finishGround({ raw: Int32Array.from(raw), tris: Uint32Array.from(tris), cover: Uint8Array.from({ length: tris.length / 3 }, () => 0), e0: 0, n0: 0 }, KINDS, []);
+  const all = Array.from({ length: tris.length / 3 }, (_, t) => t), { index } = groundPart(g, all, 0.25);
+  assert.ok(index.length < tris.length / 2, `${index.length / 3} of ${tris.length / 3} triangles left`);
+});

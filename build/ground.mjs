@@ -413,14 +413,20 @@ function simplified({ position, normal, colour }, index, error) {
   // paint's corners stay: a crossing's rhythm is in them (crossingPhases), and a marking would shrink to a sliver or nothing
   for (let v = 0; v < lock.length; v++) lock[v] = isPaint(colour, v) ? 1 : 0;
   const CELL = 2, cells = new Map(), cell = (x) => Math.floor(x / CELL);
+  const folds = (tris) => {
+    const list = [];
+    for (let t = 0; t < tris.length; t += 3) {
+      const [a, b, c] = [3 * tris[t], 3 * tris[t + 1], 3 * tris[t + 2]];
+      const area = ((position[b + 2] - position[a + 2]) * (position[c] - position[a]) - (position[b] - position[a]) * (position[c + 2] - position[a + 2])) / 2;
+      if (area < -FOLD) list.push(t);
+    }
+    return list;
+  };
+  // a sliver that is folded in `index` itself, such as a kerb's face cut to whole millimetres, stays so however much is locked
+  const keyOf = (tris, t) => tris.slice(t, t + 3).sort().join(), given = new Set(folds(index).map((t) => keyOf(index, t)));
   for (let tries = 0; tries < FOLD_TRIES; tries++) {
     const [out] = MeshoptSimplifier.simplifyWithAttributes(index, position, 3, normal, 3, [w, w, w], lock, 0, error, ['ErrorAbsolute', 'LockBorder', 'Sparse']);
-    const folded = [];
-    for (let t = 0; t < out.length; t += 3) {
-      const [a, b, c] = [3 * out[t], 3 * out[t + 1], 3 * out[t + 2]];
-      const area = ((position[b + 2] - position[a + 2]) * (position[c] - position[a]) - (position[b] - position[a]) * (position[c + 2] - position[a + 2])) / 2;
-      if (area < -FOLD) folded.push(t);
-    }
+    const folded = folds(out).filter((t) => !given.has(keyOf(out, t)));
     if (!folded.length) return out;
     if (!cells.size) {
       for (const v of new Set(index)) {
